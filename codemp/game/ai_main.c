@@ -340,6 +340,7 @@ static qboolean BotNav_HasFlagThreat(bot_state_t *bs, const playerState_t *ps);
 static qboolean BotNav_CombatPriority(bot_state_t *bs, const playerState_t *ps);
 static qboolean BotNav_TeammatesCanRecover(bot_state_t *bs);
 static qboolean BotSFJ_CombatTravel(const bot_state_t *bs, const playerState_t *ps);
+static qboolean NewBotAI_TryRouteRecoveryDrain(bot_state_t *bs);
 static void BotNav_FilterFlagInput(bot_state_t *bs, bot_input_t *bi);
 static qboolean BotCombat_GunMoveFire(bot_state_t *bs);
 static gentity_t *BotNav_ActiveCrusherAt(const vec3_t point, qboolean lethalOnly);
@@ -782,10 +783,8 @@ static float BotGetAimSpeedFactor(bot_state_t *bs)
 	return 0.10f + ((level - 1.0f) / 9.0f) * 0.90f;
 }
 
-//Ramps the view-slew cap toward effectively instantaneous as bot_aimspeed approaches 9-10,
-//so aim turn speed isn't bottlenecked by max-turn cap at high aimspeed levels.
-//Quadratic ramp: every level widens the cap noticeably (x1 at 0, x6 at 5, x101 at 10),
-//unlike the old t^4 curve which barely moved below level 8.
+//Keep the aim-speed cap gradual: a moderate setting must not turn a slow bot into an
+//instant tracker. The separate combat-turn factor remains the primary speed control.
 static float BotGetAimSpeedMaxChange(bot_state_t *bs, float legacyMaxChange)
 {
 	float level = BotGetAimSpeedLevel();
@@ -797,7 +796,7 @@ static float BotGetAimSpeedMaxChange(bot_state_t *bs, float legacyMaxChange)
 	}
 
 	t = level / 10.0f;
-	return legacyMaxChange * (1.0f + (t * t) * 100.0f);
+	return legacyMaxChange * (1.0f + (t * t) * 2.0f);
 }
 
 /*
@@ -1316,7 +1315,9 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	trap->EA_GetInput(bs->client, (float) time / 1000, &bi);
 	if (holdCombat && BotSFJ_RouteInputCommitted(bs->sfjRoute,
 		bs->cur_ps.groundEntityNum != ENTITYNUM_NONE, bs->sfjPhase) &&
-		bs->sfjSpeedPressTime != level.time)
+		bs->sfjSpeedPressTime != level.time &&
+		!(bs->routeDrainUntil > level.time &&
+			level.clients[bs->client].ps.fd.forcePowerSelected == FP_DRAIN))
 		bi.actionflags &= ~ACTION_FORCEPOWER;
 	//Flipkicks need a fresh jump press and release on successive user commands. The
 	//bot think loop is much slower than command generation, so maintain that edge
@@ -3953,7 +3954,7 @@ static void BotNav_FilterCombatHazardInput(bot_state_t *bs, bot_input_t *bi, int
 	gentity_t *enemy = bs->currentEnemy;
 	vec3_t toEnemy, dir, chosen, angles;
 	float enemyYaw, moveYaw, enemyDist, candidates[5];
-	qboolean moveHazard = qfalse, exposed = qfalse, pull = qfalse, threat;
+	qboolean moveHazard = qfalse, exposed = qfalse, safeReposition = qfalse, pull = qfalse, threat;
 	const char *why = NULL;
 	int count, i;
 
@@ -4040,7 +4041,8 @@ static void BotNav_FilterCombatHazardInput(bot_state_t *bs, bot_input_t *bi, int
 			}
 		}
 	}
-	exposed = bs->navPushExposed && VectorLengthSquared(bs->navPushSafeDir) > 0.0f;
+	exposed = bs->navPushExposed;
+	safeReposition = VectorLengthSquared(bs->navPushSafeDir) > 0.0f;
 
 	if (BotSFJ_EffectiveInputDirection(bi, dir))
 	{
@@ -4089,7 +4091,7 @@ static void BotNav_FilterCombatHazardInput(bot_state_t *bs, bot_input_t *bi, int
 		return;
 
 	VectorClear(chosen);
-	if (exposed)
+	if (exposed && safeReposition)
 	{
 		VectorCopy(bs->navPushSafeDir, chosen);
 		why = "standing where a push/pull reaches a chasm; repositioning";
@@ -4127,6 +4129,21 @@ static void BotNav_FilterCombatHazardInput(bot_state_t *bs, bot_input_t *bi, int
 			VectorNormalize(chosen);
 			why = "instant-death hazard ahead and no detour; backing off to last safe floor";
 		}
+	}
+	if (exposed)
+	{
+		const int allowCloseAttack = BotNav_LedgeOffenseAllowed(1, enemyDist,
+			safeReposition, NewBotAI_IsEnemySaberThreatImminent(bs)) ? 1 : 0;
+		if (!allowCloseAttack)
+		{
+			bi->actionflags &= ~(ACTION_ATTACK | ACTION_ALT_ATTACK);
+			bs->doAttack = bs->doAltAttack = 0;
+		}
+		bi->actionflags &= ~(ACTION_JUMP | ACTION_DELAYEDJUMP);
+		if ((bi->actionflags & ACTION_FORCEPOWER) &&
+			level.clients[bs->client].ps.fd.forcePowerSelected != FP_PUSH &&
+			level.clients[bs->client].ps.fd.forcePowerSelected != FP_PULL)
+			bi->actionflags &= ~ACTION_FORCEPOWER;
 	}
 	bi->actionflags &= ~(ACTION_MOVEFORWARD | ACTION_MOVEBACK | ACTION_MOVELEFT |
 		ACTION_MOVERIGHT | ACTION_JUMP | ACTION_DELAYEDJUMP);
@@ -11908,14 +11925,14 @@ static void BotSFJ_Reject(bot_state_t *bs, const char *reason)
 }
 
 /*
- * Ledge/wall recovery or a roll on the ground pauses the recorded route instead
- * of ending it. Returns qtrue while paused (the caller leaves the frame alone).
+ * Ledge/wall recovery, a ground roll, or a bounded route-recovery drain pauses
+ * the recorded route instead of ending it. Returns qtrue while paused.
  */
 static qboolean BotSFJ_PauseRoute(bot_state_t *bs, playerState_t *ps, qboolean airborneHop,
 	qboolean hardConflict, const char *reason)
 {
 	const qboolean recovering = bs->sfjLedgeUntil > level.time || bs->sfjWallRunStage ||
-		BG_InRoll(ps, ps->legsAnim) ? qtrue : qfalse;
+		BG_InRoll(ps, ps->legsAnim) || bs->routeDrainUntil > level.time ? qtrue : qfalse;
 	const int pausedMs = bs->sfjRoutePauseSince ? level.time - bs->sfjRoutePauseSince : 0;
 
 	if (!BotSFJ_RoutePauseAllows(bs->sfjRoute, recovering, airborneHop, pausedMs) &&
@@ -26215,6 +26232,8 @@ static int NewBotAI_GetPTKWeight(bot_state_t *bs)
 	const int fpDifference = ourForce - hisForce;
 	const int hpDifference = ourHealth - hisHealth;
 	const int aggressionWeight = BotGetChanceBiasPercent(bot_ptk_aggressionbias.value);
+	const int msSinceConfirmedHit = bs->saberTacticEnemyNum == bs->currentEnemy->s.number &&
+		bs->saberTacticLastHitTime > 0 ? level.time - bs->saberTacticLastHitTime : -1;
 	const qboolean enemySwinging = (BG_SaberInAttack(bs->currentEnemy->client->ps.saberMove) ||
 		PM_SaberInStart(bs->currentEnemy->client->ps.saberMove) ||
 		PM_SaberInTransition(bs->currentEnemy->client->ps.saberMove)) ? qtrue : qfalse;
@@ -26307,10 +26326,11 @@ static int NewBotAI_GetPTKWeight(bot_state_t *bs)
 		}
 	}
 
-	if (bs->cur_ps.weapon == WP_SABER && BG_SaberInAttack(bs->cur_ps.saberMove) && bs->frame_Enemy_Len < 200)
+	if (msSinceConfirmedHit >= 0 &&
+		msSinceConfirmedHit <= NEWBOTAI_SABER_LANDED_HIT_WINDOW_MS &&
+		bs->frame_Enemy_Len < 200)
 	{
-		//Immediately follow a successful saber exchange with more PTK intent so the
-		//bot can chain into a pullkick while the target is still staggered or exposed.
+		//Only a confirmed hit creates this close-range PTK follow-up window.
 		weight += 30;
 	}
 
@@ -26362,6 +26382,7 @@ static int NewBotAI_GetPTKWeight(bot_state_t *bs)
 
 	weight += NewBotAI_PTKAdvantageBonus(ourForce,
 		(ourHealth + bs->cur_ps.stats[STAT_ARMOR]) - (hisHealth + enemyArmor), aggressionWeight);
+	weight += NewBotAI_PTKReadinessBonus(ourForce, aggressionWeight, msSinceConfirmedHit);
 
 	//Conversion discipline: don't keep forcing PTK plans when we are low on reserve and
 	//not materially ahead in force. This reduces panic spend loops that end in low-force deaths.
@@ -27078,6 +27099,7 @@ static void NewBotAI_AdjustSaberThrowLead(bot_state_t *bs)
 	int phase;
 	int guarded;
 	qboolean heading;
+	float aimScale;
 	botlearn_motor_profile_t motor;
 	qboolean useMotor;
 
@@ -27150,6 +27172,7 @@ static void NewBotAI_AdjustSaberThrowLead(bot_state_t *bs)
 		bs->saberThrowPhaseTime = level.time;
 		bs->saberThrowSteerTime = 0;
 		bs->saberThrowPassedTarget = qfalse;
+		VectorCopy(bs->viewangles, bs->saberThrowAim);
 		VectorSet(angles, 0, enemy->viewangles[YAW], 0);
 		AngleVectors(angles, facing, right, NULL);
 		VectorSubtract(saber->r.currentOrigin, enemy->origin, relative);
@@ -27181,6 +27204,7 @@ static void NewBotAI_AdjustSaberThrowLead(bot_state_t *bs)
 	useMotor = bs->saberThrowSteerTime > 0 &&
 		G_BotLearnMotorProfile(&g_entities[bs->client], bs->currentEnemy,
 			BOTLEARN_SPAN_KIND_THROW, bs->settings.skill, &motor);
+	aimScale = NewBotAI_CombatAimScale(bs->settings.skill, bot_aimspeed.value);
 	VectorCopy(ps->origin, eye);
 	eye[2] += ps->viewheight;
 	for (i = 0; i < ((phase == NEWBOTAI_THROW_BYPASS || phase == NEWBOTAI_THROW_REAR) ? 4 : 1); ++i)
@@ -27191,7 +27215,8 @@ static void NewBotAI_AdjustSaberThrowLead(bot_state_t *bs)
 		qboolean safe;
 		int overhead = i >= 2;
 		VectorCopy(enemy->origin, aim);
-		aim[2] += enemy->viewheight * 0.55f;
+		aim[2] += enemy->groundEntityNum != ENTITYNUM_NONE ?
+			enemy->viewheight + 6.0f : 12.0f;
 		VectorSubtract(aim, saber->r.currentOrigin, direction);
 		VectorMA(aim, NewBotAI_SaberThrowLeadSeconds(VectorLength(direction), cadence),
 			enemy->velocity, aim);
@@ -27216,16 +27241,21 @@ static void NewBotAI_AdjustSaberThrowLead(bot_state_t *bs)
 			const float strength = BotLearn_MotorStrength(bot_learningstrength.value,
 				BotGetChanceBiasPercent(bot_saberthrowbias.value), bs->settings.skill);
 			angles[YAW] = BotSFJ_SteerYaw(bs->saberThrowAim[YAW], plannedAngles[YAW],
-				BotLearn_MotorRate(360.0f, motor.yawRate, strength) * cadence * 0.001f);
+				BotLearn_MotorRate(360.0f, motor.yawRate, strength) *
+					aimScale * cadence * 0.001f);
 			angles[PITCH] = BotSFJ_SteerYaw(bs->saberThrowAim[PITCH], plannedAngles[PITCH],
-				BotLearn_MotorRate(180.0f, motor.pitchRate, strength) * cadence * 0.001f);
+				BotLearn_MotorRate(180.0f, motor.pitchRate, strength) *
+					aimScale * cadence * 0.001f);
 			safe = NewBotAI_SaberThrowTrace(bs, angles, (newbotai_throw_phase_t)phase, endpoint);
 			if (safe)
 				NewBotAI_DebugMotorPreference(bs, BOTLEARN_SPAN_KIND_THROW, &motor, "throw-aim");
 		}
 		if (!safe)
 		{
-			VectorCopy(plannedAngles, angles);
+			angles[YAW] = BotSFJ_SteerYaw(bs->saberThrowAim[YAW],
+				plannedAngles[YAW], 360.0f * aimScale * cadence * 0.001f);
+			angles[PITCH] = BotSFJ_SteerYaw(bs->saberThrowAim[PITCH],
+				plannedAngles[PITCH], 180.0f * aimScale * cadence * 0.001f);
 			safe = NewBotAI_SaberThrowTrace(bs, angles, (newbotai_throw_phase_t)phase, endpoint);
 		}
 		if (safe)
@@ -27324,7 +27354,7 @@ static qboolean NewBotAI_SaberThrowShouldHold(bot_state_t *bs, int heldMs, qbool
 	}
 	progressHold = NewBotAI_ThrowProgressHold(ps->fd.forcePowerLevel[FP_SABERTHROW],
 		heldMs, safetyRecall, bs->frame_Enemy_Vis,
-		level.time - bs->saberThrowProgressTime <= 900,
+		level.time - bs->saberThrowProgressTime <= 1300,
 		bs->saberThrowStartHealthLead, NewBotAI_GetTotalHealthDelta(bs),
 		bs->saberThrowStartForceLead, ps->fd.forcePower - enemy->fd.forcePower);
 	knockedDown = BG_InKnockDown(enemy->legsAnim) ||
@@ -28150,6 +28180,7 @@ static qboolean NewBotAI_ShouldForcePulledFlipkickOverride(bot_state_t *bs, int 
 
 static qboolean NewBotAI_HandleRecoveryRollForcepower(bot_state_t *bs)
 {
+	const float aggression = BotGetAggressionBias(bs);
 	int drainWeight;
 	int gripWeight;
 	int minWeight = 0;
@@ -28163,6 +28194,11 @@ static qboolean NewBotAI_HandleRecoveryRollForcepower(bot_state_t *bs)
 	if (bs->cur_ps.fd.forceSide == FORCE_DARKSIDE)
 	{
 		drainWeight = NewBotAI_GetDrain(bs);
+		if (drainWeight > 0)
+		{
+			drainWeight += NewBotAI_RecoveryPriorityBonus(
+				100 - g_entities[bs->client].health, aggression);
+		}
 		gripWeight = NewBotAI_GetGrip(bs);
 		if (drainWeight > minWeight && drainWeight >= gripWeight)
 		{
@@ -30098,6 +30134,11 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 	vectoangles(a_fo, a_fo);
 
 	drainWeight = NewBotAI_GetDrain(bs);
+	if (drainWeight > 0)
+	{
+		drainWeight += NewBotAI_RecoveryPriorityBonus(
+			100 - g_entities[bs->client].health, aggression);
+	}
 	//Post-flipkick landing with a force lead: back off and pull, never drain first.
 	if (bs->postKickEscapeUntil > level.time)
 		drainWeight = 0;
@@ -30429,6 +30470,11 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 	absorbWeight = NewBotAI_GetAbsorb(bs); //why doesn't he absorb when he should
 	protectWeight = NewBotAI_GetProtect(bs);
 	healWeight = NewBotAI_GetHeal(bs);
+	if (healWeight > 0)
+	{
+		healWeight += NewBotAI_RecoveryPriorityBonus(
+			100 - g_entities[bs->client].health, aggression);
+	}
 	//get weights
 
 	if (healWeight > 0 && g_entities[bs->client].health <= BotGetHealthBiasThreshold())
@@ -31171,7 +31217,8 @@ static void NewBotAI_RunSaberTechniques(bot_state_t *bs)
 	bs->saberTacticEnemyHealth = context.enemyTotalHealth;
 	context.recentlyHurt = bs->lastHurtTime > 0 &&
 		bs->lastHurtTime > level.time - NEWBOTAI_SABER_COUNTER_WINDOW_MS;
-	context.counterReady = level.time - bs->lastHurtTime >= 120 + (10 - context.skill) * 20;
+	context.counterReady = level.time - bs->lastHurtTime >=
+		BotGetReflexScaledResponseDelayMs(bs) + 120 + (10 - context.skill) * 20;
 	context.enemyAttacking = BG_SaberInAttack(enemy->saberMove) ||
 		PM_SaberInStart(enemy->saberMove) || PM_SaberInTransition(enemy->saberMove);
 	context.enemyRecovering = !context.enemyAttacking && enemy->weaponTime > 0;
@@ -31624,6 +31671,7 @@ static void NewBotAI_ApplySaberTechniqueInput(bot_state_t *bs, bot_input_t *bi, 
 	float offset;
 	float pokeYaw = 0.0f;
 	float wiggleYaw = 0.0f, wigglePitch = 0.0f;
+	float aimScale;
 	newbotai_saber_final_context_t finalContext;
 
 	if (bs->saberTechniqueClearQueuedAttack)
@@ -31666,6 +31714,7 @@ static void NewBotAI_ApplySaberTechniqueInput(bot_state_t *bs, bot_input_t *bi, 
 		return;
 	}
 	ps = &g_entities[bs->client].client->ps;
+	aimScale = NewBotAI_CombatAimScale(bs->settings.skill, bot_aimspeed.value);
 	phase = NewBotAI_ObserveSaberAnimation(bs, ps);
 	actualDirection = (ps->saberMove == LS_A_L2R || ps->saberMove == LS_A_R2L) ?
 		bs->saberTechniqueActualDir : 0;
@@ -31804,13 +31853,14 @@ static void NewBotAI_ApplySaberTechniqueInput(bot_state_t *bs, bot_input_t *bi, 
 		pokeYaw = 0.0f;
 	}
 	bs->saberTechniqueAppliedYaw = Com_Clamp(-60.0f, 60.0f,
-		bs->saberTechniqueYawOffset + pokeYaw + wiggleYaw);
+		(bs->saberTechniqueYawOffset + pokeYaw + wiggleYaw) * aimScale);
 	bs->saberTechniqueAppliedPitch = Com_Clamp(-89.0f, 89.0f,
-		AngleNormalize180(bi->viewangles[PITCH]) + wigglePitch) - AngleNormalize180(bi->viewangles[PITCH]);
+		AngleNormalize180(bi->viewangles[PITCH]) + wigglePitch * aimScale) -
+		AngleNormalize180(bi->viewangles[PITCH]);
 	bi->viewangles[YAW] = NewBotAI_SaberApplyYawOffset(bi->viewangles[YAW],
 		bs->saberTechniqueAppliedYaw);
 	bi->viewangles[PITCH] = Com_Clamp(-89.0f, 89.0f,
-		AngleNormalize180(bi->viewangles[PITCH]) + wigglePitch);
+		AngleNormalize180(bi->viewangles[PITCH]) + wigglePitch * aimScale);
 	bs->viewangles[YAW] = bi->viewangles[YAW];
 	bs->viewangles[PITCH] = bi->viewangles[PITCH];
 	// The final phase, side and yaw may differ from the last AI think's plan.
@@ -33087,6 +33137,101 @@ static qboolean NewBotAI_IsEnemyReadyToBlockFreshSaberThrow(bot_state_t *bs)
 	return qtrue;
 }
 
+#define NEWBOTAI_ROUTE_DRAIN_HOLD_MS 500
+#define NEWBOTAI_ROUTE_DRAIN_RELEASE_MS 250
+#define NEWBOTAI_ROUTE_DRAIN_COOLDOWN_MS 3000
+
+static qboolean NewBotAI_TryRouteRecoveryDrain(bot_state_t *bs)
+{
+	gentity_t *self;
+	gentity_t *enemy;
+	playerState_t *ps;
+	playerState_t *enemyPs;
+	vec3_t toEnemy;
+	float aggression;
+	int health;
+	int missingHealth;
+	int minMissingHealth;
+	int drainLevel;
+
+	if (!bs || bs->client < 0 || bs->client >= MAX_CLIENTS)
+		return qfalse;
+	self = &g_entities[bs->client];
+	if (!self->client)
+		return qfalse;
+	ps = &self->client->ps;
+	enemy = bs->currentEnemy;
+	if (bs->routeDrainUntil > level.time && enemy && enemy->client &&
+		bs->routeDrainTargetNum == enemy->s.number)
+	{
+		if (ps->groundEntityNum == ENTITYNUM_NONE ||
+			NewBotAI_IsEnemySaberThreatImminent(bs) ||
+			NewBotAI_IsLethalEnemySwingImminent(bs))
+		{
+			bs->routeDrainUntil = 0;
+			return qfalse;
+		}
+		if (level.time < bs->routeDrainUntil - NEWBOTAI_ROUTE_DRAIN_RELEASE_MS)
+		{
+			ps->fd.forcePowerSelected = FP_DRAIN;
+			trap->EA_ForcePower(bs->client);
+		}
+		return qtrue;
+	}
+	bs->routeDrainUntil = 0;
+	if (!bs->sfjRoute || !enemy || !enemy->client ||
+		BotSFJ_ClientCarriesFlag(self->client) || bs->sfjTravelGoalValid ||
+		ps->groundEntityNum == ENTITYNUM_NONE || !bs->frame_Enemy_Vis ||
+		bs->frame_Enemy_Len > MAX_DRAIN_DISTANCE || bs->routeDrainNextTime > level.time ||
+		!bot_forcepowers.integer || (g_forcePowerDisable.integer & (1 << FP_DRAIN)) ||
+		!(ps->fd.forcePowersKnown & (1 << FP_DRAIN)) ||
+		ps->saberInFlight || ps->forceHandExtend != HANDEXTEND_NONE ||
+		(ps->fd.forcePowersActive & (1 << FP_ABSORB)) ||
+		NewBotAI_ShouldPreDefenseAgainstCollapse(bs) ||
+		!NewBotAI_CanUseForcePowerNow(bs, FP_DRAIN) ||
+		!WP_ForcePowerUsable(self, FP_DRAIN))
+		return qfalse;
+	enemyPs = &enemy->client->ps;
+	if (enemyPs->fd.forcePower <= 0 ||
+		!ForcePowerUsableOn(self, enemy, FP_DRAIN) ||
+		NewBotAI_IsEnemySaberThreatImminent(bs) ||
+		NewBotAI_IsLethalEnemySwingImminent(bs))
+		return qfalse;
+	VectorSubtract(enemyPs->origin, bs->eye, toEnemy);
+	vectoangles(toEnemy, toEnemy);
+	if (!InFieldOfVision(bs->viewangles, 60, toEnemy))
+		return qfalse;
+	drainLevel = ps->fd.forcePowerLevel[FP_DRAIN];
+	if (drainLevel <= FORCE_LEVEL_0 || drainLevel > FORCE_LEVEL_3 ||
+		ps->fd.forcePower < forcePowerNeeded[drainLevel][FP_DRAIN])
+		return qfalse;
+	health = Com_Clampi(0, 100, self->health);
+	missingHealth = 100 - health;
+	aggression = BotGetAggressionBias(bs);
+	minMissingHealth = 15 + (int)((aggression + 1.0f) * 15.0f);
+	if (!BotNav_RouteDrainAllowed(bs->sfjRoute > 0,
+		ps->groundEntityNum != ENTITYNUM_NONE,
+		BotSFJ_ClientCarriesFlag(self->client) || bs->sfjTravelGoalValid,
+		bs->frame_Enemy_Vis,
+		bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE &&
+			InFieldOfVision(bs->viewangles, 60, toEnemy),
+		!NewBotAI_IsEnemySaberThreatImminent(bs) &&
+			!NewBotAI_IsLethalEnemySwingImminent(bs),
+		1, missingHealth >= minMissingHealth, enemyPs->fd.forcePower > 0))
+		return qfalse;
+
+	ps->fd.forcePowerSelected = FP_DRAIN;
+	trap->EA_ForcePower(bs->client);
+	bs->routeDrainUntil = level.time + NEWBOTAI_ROUTE_DRAIN_HOLD_MS +
+		NEWBOTAI_ROUTE_DRAIN_RELEASE_MS;
+	bs->routeDrainNextTime = level.time + NEWBOTAI_ROUTE_DRAIN_COOLDOWN_MS;
+	bs->routeDrainTargetNum = enemy->s.number;
+	NewBotAI_CombatDecision(bs, "ROUTE: recovery drain", 1000,
+		"health %d/100, aggression %.2f; pausing grounded route for a short legal drain tap",
+		health, aggression);
+	return qtrue;
+}
+
 static qboolean NewBotAI_IsDirectPathToEnemyBlocked(bot_state_t *bs)
 {
 	vec3_t toEnemy, trTo, mins, maxs;
@@ -33286,6 +33431,7 @@ void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 	if (BotNav_ShouldHoldCombat(bs) && (NewBotAI_HasWaypointNavigation() || bs->sfjRoute ||
 		(bot_navigation.integer && bs->sfjTravelGoalValid)))
 	{
+		NewBotAI_TryRouteRecoveryDrain(bs);
 		bs->doAttack = 0;
 		bs->doAltAttack = 0;
 		StandardBotAI(bs, thinktime);

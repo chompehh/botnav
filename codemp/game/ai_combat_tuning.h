@@ -19,6 +19,65 @@ static inline float NewBotAI_AggressionBias(float base, float flagBase, int carr
 	return bias;
 }
 
+static inline float NewBotAI_CombatAimScale(float skill, float aimSpeed)
+{
+	float skillScale;
+
+	if (skill < 1.0f) skill = 1.0f;
+	if (skill > 10.0f) skill = 10.0f;
+	if (aimSpeed < 0.0f) aimSpeed = 0.0f;
+	if (aimSpeed > 10.0f) aimSpeed = 10.0f;
+	skillScale = skill >= 10.0f ? 1.0f : 0.20f + skill * 0.08f;
+	if (aimSpeed > 0.0f)
+	{
+		const float speedScale = 0.20f + aimSpeed * 0.08f;
+		skillScale = (skillScale + speedScale) * 0.5f;
+	}
+	return skillScale > 1.0f ? 1.0f : skillScale;
+}
+
+static inline int NewBotAI_PTKReadinessBonus(int force, int aggressionWeight,
+	int msSinceConfirmedHit)
+{
+	int bonus;
+
+	if (force < 40)
+		return 0;
+	if (aggressionWeight < 0) aggressionWeight = 0;
+	if (aggressionWeight > 100) aggressionWeight = 100;
+	bonus = 20 + aggressionWeight / 2;
+	if (msSinceConfirmedHit >= 0 && msSinceConfirmedHit <= 800)
+		bonus += 20 + aggressionWeight / 4;
+	return bonus;
+}
+
+static inline int NewBotAI_RecoveryPriorityBonus(int healthDeficit, float aggression)
+{
+	if (healthDeficit < 0)
+		healthDeficit = 0;
+	if (healthDeficit > 60)
+		healthDeficit = 60;
+	if (aggression < -1.0f)
+		aggression = -1.0f;
+	if (aggression > 1.0f)
+		aggression = 1.0f;
+	return (int)(healthDeficit * (1.0f - aggression) * 0.25f);
+}
+
+static inline int BotNav_LedgeOffenseAllowed(int exposed, float enemyDistance,
+	int hasSafeReposition, int imminentThreat)
+{
+	return !exposed || (!hasSafeReposition && imminentThreat && enemyDistance <= 96.0f);
+}
+
+static inline int BotNav_RouteDrainAllowed(int recordedRoute, int grounded,
+	int objectiveCritical, int visible, int inDrainRange, int noImmediateThreat,
+	int canDrain, int needsHealth, int enemyHasForce)
+{
+	return recordedRoute && grounded && !objectiveCritical && visible && inDrainRange &&
+		noImmediateThreat && canDrain && needsHealth && enemyHasForce;
+}
+
 /*
  * Preference never supplies permission: callers first compute a legal base score.
  * The category bias is the operator's word: it amplifies the prior and positive
@@ -475,8 +534,8 @@ static inline int NewBotAI_GetSaberTacticMistakeChance(int skill, int mistakeBia
 	if (clampedSkill >= 7)
 		return NewBotAI_GetHighSkillMistakeChance(clampedSkill, clampedBias);
 
-	chance = (10 - clampedSkill) * 3;
-	chance += (clampedBias * (140 - clampedSkill * 8)) / 100;
+	chance = (10 - clampedSkill) * 4;
+	chance += (clampedBias * (150 - clampedSkill * 5)) / 100;
 	return chance > 95 ? 95 : chance;
 }
 
