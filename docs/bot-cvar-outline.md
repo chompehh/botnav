@@ -63,12 +63,12 @@ Chance weights are clamped to 0-100 by `BotGetChanceBiasPercent()`. Legacy attac
 | `bot_wobbleyaw` | `6` | Fan-chain wobble horizontal amplitude in yaw degrees. |
 | `bot_wobblepitch` | `2` | Fan-chain wobble vertical amplitude in pitch degrees. |
 | `bot_wobblespeed` | `2` | Fan-chain wobble speed in cycles per second. |
-| `bot_drainbias` | `0` | Scales ordinary non-drainlock drain holds. Higher = longer opportunistic drain taps. Feeds `BotGetDrainHoldBiasMs()`. |
+| `bot_drainbias` | `0` | Scales ordinary non-drainlock drain holds. Higher = longer opportunistic drain taps. Feeds `BotGetDrainHoldBiasMs()`. Independently, health deficit can boost drain/heal priority in combat; defensive aggression strengthens that recovery preference. |
 | `bot_drainlockbias` | `0` | Chance weight for committing to long deep-drain taps when the bot has a big FP lead. Separate from that cvar-driven behavior, bots that are behind on HP will keep heal-driven deep drainlocks until topped off unless aggression becomes extremely reckless. Feeds `NewBotAI_ShouldDrainlockDeep()`. |
 | `bot_antidrainbias` | `0` | Weight bonus for attacking drain-users. When enemy can drain and is low HP, bots prioritize killing them. Feeds `NewBotAI_GetAntiDrainWeight()`. |
 | `bot_lightningbias` | `0` | Chance weight for using lightning. Applies to bots that know lightning and pass the normal range/visibility/resource checks. |
 | `bot_lightningdistance` | `400` | Minimum range for lightning usage. Bot must be at least this far from the enemy. |
-| `bot_mistakebias` | `0` | Chance weight (0-100) for imperfect combat decisions. Gripkick escapes use `bot_gkmistakebias` instead. Saber choices account for spacing, recovery, recent trades, and opponent pressure: countering or continuing after a hit is useful only when the opening supports it. Lower skill and higher bias favor weaker timing, positioning, and combinations rather than persistent inactivity. Level 10 has no configured mistake roll, but can still select another credible legal option; good-option variety is independent of mistakes. |
+| `bot_mistakebias` | `0` | Chance weight (0-100) for imperfect combat decisions. Gripkick escapes use `bot_gkmistakebias` instead. Saber choices account for spacing, recovery, recent trades, and opponent pressure: countering or continuing after a hit is useful only when the opening supports it. Lower skill and higher bias now more often select weaker timing, positioning, and combinations rather than persistent inactivity. Level 10 has no configured mistake roll, but can still select another credible legal option; good-option variety is independent of mistakes. |
 | `bot_gkmistakebias` | `0` | Chance weight (0-100) for gripkick escape mistakes only: delayed or never-attempted pull-outs, push instead of pull, mis-aimed escape pulls and being rattled by a fast gripkick (scaled by how fast the gripper moves the bot). Scales with skill the same way as `bot_mistakebias`; level 10 never makes them and `0` disables them at every level. Tune it separately to keep high-level bots clean while lower levels still fumble. |
 | `bot_learning` | `1` | Enables learned sequence weights from compatible `LocalBotLearnedSequence` rows loaded on map load and between duels; force reactions, combo follow-ups, throw decisions and saber-controller attack preferences receive bounded bonuses. `0` disables these live learned weights but does not disable recording or the separate `bot_learningbaseline`. |
 | `bot_learningstrength` | `1` | Scales the live learned bonus (`0` disables it). After scaling by strength and skill the bonus is capped at ±30 weight, so data can tip a close choice but cannot override hard safety gates. The separate baked baseline is controlled by `bot_learningbaseline`. |
@@ -170,7 +170,7 @@ During the temporary duel no-strafe gate, free selection boundaries deliberately
 |------|---------|-------------|
 | `bot_ptk_fpdifference` | `20` | Force-point advantage required before PTK weight is boosted. |
 | `bot_ptk_hpdifference` | `15` | Health advantage required before PTK weight is boosted. |
-| `bot_ptk_aggressionbias` | `0` | Aggression bias scaling for PTK weight. Higher = PTK only when very aggressive. With 40+ FP and a 20-39 HP+AP lead, PTK gets an extra `25 + bias/2` (2/3 of that under 60 FP); at a 40+ lead only `10 + bias/5`, because drain was the stronger option there in the duel tracks. An anti-drain saber-throw dump (ending under 10 FP) is skipped while the bot already leads by 20+ HP+AP. |
+| `bot_ptk_aggressionbias` | `0` | Aggression bias scaling for PTK weight. Higher values increase PTK initiative, including when force reaches the 40-point budget and after a confirmed close-range saber hit. With 40+ FP and a 20-39 HP+AP lead, PTK gets an extra `25 + bias/2` (2/3 of that under 60 FP); at a 40+ lead only `10 + bias/5`, because drain was the stronger option there in the duel tracks. An anti-drain saber-throw dump (ending under 10 FP) is skipped while the bot already leads by 20+ HP+AP. |
 
 **PTK chain flow:**
 1. `NewBotAI_GetPTKWeight()` computes a weight based on FP/HP advantages + aggression.
@@ -187,8 +187,8 @@ During the temporary duel no-strafe gate, free selection boundaries deliberately
 
 | Cvar | Default | Description |
 |------|---------|-------------|
-| `bot_aimspeed` | `0` | 0 = legacy aim speed from per-bot `.jkb` turnspeed_combat. 1-10 = multiplier on legacy combat turning with strict monotonic progression (higher is always faster, 10 fastest). Affects aim turn speed only. |
-| `bot_delay` | `0` | Preferred name for extra response delay (ms). The configured delay is still scaled by each bot’s `.jkb` reflex, then additionally scaled by bot level (1 gets full add-on, 10 gets none). |
+| `bot_aimspeed` | `0` | 0 = legacy aim speed from per-bot `.jkb` turnspeed_combat. 1-10 = progressively faster aim turns. Direct saber-technique and saber-throw steering also respect skill and aim speed, so hard-coded corrections do not bypass the turn limit. |
+| `bot_delay` | `0` | Preferred name for extra response delay (ms). The configured delay is still scaled by each bot’s `.jkb` reflex, then additionally scaled by bot level (1 gets full add-on, 10 gets none). It also lengthens saber counter readiness after taking a hit. |
 | `bot_delayresponsetime` | `0` | Legacy alias for `bot_delay`. |
 | `bot_responseTimeDelay` | `0` | Legacy alias for `bot_delay`. |
 
@@ -1804,7 +1804,7 @@ g_newBotAI (master switch)
   |           +-- bot_saberthrowbias --> saber throw weight
   |           +-- bot_gripkickbias --> grip initiation weight
   |           +-- Legacy fan hold/dwell/yaw controls --> legacy fan-chain patterns only
-  |           +-- bot_drainbias --> drain hold duration
+  |           +-- bot_drainbias --> drain hold duration; health recovery weight
   |           +-- bot_antidrainbias --> anti-drain priority
   |           +-- bot_lightningbias + bot_lightningdistance --> lightning
   |           +-- bot_ptk_aggressionbias + bot_ptk_fpdifference + bot_ptk_hpdifference --> PTK

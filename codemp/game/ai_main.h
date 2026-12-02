@@ -584,6 +584,9 @@ typedef struct bot_state_s
 	int					navHoldUntil; // expiry for navRecoverMode==2 temporary walk-forward traversal
 	qboolean			navBuildWaypointTrail; // on maps that start with no waypoints, append a waypoint at each adventure-phase end
 	int					lightningHoldUntil; // keep selecting lightning until this time unless the target closes inside bot_lightningdistance
+	int					routeDrainUntil; // bounded drain tap during a grounded recorded route recovery pause
+	int					routeDrainNextTime; // cooldown preventing route recovery taps from holding the route indefinitely
+	int					routeDrainTargetNum;
 	int					forceChoice;
 	int					forceChoiceEnemy;
 	int					forceChoiceUntil;

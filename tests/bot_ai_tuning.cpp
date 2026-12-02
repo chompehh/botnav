@@ -33,6 +33,53 @@ BOOST_AUTO_TEST_CASE( carrying_a_flag_replaces_aggression_base_but_preserves_mod
 	BOOST_CHECK_EQUAL(NewBotAI_AggressionBias(0.8f, -0.8f, 1, -0.4f, -0.3f, -0.2f), -1.0f);
 }
 
+BOOST_AUTO_TEST_CASE( direct_combat_aim_and_technique_precision_follow_skill_and_aimspeed )
+{
+	BOOST_CHECK_LT(NewBotAI_CombatAimScale(1.0f, 4.0f),
+		NewBotAI_CombatAimScale(5.0f, 4.0f));
+	BOOST_CHECK_LT(NewBotAI_CombatAimScale(5.0f, 4.0f),
+		NewBotAI_CombatAimScale(10.0f, 4.0f));
+	BOOST_CHECK_LE(NewBotAI_CombatAimScale(10.0f, 4.0f),
+		NewBotAI_CombatAimScale(10.0f, 10.0f));
+	BOOST_CHECK_EQUAL(NewBotAI_CombatAimScale(10.0f, 0.0f), 1.0f);
+}
+
+BOOST_AUTO_TEST_CASE( ptk_readiness_and_confirmed_hit_followups_scale_with_bias )
+{
+	BOOST_CHECK_EQUAL(NewBotAI_PTKReadinessBonus(39, 100, -1), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_PTKReadinessBonus(40, 0, -1), 20);
+	BOOST_CHECK_GT(NewBotAI_PTKReadinessBonus(40, 100, -1),
+		NewBotAI_PTKReadinessBonus(40, 0, -1));
+	BOOST_CHECK_GT(NewBotAI_PTKReadinessBonus(40, 0, 100),
+		NewBotAI_PTKReadinessBonus(40, 0, 801));
+}
+
+BOOST_AUTO_TEST_CASE( health_recovery_priority_is_bounded_and_yields_to_aggression )
+{
+	BOOST_CHECK_EQUAL(NewBotAI_RecoveryPriorityBonus(0, -1.0f), 0);
+	BOOST_CHECK_GT(NewBotAI_RecoveryPriorityBonus(50, -1.0f),
+		NewBotAI_RecoveryPriorityBonus(50, 1.0f));
+	BOOST_CHECK_EQUAL(NewBotAI_RecoveryPriorityBonus(100, -1.0f), 30);
+	BOOST_CHECK_EQUAL(NewBotAI_RecoveryPriorityBonus(50, 1.0f), 0);
+}
+
+BOOST_AUTO_TEST_CASE( push_pull_exposure_suppresses_offense_except_an_immediate_no_exit_threat )
+{
+	BOOST_CHECK(!BotNav_LedgeOffenseAllowed(1, 200.0f, 1, 1));
+	BOOST_CHECK(!BotNav_LedgeOffenseAllowed(1, 80.0f, 0, 0));
+	BOOST_CHECK(BotNav_LedgeOffenseAllowed(1, 80.0f, 0, 1));
+	BOOST_CHECK(BotNav_LedgeOffenseAllowed(0, 80.0f, 1, 1));
+}
+
+BOOST_AUTO_TEST_CASE( route_drain_is_grounded_noncritical_recovery_only )
+{
+	BOOST_CHECK(BotNav_RouteDrainAllowed(1, 1, 0, 1, 1, 1, 1, 1, 1));
+	BOOST_CHECK(!BotNav_RouteDrainAllowed(1, 0, 0, 1, 1, 1, 1, 1, 1));
+	BOOST_CHECK(!BotNav_RouteDrainAllowed(1, 1, 1, 1, 1, 1, 1, 1, 1));
+	BOOST_CHECK(!BotNav_RouteDrainAllowed(1, 1, 0, 1, 0, 1, 1, 1, 1));
+	BOOST_CHECK(!BotNav_RouteDrainAllowed(1, 1, 0, 1, 1, 0, 1, 1, 1));
+}
+
 BOOST_AUTO_TEST_CASE( defensive_flag_personalities_guard_recover_and_escort_instead_of_hunting )
 {
 	BOOST_CHECK_EQUAL(BotSFJ_DefensiveFlagGoal(-0.5f, 0, 0, -1.0f, -1.0f),
@@ -1293,6 +1340,7 @@ BOOST_AUTO_TEST_CASE( saber_tactic_mistakes_scale_down_to_zero_at_level_ten )
 {
 	BOOST_CHECK( NewBotAI_GetSaberTacticMistakeChance( 2, 70 ) >
 		NewBotAI_GetSaberTacticMistakeChance( 8, 70 ) );
+	BOOST_CHECK_GT( NewBotAI_GetSaberTacticMistakeChance( 6, 70 ), 80 );
 	BOOST_CHECK_EQUAL( NewBotAI_GetSaberTacticMistakeChance( 10, 100 ), 0 );
 }
 
