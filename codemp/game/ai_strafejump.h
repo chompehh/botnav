@@ -632,12 +632,12 @@ static inline void BotSFJ_HopEvidenceNote(int *failures, int *passes, int succes
 		++*failures;
 }
 
-#define BOT_SFJ_ROUTE_STATS_VERSION 13
+#define BOT_SFJ_ROUTE_STATS_VERSION 15
 
 static inline void BotSFJ_MigrateHopEvidence(int version, int *deaths, int *recentFailures,
 	int *recentPasses)
 {
-	if (version < BOT_SFJ_ROUTE_STATS_VERSION)
+	if (version < 13)
 	{
 		*deaths = 0;
 		*recentFailures = 0;
@@ -1826,6 +1826,62 @@ static inline float BotSFJ_ForceJumpRetryHeight(float recordedHeight, int failur
 	float height = recordedHeight + (float)(failures > 4 ? 4 : (failures < 0 ? 0 : failures)) * 32.0f;
 
 	return BotSFJ_ClampSetting(height, 0.0f, maximumHeight);
+}
+
+/* Only use longitudinal misses; lateral misses and ambiguous landings have other causes. */
+static inline int BotSFJ_ForceJumpLandingDirection(const float *start, const float *target,
+	const float *landing, int flagTarget)
+{
+	float dx = target[0] - start[0], dy = target[1] - start[1];
+	float length = sqrtf(dx * dx + dy * dy), along, lateral;
+	float tolerance = flagTarget ? 32.0f : 48.0f;
+	if (length < 32.0f)
+		return 0;
+	dx /= length;
+	dy /= length;
+	along = (landing[0] - target[0]) * dx + (landing[1] - target[1]) * dy;
+	lateral = (landing[0] - target[0]) * -dy + (landing[1] - target[1]) * dx;
+	if (!isfinite(along) || !isfinite(lateral) || fabsf(lateral) > 96.0f)
+		return 0;
+	if (along < -tolerance && landing[2] <= target[2] + 48.0f)
+		return 1;
+	if (along > tolerance && fabsf(landing[2] - target[2]) <= 64.0f)
+		return -1;
+	return 0;
+}
+
+static inline int BotSFJ_ForceJumpNextHoldAdjustment(int adjustment, int direction)
+{
+	int next = adjustment + direction * 40;
+	return next < -200 ? -200 : next > 200 ? 200 : next;
+}
+
+static inline int BotSFJ_ForceJumpChooseTrial(int adjustment, int direction, int best, int bestValid)
+{
+	int next = BotSFJ_ForceJumpNextHoldAdjustment(adjustment, direction);
+	return bestValid && (next - best > 120 || best - next > 120) ? best : next;
+}
+
+static inline int BotSFJ_ImprovisedForceTarget(const float *start, const float *target,
+	float maximumHeight)
+{
+	float dx = target[0] - start[0], dy = target[1] - start[1];
+	float rise = target[2] - start[2], distance = dx * dx + dy * dy;
+	return isfinite(distance) && isfinite(rise) && isfinite(maximumHeight) &&
+		distance >= 64.0f * 64.0f && distance <= 512.0f * 512.0f &&
+		rise >= 24.0f && rise <= maximumHeight - 16.0f;
+}
+
+static inline int BotSFJ_ImprovisedStatMatches(const float *start, const float *target,
+	int context, const float *savedStart, const float *savedTarget, int savedContext)
+{
+	float sx = start[0] - savedStart[0], sy = start[1] - savedStart[1];
+	float sz = start[2] - savedStart[2], tx = target[0] - savedTarget[0];
+	float ty = target[1] - savedTarget[1], tz = target[2] - savedTarget[2];
+	float startDistance = sx * sx + sy * sy + sz * sz;
+	float targetDistance = tx * tx + ty * ty + tz * tz;
+	return context == savedContext && isfinite(startDistance) && isfinite(targetDistance) &&
+		startDistance <= 64.0f * 64.0f && targetDistance <= 48.0f * 48.0f;
 }
 
 static inline int BotSFJ_RecordedLandingAllows(float targetX, float targetY,

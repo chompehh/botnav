@@ -250,6 +250,7 @@ XCVAR_DEF( g_gunGame,					"0",			CVU_GunGame,		CVAR_ARCHIVE,									qtrue )
 
 //JAPRO MOVEMENT
 XCVAR_DEF( g_flipKick,					"0",			CVU_Flipkick,		CVAR_ARCHIVE,									qtrue )
+XCVAR_DEF( g_saberduelflipkick,			"0",			NULL,				CVAR_ARCHIVE|CVAR_SERVERINFO,					qtrue )
 XCVAR_DEF( g_nonRandomKnockdown,		"0",			NULL,				CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( g_fixRoll,					"0",			CVU_Roll,			CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( g_onlyBhop,					"0",			CVU_Bhop,			CVAR_ARCHIVE,									qtrue )

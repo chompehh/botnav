@@ -245,6 +245,7 @@ void CG_ParseServerinfo( void ) {
 	cgs.legacyProtocol = qfalse;
 	cgs.restricts = 0;
 	cgs.taystJKinfo =  atoi(Info_ValueForKey(info, "taystJKinfo")); // taystjk feature flags
+	cgs.saberDuelFlipkick = atoi(Info_ValueForKey(info, "g_saberduelflipkick"));
 
 	gamename = Info_ValueForKey(info, "gamename");
 	if (gamename) {

@@ -815,6 +815,11 @@ static inline int NewBotAI_SaberFamilyMaySelectRecipe(newbotai_saber_family_t fa
 	return family == NEWBOTAI_SABER_HORIZONTAL || family == NEWBOTAI_SABER_DIAGONAL_VERTICAL;
 }
 
+static inline int NewBotAI_SaberRecipeStance(int fanStance, int stance)
+{
+	return fanStance || stance == 3;
+}
+
 static inline int NewBotAI_SaberSequenceId(newbotai_saber_family_t family)
 {
 	return family >= NEWBOTAI_SABER_SEQUENCE_FIRST && family <= NEWBOTAI_SABER_SEQUENCE_LAST ?
@@ -984,7 +989,7 @@ static inline float NewBotAI_SaberContactCounterYaw(newbotai_saber_yaw_phase_t p
 	if (range > NEWBOTAI_SABER_SWING_START_MAX_RANGE)
 		scale *= (NEWBOTAI_SABER_LONG_SWING_RANGE - range) /
 			(NEWBOTAI_SABER_LONG_SWING_RANGE - NEWBOTAI_SABER_SWING_START_MAX_RANGE);
-	return NewBotAI_SaberPokeCounterYaw(phase, progress, actualDirection) * scale;
+	return NewBotAI_SaberPokeCounterYaw(phase, progress, actualDirection) * scale * 1.5f;
 }
 
 // Conservative control envelopes, not measured human animation templates.
@@ -1379,6 +1384,22 @@ static inline void NewBotAI_SaberAimAlignedFooting(float yawError, float range,
 	*right = lateral > 0.3827f ? 1 : lateral < -0.3827f ? -1 : 0;
 	if (!*forward && !*right)
 		*right = lateral > 0.0f ? 1 : lateral < 0.0f ? -1 : fallbackSide;
+}
+
+static inline void NewBotAI_SaberHorizontalPressureFooting(int stance, int direction,
+	float progress, int remainingMs, int *forward, int *right)
+{
+	if (!direction || (stance != 2 && stance != 3))
+		return;
+	*forward = 1;
+	*right = 0;
+	if (stance == 3 || progress >= 0.35f)
+		*right = -direction;
+	if (remainingMs > 0 && remainingMs <= 60)
+	{
+		*forward = 0;
+		*right = -direction;
+	}
 }
 
 static inline int NewBotAI_SaberParryCounterReady(int weaponTime, int elapsed,
@@ -2456,6 +2477,16 @@ static inline float NewBotAI_SaberYawOffsetScaled(newbotai_saber_yaw_phase_t pha
 	return actualDirection * (start - 2.0f * amplitude * progress);
 }
 
+static inline float NewBotAI_SaberStartYawOffset(int stance, int direction)
+{
+	float degrees;
+	if (!direction || (stance != 2 && stance != 3))
+		return 0.0f;
+	degrees = stance == 3 ? (direction > 0 ? 15.0f : 12.0f) :
+		(direction > 0 ? 12.0f : 8.0f);
+	return direction > 0 ? degrees : -degrees;
+}
+
 // Grounded human horizontal yaw profiles cross the target late in L2R, rather than
 // converging to center. Red uses a smaller arc; staffs/duals retain their wider sweep.
 #define NEWBOTAI_SABER_HUMAN_YAW_POINTS 5
@@ -2723,6 +2754,36 @@ static inline int NewBotAI_DuelOnlyInputFlags(int flags, int attackMask, int for
 /* Passive -4/-5 etiquette: walk near the target and answer meditation in kind. */
 #define NEWBOTAI_PASSIVE_WALK_RANGE 384.0f
 #define NEWBOTAI_PASSIVE_MEDITATE_RANGE 512.0f
+#define NEWBOTAI_PASSIVE_MEDITATE_REACTION_MIN_MS 1200
+#define NEWBOTAI_PASSIVE_MEDITATE_REACTION_MAX_MS 3300
+
+static inline int NewBotAI_WalkMove(int move)
+{
+	if (move > 64) return 64;
+	if (move < -64) return -64;
+	return move;
+}
+
+static inline void NewBotAI_PassiveMeditateReaction(int passive, int hurt, int partner,
+	int now, int delay, int *present, int *startUntil, int *lingerUntil)
+{
+	if (!passive || hurt)
+	{
+		*present = *startUntil = *lingerUntil = 0;
+	}
+	else if (partner && !*present)
+	{
+		*startUntil = now + delay;
+		*lingerUntil = 0;
+		*present = 1;
+	}
+	else if (!partner && *present)
+	{
+		*startUntil = 0;
+		*lingerUntil = now + delay;
+		*present = 0;
+	}
+}
 
 enum
 {

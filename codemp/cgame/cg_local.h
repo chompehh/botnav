@@ -2271,6 +2271,7 @@ typedef struct cgs_s {
 	serverMod_t	serverMod;
 	int			cinfo;
 	int			jcinfo;
+	int			saberDuelFlipkick;
 	int			jcinfo2;
 	int         taystJKinfo;
 	qboolean	pluginSet;
