@@ -77,6 +77,18 @@ BOOST_AUTO_TEST_CASE( push_pull_exposure_suppresses_offense_except_an_immediate_
 
 BOOST_AUTO_TEST_CASE( passive_duel_mode_walks_near_target_and_mirrors_meditation )
 {
+	int present = 0, start = 0, linger = 0;
+	NewBotAI_PassiveMeditateReaction(1, 0, 1, 100, 1200, &present, &start, &linger);
+	BOOST_CHECK_EQUAL(start, 1300);
+	NewBotAI_PassiveMeditateReaction(1, 0, 1, 500, 3000, &present, &start, &linger);
+	BOOST_CHECK_EQUAL(start, 1300);
+	NewBotAI_PassiveMeditateReaction(1, 0, 0, 2000, 3300, &present, &start, &linger);
+	BOOST_CHECK_EQUAL(linger, 5300);
+	NewBotAI_PassiveMeditateReaction(1, 1, 0, 2100, 0, &present, &start, &linger);
+	BOOST_CHECK_EQUAL(linger, 0);
+	BOOST_CHECK_EQUAL(NewBotAI_WalkMove(127), 64);
+	BOOST_CHECK_EQUAL(NewBotAI_WalkMove(-127), -64);
+	BOOST_CHECK_EQUAL(NewBotAI_WalkMove(32), 32);
 	BOOST_CHECK(NewBotAI_PassiveWalk(1, 1, 300.0f, 0));
 	BOOST_CHECK(!NewBotAI_PassiveWalk(1, 1, 600.0f, 0));
 	BOOST_CHECK(!NewBotAI_PassiveWalk(0, 1, 300.0f, 0));
@@ -90,6 +102,58 @@ BOOST_AUTO_TEST_CASE( passive_duel_mode_walks_near_target_and_mirrors_meditation
 	BOOST_CHECK_EQUAL(NewBotAI_PassiveMeditateAction(1, 1, 800.0f, 0, 0, 0), NEWBOTAI_MEDITATE_NONE);
 	BOOST_CHECK_EQUAL(NewBotAI_PassiveMeditateAction(1, 1, 200.0f, 1, 1, 1), NEWBOTAI_MEDITATE_STOP);
 	BOOST_CHECK_EQUAL(NewBotAI_PassiveMeditateAction(0, 1, 200.0f, 1, 1, 0), NEWBOTAI_MEDITATE_STOP);
+}
+
+BOOST_AUTO_TEST_CASE( horizontal_pressure_footing_keeps_momentum_and_prepares_links )
+{
+	int forward = -1, right = 0;
+	BOOST_CHECK(NewBotAI_SaberRecipeStance(1, 2));
+	BOOST_CHECK(NewBotAI_SaberRecipeStance(0, 3));
+	BOOST_CHECK(!NewBotAI_SaberRecipeStance(0, 1));
+	BOOST_CHECK_EQUAL(NewBotAI_SaberStartYawOffset(2, 1), 12.0f);
+	BOOST_CHECK_EQUAL(NewBotAI_SaberStartYawOffset(2, -1), -8.0f);
+	BOOST_CHECK_EQUAL(NewBotAI_SaberStartYawOffset(3, 1), 15.0f);
+	NewBotAI_SaberHorizontalPressureFooting(2, 1, 0.1f, 200, &forward, &right);
+	BOOST_CHECK_EQUAL(forward, 1);
+	BOOST_CHECK_EQUAL(right, 0);
+	NewBotAI_SaberHorizontalPressureFooting(2, 1, 0.5f, 120, &forward, &right);
+	BOOST_CHECK_EQUAL(forward, 1);
+	BOOST_CHECK_EQUAL(right, -1);
+	NewBotAI_SaberHorizontalPressureFooting(3, -1, 0.1f, 300, &forward, &right);
+	BOOST_CHECK_EQUAL(forward, 1);
+	BOOST_CHECK_EQUAL(right, 1);
+	NewBotAI_SaberHorizontalPressureFooting(3, -1, 0.9f, 40, &forward, &right);
+	BOOST_CHECK_EQUAL(forward, 0);
+	BOOST_CHECK_EQUAL(right, 1);
+	NewBotAI_SaberHorizontalPressureFooting(1, -1, 0.5f, 100, &forward, &right);
+	BOOST_CHECK_EQUAL(forward, 0);
+	BOOST_CHECK_EQUAL(right, 1);
+}
+
+BOOST_AUTO_TEST_CASE( force_jump_landing_adjustment_ignores_ambiguous_misses )
+{
+	const float start[] = {0, 0, 0}, target[] = {200, 0, 80};
+	const float shortLanding[] = {100, 0, 0}, longLanding[] = {270, 0, 80};
+	const float lateralLanding[] = {100, 150, 0}, closeLanding[] = {180, 0, 80};
+	const float nearFlag[] = {240, 0, 80};
+	BOOST_CHECK_EQUAL(BotSFJ_ForceJumpLandingDirection(start, target, shortLanding, 0), 1);
+	BOOST_CHECK_EQUAL(BotSFJ_ForceJumpLandingDirection(start, target, longLanding, 0), -1);
+	BOOST_CHECK_EQUAL(BotSFJ_ForceJumpLandingDirection(start, target, lateralLanding, 0), 0);
+	BOOST_CHECK_EQUAL(BotSFJ_ForceJumpLandingDirection(start, target, closeLanding, 0), 0);
+	BOOST_CHECK_EQUAL(BotSFJ_ForceJumpLandingDirection(start, target, nearFlag, 0), 0);
+	BOOST_CHECK_EQUAL(BotSFJ_ForceJumpLandingDirection(start, target, nearFlag, 1), -1);
+	BOOST_CHECK_EQUAL(BotSFJ_ForceJumpNextHoldAdjustment(0, 1), 40);
+	BOOST_CHECK_EQUAL(BotSFJ_ForceJumpNextHoldAdjustment(0, -1), -40);
+	BOOST_CHECK_EQUAL(BotSFJ_ForceJumpNextHoldAdjustment(200, 1), 200);
+	BOOST_CHECK_EQUAL(BotSFJ_ForceJumpNextHoldAdjustment(-200, -1), -200);
+	BOOST_CHECK_EQUAL(BotSFJ_ForceJumpChooseTrial(120, 1, 0, 1), 0);
+	BOOST_CHECK_EQUAL(BotSFJ_ForceJumpChooseTrial(120, 1, 0, 0), 160);
+	BOOST_CHECK(BotSFJ_ImprovisedForceTarget(start, target, 192.0f));
+	BOOST_CHECK(!BotSFJ_ImprovisedForceTarget(start, shortLanding, 192.0f));
+	BOOST_CHECK(!BotSFJ_ImprovisedForceTarget(start, target, 80.0f));
+	BOOST_CHECK(BotSFJ_ImprovisedStatMatches(start, target, 4, start, target, 4));
+	BOOST_CHECK(!BotSFJ_ImprovisedStatMatches(start, target, 4, start, target, 5));
+	BOOST_CHECK(!BotSFJ_ImprovisedStatMatches(start, target, 4, lateralLanding, target, 4));
 }
 
 BOOST_AUTO_TEST_CASE( route_drain_is_grounded_noncritical_recovery_only )
@@ -2684,9 +2748,9 @@ BOOST_AUTO_TEST_CASE( saber_catalog_has_twelve_distinct_ordinary_grounded_recipe
 BOOST_AUTO_TEST_CASE( saber_contact_counteryaw_scales_skill_and_actual_contact_range )
 {
 	BOOST_CHECK_CLOSE( NewBotAI_SaberContactCounterYaw( NEWBOTAI_SABER_YAW_ACTIVE,
-		0.475f, 1, 40.0f, 10.0f ), 6.0f, 0.001f );
+		0.475f, 1, 40.0f, 10.0f ), 9.0f, 0.001f );
 	BOOST_CHECK_CLOSE( NewBotAI_SaberContactCounterYaw( NEWBOTAI_SABER_YAW_ACTIVE,
-		0.475f, -1, 40.0f, 1.0f ), -1.5f, 0.001f );
+		0.475f, -1, 40.0f, 1.0f ), -2.25f, 0.001f );
 	BOOST_CHECK_SMALL( NewBotAI_SaberContactCounterYaw( NEWBOTAI_SABER_YAW_RECOVER,
 		0.475f, 1, 40.0f, 10.0f ), 0.001f );
 	BOOST_CHECK_SMALL( NewBotAI_SaberContactCounterYaw( NEWBOTAI_SABER_YAW_ACTIVE,
@@ -6086,6 +6150,9 @@ BOOST_AUTO_TEST_CASE( old_route_blocks_expire_once_on_upgrade )
 	BOOST_CHECK(BotSFJ_TrackHopTrustedForSpeed(0, failures, passes, 1));
 	deaths = 1;
 	failures = 12;
+	BotSFJ_MigrateHopEvidence(13, &deaths, &failures, &passes);
+	BOOST_CHECK_EQUAL(deaths, 1);
+	BOOST_CHECK_EQUAL(failures, 12);
 	BotSFJ_MigrateHopEvidence(BOT_SFJ_ROUTE_STATS_VERSION, &deaths, &failures, &passes);
 	BOOST_CHECK_EQUAL(deaths, 1);
 	BOOST_CHECK_EQUAL(failures, 12);

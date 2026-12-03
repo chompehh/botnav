@@ -381,6 +381,7 @@ typedef struct bot_state_s
 
 	int					botChallengingTime;
 	int					botDuelRequestThrottleUntil; // minimum spacing between any duel send/accept action
+	int					botDuelRetryUntil;
 
 	char				forceinfo[MAX_FORCE_INFO_SIZE];
 
@@ -509,6 +510,8 @@ typedef struct bot_state_s
 	int					passiveMeditateAction;	// NEWBOTAI_MEDITATE_* chosen this frame (applied to the ucmd)
 	int					passiveMeditateLingerUntil;	// keep meditating briefly after the target stops
 	int					passiveMeditateTryTime;	// debounce for starting the meditate taunt
+	int					passiveMeditateStartUntil;
+	int					passiveMeditatePartnerPresent;
 	int					saberDefenseEnemyNum;
 	int					saberDefenseRecoveryUntil;
 	int					saberDefenseFollowupUntil;
@@ -667,6 +670,15 @@ typedef struct bot_state_s
 	int					sfjRouteTime;		// level.time the route was last advanced
 	qboolean			sfjForceJumpHop;	// current recorded hop includes a force jump
 	float				sfjForceJumpTargetHeight;
+	int					sfjForceJumpHoldTrial;
+	qboolean			sfjForceJumpHoldNoted;
+	qboolean			sfjImprovisedForceTrial;
+	qboolean			sfjImprovisedForceActive;
+	qboolean			sfjImprovisedForceInterfered;
+	int					sfjImprovisedForceContext;
+	int					sfjImprovisedForceStartTime;
+	vec3_t				sfjImprovisedForceStart;
+	vec3_t				sfjImprovisedForceTarget;
 	qboolean			sfjRouteApproach;
 	qboolean			sfjRouteAcquiring;
 	qboolean			sfjRouteAttemptActive;

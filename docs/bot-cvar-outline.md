@@ -8,7 +8,19 @@ This document describes all cvars added for the NewBotAI system and how they rel
 |------|---------|-------------|
 | `g_newBotAI` | `0` | Master switch. 0 = legacy bot AI, 1 = NewBotAI combat logic. |
 | `g_flipKick` | `0` | Engine-level flipkick enable. 1 = JA+ style, 2 = flood-protected, 3 = JK2 style. Required for flipkicks and PTK combos. |
+| `g_saberduelflipkick` | `0` | Allow flipkicks in private saber-only duels when `g_flipKick` is enabled. Replicated to compatible clients for prediction. |
 | `bot_navigation` | `1` | Enable waypoint-based navigation pathing while NewBotAI is active. |
+
+Recorded force-jump hops adapt their hold per route node and speed context after clear
+short or long landings. Improvised upward strafe jumps can also try a force hold when
+levitation is legal and the full predicted arc is safe; their bounded map-local results
+are kept separately by takeoff, target, Speed state and levitation level. Trials change
+by 40 ms (or the equivalent 16u height), bounded to 200 ms; successful holds are retained
+in route stats. Sideways misses and predicted hazards do not train the hold. Existing
+route safety and human-route trust rules remain.
+Yellow and red horizontal pressure keeps moving forward during the swing; red also
+uses the existing stance-specific learned recipe selection. Defense and movement-safety
+gates still take priority.
 
 ## Targeting
 
@@ -1133,7 +1145,7 @@ When a retreating bot (hard/soft retreat, or backing off from a fast incoming en
 
 Notes:
 - `-4` and `-5` bots fight normally once a duel actually starts (`duelInProgress`); outside an accepted duel they remain passive, including during route travel and explore windows. Route recovery drain and stale attack/force inputs cannot bypass this policy. Self-defense buffs, heal, speed and navigation jumps remain available; offensive channels are stopped. Saber-only duels reject offensive force input while retaining ordinary jump movement.
-- Outside an accepted duel, `-4`/`-5` bots are civil: within 384u of their target they walk (grounded, not recently hurt, not on a recorded hop) instead of running. When a visible human within 512u meditates, the bot faces them and meditates too, holding the pose without attack, force or jump input. It stays 0.8-2 s after the human stops, then stands. Being hurt, or a duel starting, ends the pose at once. Bots never challenge a meditating player and never challenge while meditating. Only human meditation triggers this, so bots cannot keep each other meditating. The pose obeys `g_emotesDisable`.
+- Outside an accepted duel, `-4`/`-5` bots are civil: within 384u of their target they walk (grounded, not recently hurt, not on a recorded hop) instead of running. When a visible human within 512u meditates, the bot reacts after 1.2-3.3 s and meditates too, holding the pose without attack, force or jump input. It stays another 1.2-3.3 s after the human stops, then stands. Being hurt, or a duel starting, ends the pose at once. Bots never challenge a meditating player and never challenge while meditating. Only human meditation triggers this, so bots cannot keep each other meditating. The pose obeys `g_emotesDisable`.
 - `-3` bots target the true nearest enemy (no health weighting), like `-1`, while still issuing/accepting duels.
 - Bots throttle self-initiated duel requests to one every 7 seconds by default. While humans are active, bot-vs-bot offers in `-3`/`-4`/`-5` are throttled to once every 2 minutes so human duel opportunities are not crowded out; with no humans around the normal 7 second cooldown applies.
 - After offering a duel, a bot stays passive for 3 seconds: it stands still, faces the target, and does not attack, so the offer can be accepted. In `-3` it may drain if it was just hurt or is low on health; `-4`/`-5` do not drain outside an accepted duel. The hold ends early if the duel starts or the bot takes heavy damage.

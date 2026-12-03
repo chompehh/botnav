@@ -251,7 +251,7 @@ static int GetFlipkick(playerState_t *ps) {
 		return JVM_FlipkickSetting(ps->stats[STAT_RESTRICTIONS], 0);
 #if _GAME
 		if (ps->duelInProgress) {
-			if (dueltypes[ps->clientNum] == 0) { //NF.. man this sucks.. fucks up JA+ nf duels
+			if (dueltypes[ps->clientNum] == 0 && !g_saberduelflipkick.integer) {
 				return 0;
 			}
 		}
@@ -259,7 +259,7 @@ static int GetFlipkick(playerState_t *ps) {
 #else
 		if (cgs.serverMod == SVMOD_JAPRO) {
 			if (ps->duelInProgress) {
-				if (cg_dueltypes[ps->clientNum] == 1) { //NF
+				if (cg_dueltypes[ps->clientNum] == 1 && !cgs.saberDuelFlipkick) {
 					return 0;
 				}
 			}

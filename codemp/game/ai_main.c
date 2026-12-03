@@ -332,6 +332,7 @@ static void QDECL NewBotAI_CombatDecision(bot_state_t *bs, const char *decision,
 static void QDECL BotSFJ_DebugEvent(bot_state_t *bs, int category, int tone, int kind,
 	int intervalMs, const char *tag, const char *fmt, ...);
 int WaitingForNow(bot_state_t *bs, vec3_t goalpos);
+static void BotNav_ApplyElevatorBoarding(bot_state_t *bs, bot_input_t *bi);
 static void BotSFJ_SelectIntent(bot_state_t *bs);
 static void BotSFJ_ManageRouteSpeed(bot_state_t *bs);
 static void BotSFJ_FinishTrackAttempt(bot_state_t *bs, qboolean completed, qboolean stalled);
@@ -1385,6 +1386,7 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 		NewBotAI_ApplyThrowSurvivalInput(bs, &bi);
 	BotNav_FilterGapInput(bs, &bi, time);
 	BotNav_FilterCombatHazardInput(bs, &bi, time);
+	BotNav_ApplyElevatorBoarding(bs, &bi);
 	elevatorEscape = BotNav_ApplyCrusherEscape(bs, &bi, time);
 	//respawn hack
 	if (bi.actionflags & ACTION_RESPAWN) {
@@ -1392,6 +1394,8 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	}
 	//convert the bot input to a usercmd
 	NewBotAI_FilterDuelOnlyInput(bs, &bi);
+	if (elevatorEscape)
+		bi.actionflags &= ~ACTION_WALK;
 	bs->sfjLastRandomUse = BotInputToUserCommand(&bi, &bs->lastucmd,
 		bs->cur_ps.delta_angles, time,
 		bs->noUseTime, bs->sfjOwnsInput || bs->navWallJumpUntil > time ? qfalse : qtrue);
@@ -1429,6 +1433,11 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 			client->jvmBotAttackTime = time + interval;
 	}
 	NewBotAI_ApplyPassiveMeditateCmd(bs, &bs->lastucmd);
+	if (bs->lastucmd.buttons & BUTTON_WALKING)
+	{
+		bs->lastucmd.forwardmove = NewBotAI_WalkMove(bs->lastucmd.forwardmove);
+		bs->lastucmd.rightmove = NewBotAI_WalkMove(bs->lastucmd.rightmove);
+	}
 	NewBotAI_RecordCounterEscape(bs, &bs->lastucmd, time);
 	//subtract the delta angles
 	for (j = 0; j < 3; j++) {
@@ -4631,6 +4640,7 @@ static void BotSFJ_Clear(bot_state_t *bs)
 	bs->sfjRoute = 0;
 	bs->sfjRouteNode = 0;
 	bs->sfjForceJumpHop = qfalse;
+	bs->sfjImprovisedForceTrial = bs->sfjImprovisedForceActive = qfalse;
 	bs->sfjHopYawOffset = 0.0f;
 	bs->sfjRecoveryUntil = 0;
 	bs->sfjIntent = BOT_SFJ_INTENT_NONE;
@@ -4725,6 +4735,7 @@ static void BotSFJ_Abort(bot_state_t *bs, int time)
 	bs->sfjRoute = 0;
 	bs->sfjRouteNode = 0;
 	bs->sfjForceJumpHop = qfalse;
+	bs->sfjImprovisedForceTrial = bs->sfjImprovisedForceActive = qfalse;
 	bs->sfjHopYawOffset = 0.0f;
 	bs->sfjIntent = BOT_SFJ_INTENT_NONE;
 	bs->sfjIntentTime = 0;
@@ -4758,6 +4769,7 @@ static void BotSFJ_Release(bot_state_t *bs, int time)
 	bs->sfjRoute = 0;
 	bs->sfjRouteNode = 0;
 	bs->sfjForceJumpHop = qfalse;
+	bs->sfjImprovisedForceTrial = bs->sfjImprovisedForceActive = qfalse;
 	bs->sfjArcCheckedTime = 0;
 }
 
@@ -4793,7 +4805,8 @@ static bot_sfj_conflict_t BotSFJ_GetInputConflict(bot_state_t *bs, playerState_t
 		BOT_SFJ_HARD("missing state");
 	routeAir = bs->sfjRoute > 0 && ps->groundEntityNum == ENTITYNUM_NONE;
 	recordedForceAir = BotSFJ_RecordedForceAir(bs->sfjRoute, bs->sfjRouteHopLaunched,
-		ps->groundEntityNum != ENTITYNUM_NONE, bs->sfjForceJumpHop) ? qtrue : qfalse;
+		ps->groundEntityNum != ENTITYNUM_NONE, bs->sfjForceJumpHop) ||
+		(bs->sfjImprovisedForceActive && ps->groundEntityNum == ENTITYNUM_NONE) ? qtrue : qfalse;
 	recordedWallAir = bs->sfjRoute && bs->sfjRouteHopLaunched &&
 		(bs->sfjRouteWallStage || bs->sfjRouteWallDone) &&
 		(ps->legsAnim == BOTH_FORCEWALLRUNFLIP_START || ps->legsAnim == BOTH_FORCEWALLRUNFLIP_END ||
@@ -4829,7 +4842,7 @@ static bot_sfj_conflict_t BotSFJ_GetInputConflict(bot_state_t *bs, playerState_t
 		bs->sfjPhase == BOT_SFJ_PHASE_OFF)
 		BOT_SFJ_HARD("levitation already active");
 	if ((ps->fd.forceJumpCharge > 0 &&
-		!BotSFJ_TrackForceJumpChargeAllows(bs->sfjRoute, bs->sfjForceJumpHop,
+		!BotSFJ_TrackForceJumpChargeAllows(bs->sfjRoute || bs->sfjImprovisedForceActive, bs->sfjForceJumpHop,
 			bs->sfjRouteApproach)) ||
 		(ps->forceJumpFlip && !recordedForceAir && !recordedWallAir) || bs->forceJumping > level.time)
 		BOT_SFJ_HARD("force jump charge/flip");
@@ -5791,6 +5804,7 @@ typedef struct
 	int speedContext;
 	int routeId;
 	int recordedAt;
+	int improvised;
 	int deaths;
 	int unsafe;
 	int hopFailures[BOT_SFJ_TRACK_MAX_NODES];
@@ -5799,6 +5813,9 @@ typedef struct
 	int hopRecentFailures[BOT_SFJ_TRACK_MAX_NODES];
 	int hopRecentPasses[BOT_SFJ_TRACK_MAX_NODES];
 	float hopHoldHeight[BOT_SFJ_TRACK_MAX_NODES];
+	int hopHoldTrial[BOT_SFJ_TRACK_MAX_NODES];
+	int hopHoldBest[BOT_SFJ_TRACK_MAX_NODES];
+	int hopHoldBestValid[BOT_SFJ_TRACK_MAX_NODES];
 	float hopYawOffset[BOT_SFJ_TRACK_MAX_NODES];
 	int hopRetryUntil[BOT_SFJ_TRACK_MAX_NODES];
 	float distance;
@@ -6316,7 +6333,7 @@ static int BotSFJ_FindRouteStat(const vec3_t start, const vec3_t end,
 
 	for (i = 0; i < g_botSfjRouteStatCount; i++)
 	{
-		if (g_botSfjRouteStats[i].speedContext == speedContext &&
+		if (!g_botSfjRouteStats[i].improvised && g_botSfjRouteStats[i].speedContext == speedContext &&
 			g_botSfjRouteStats[i].routeId == routeId &&
 			g_botSfjRouteStats[i].recordedAt == recordedAt &&
 			Distance(g_botSfjRouteStats[i].start, start) <= BOT_SFJ_ROUTE_STAT_MATCH &&
@@ -6331,6 +6348,45 @@ static int BotSFJ_FindRouteStat(const vec3_t start, const vec3_t end,
 	g_botSfjRouteStats[i].speedContext = speedContext;
 	g_botSfjRouteStats[i].routeId = routeId;
 	g_botSfjRouteStats[i].recordedAt = recordedAt;
+	return g_botSfjRouteStatCount++;
+}
+
+/* Synthetic entries share the existing map-local persistence but never match a route. */
+#define BOT_SFJ_IMPROVISED_STAT_LIMIT 128
+
+static int BotSFJ_ImprovisedStat(const vec3_t start, const vec3_t end, int context, qboolean create)
+{
+	static int warnUntil;
+	int i, count = 0;
+	for (i = 0; i < g_botSfjRouteStatCount; i++)
+	{
+		const bot_sfj_route_stat_t *stat = &g_botSfjRouteStats[i];
+		if (!stat->improvised)
+			continue;
+		count++;
+		if (BotSFJ_ImprovisedStatMatches(start, end, context,
+			stat->start, stat->end, stat->recordedAt))
+			return i;
+	}
+	if (!create)
+		return -1;
+	if (count >= BOT_SFJ_IMPROVISED_STAT_LIMIT ||
+		g_botSfjRouteStatCount >= BOT_SFJ_MAX_ROUTE_STATS -
+			(BOT_SFJ_MAX_TRACK_ROUTES - g_botSfjTrackRouteCount) * 4)
+	{
+		if (level.time >= warnUntil)
+		{
+			trap->Print(S_COLOR_YELLOW "Improvised force-jump learning is full; new locations cannot be saved.\n");
+			warnUntil = level.time + 60000;
+		}
+		return -1;
+	}
+	memset(&g_botSfjRouteStats[i], 0, sizeof(g_botSfjRouteStats[i]));
+	VectorCopy(start, g_botSfjRouteStats[i].start);
+	VectorCopy(end, g_botSfjRouteStats[i].end);
+	g_botSfjRouteStats[i].speedContext = -1;
+	g_botSfjRouteStats[i].recordedAt = context;
+	g_botSfjRouteStats[i].improvised = 1;
 	return g_botSfjRouteStatCount++;
 }
 
@@ -6354,6 +6410,8 @@ static qboolean BotSFJ_StatMatchesLoadedRoute(const bot_sfj_route_stat_t *stat)
 {
 	int i;
 
+	if (stat->improvised)
+		return qfalse;
 	for (i = 0; i < g_botSfjTrackRouteCount; i++)
 	{
 		const bot_sfj_track_route_t *route = &g_botSfjTrackRoutes[i];
@@ -6516,6 +6574,31 @@ static void BotSFJ_LoadRouteStats(const char *lowerMap)
 			COM_ParseFloat(&text, &stat.captureMs) || stat.captures < 0 ||
 			!isfinite(stat.captureMs) || stat.captureMs < 0.0f))
 			break;
+		if (version >= 14)
+		{
+			for (node = 0; node < BOT_SFJ_TRACK_MAX_NODES; node++)
+			{
+				if (COM_ParseInt(&text, &stat.hopHoldTrial[node]) ||
+					COM_ParseInt(&text, &stat.hopHoldBest[node]) ||
+					COM_ParseInt(&text, &stat.hopHoldBestValid[node]) ||
+					stat.hopHoldTrial[node] < -200 || stat.hopHoldTrial[node] > 200 ||
+					stat.hopHoldBest[node] < -200 || stat.hopHoldBest[node] > 200 ||
+					stat.hopHoldBestValid[node] < 0 || stat.hopHoldBestValid[node] > 1)
+				{
+					valid = qfalse;
+					break;
+				}
+			}
+			if (!valid)
+				break;
+		}
+		if (version >= 15)
+		{
+			if (COM_ParseInt(&text, &stat.improvised) || stat.improvised < 0 ||
+				stat.improvised > 1 || (stat.improvised &&
+				(stat.speedContext != -1 || stat.routeId != 0 || stat.recordedAt >= 16)))
+				break;
+		}
 		if (stat.attempts < 0 || stat.completions < 0 || stat.completions > stat.attempts ||
 			stat.stalls < 0 || stat.interrupted < 0 || stat.speedContext < -1 ||
 			stat.speedContext > 3 || stat.deaths < 0 || stat.unsafe < 0 ||
@@ -6524,7 +6607,7 @@ static void BotSFJ_LoadRouteStats(const char *lowerMap)
 			!isfinite(stat.speedIntegral) || stat.speedIntegral < 0.0f ||
 			!isfinite(stat.referenceIntegral) || stat.referenceIntegral < 0.0f)
 			continue;
-		if (version < BOT_SFJ_ROUTE_STATS_VERSION)
+		if (version < 13)
 		{
 			/* Let old recordings run their full length again, retaining positive evidence. */
 			stat.attempts = stat.completions;
@@ -6543,8 +6626,9 @@ static void BotSFJ_LoadRouteStats(const char *lowerMap)
 				continue;
 			carried++;
 		}
-		k = BotSFJ_FindRouteStat(stat.start, stat.end, stat.speedContext,
-			stat.routeId, stat.recordedAt, qtrue);
+		k = stat.improvised ? BotSFJ_ImprovisedStat(stat.start, stat.end, stat.recordedAt, qtrue) :
+			BotSFJ_FindRouteStat(stat.start, stat.end, stat.speedContext,
+				stat.routeId, stat.recordedAt, qtrue);
 		if (k < 0)
 			break;
 		g_botSfjRouteStats[k] = stat;
@@ -6772,14 +6856,17 @@ static void BotSFJ_WriteRouteStats(void)
 				g_botSfjTrackRoutes[i].stat[context] < BOT_SFJ_MAX_ROUTE_STATS)
 				referenced[g_botSfjTrackRoutes[i].stat[context]] = 1;
 	/* Loaded routes first, then a bounded carry-over for routes a later export may restore. */
-	for (pass = 0; pass < 2; pass++)
+	for (pass = 0; pass < 3; pass++)
 	for (i = 0; i < g_botSfjRouteStatCount; i++)
 	{
 		const bot_sfj_route_stat_t *stat = &g_botSfjRouteStats[i];
 		int node;
 		const char *line;
 
-		if ((pass == 0) != (referenced[i] != 0) || !BotSFJ_RouteStatHasEvidence(stat))
+		if ((pass == 0 && !referenced[i]) ||
+			(pass == 1 && (referenced[i] || !stat->improvised)) ||
+			(pass == 2 && (referenced[i] || stat->improvised)) ||
+			!BotSFJ_RouteStatHasEvidence(stat))
 			continue;
 		if (pass && ++carried > BOT_SFJ_MAX_ROUTE_STATS - BOT_SFJ_MAX_TRACK_ROUTES * 4)
 			break;
@@ -6810,6 +6897,14 @@ static void BotSFJ_WriteRouteStats(void)
 			stat->terminal[0], stat->terminal[1], stat->terminal[2]);
 		trap->FS_Write(line, strlen(line), f);
 		line = va(" %i %.0f", stat->captures, stat->captureMs);
+		trap->FS_Write(line, strlen(line), f);
+		for (node = 0; node < BOT_SFJ_TRACK_MAX_NODES; node++)
+		{
+			line = va(" %i %i %i", stat->hopHoldTrial[node], stat->hopHoldBest[node],
+				stat->hopHoldBestValid[node]);
+			trap->FS_Write(line, strlen(line), f);
+		}
+		line = va(" %i", stat->improvised);
 		trap->FS_Write(line, strlen(line), f);
 		trap->FS_Write("\n", 1, f);
 	}
@@ -7333,6 +7428,8 @@ void BotSFJ_Interference(int clientNum)
 		bs->sfjRouteInterfered = qtrue;
 		bs->sfjHopInterfered = qtrue;
 	}
+	if (bs->sfjImprovisedForceTrial || bs->sfjImprovisedForceActive)
+		bs->sfjImprovisedForceInterfered = qtrue;
 	if (bs->sfjPendingHopTime)
 		bs->sfjPendingHopInterfered = qtrue;
 }
@@ -7341,6 +7438,8 @@ static void BotSFJ_CheckInterference(bot_state_t *bs)
 {
 	const gclient_t *client = g_entities[bs->client].client;
 
+	if (!bs->sfjRouteAttemptActive && !bs->sfjPendingHopTime)
+		return;
 	if (client && ((bs->lastHurtTime > 0 && bs->lastHurtTime >= bs->sfjRouteStarted) ||
 		(client->pushEffectTime > 0 && client->pushEffectTime >= bs->sfjRouteStarted) ||
 		client->ps.fd.forceGripBeingGripped > level.time ||
@@ -7550,8 +7649,24 @@ static void BotSFJ_NoteHopPass(bot_state_t *bs)
 		if (!BotSFJ_HopBlocked(stat->hopDeaths[node], stat->hopRecentFailures[node], stat->hopRecentPasses[node]))
 			stat->hopRetryUntil[node] = 0;
 		stat->hopYawOffset[node] = bs->sfjHopYawOffset;
-		if (bs->sfjForceJumpHop)
-			stat->hopHoldHeight[node] = bs->sfjForceJumpTargetHeight;
+		if (bs->sfjForceJumpHop && !bs->sfjForceJumpHoldNoted &&
+			g_entities[bs->client].client &&
+			g_entities[bs->client].client->ps.groundEntityNum != ENTITYNUM_NONE &&
+			bs->sfjRoute > 0 && bs->sfjRoute <= g_botSfjTrackRouteCount &&
+			node < g_botSfjTrackRoutes[bs->sfjRoute - 1].nodeCount &&
+			BotSFJ_RecordedLandingAllows(
+				g_botSfjTrackRoutes[bs->sfjRoute - 1].node[node][0],
+				g_botSfjTrackRoutes[bs->sfjRoute - 1].node[node][1],
+				g_botSfjTrackRoutes[bs->sfjRoute - 1].node[node][2],
+				g_entities[bs->client].client->ps.origin[0],
+				g_entities[bs->client].client->ps.origin[1],
+				g_entities[bs->client].client->ps.origin[2], 48.0f))
+		{
+			stat->hopHoldBest[node] = stat->hopHoldTrial[node] = bs->sfjForceJumpHoldTrial;
+			stat->hopHoldBestValid[node] = 1;
+			stat->hopHoldHeight[node] = fmaxf(0.0f, bs->sfjForceJumpTargetHeight -
+				bs->sfjForceJumpHoldTrial * 0.4f);
+		}
 		g_botSfjRouteStatsDirty = qtrue;
 	}
 	bs->sfjRouteHopLaunched = qfalse;
@@ -7580,6 +7695,62 @@ void BotSFJ_ResolvedMotion(int clientNum, int previousGround, int upmove)
 		return;
 	bs = botstates[clientNum];
 	BotSFJ_CheckInterference(bs);
+	ps = &g_entities[clientNum].client->ps;
+	if (bs->inuse && !bs->sfjRoute && bs->sfjImprovisedForceTrial &&
+		!bs->sfjImprovisedForceActive && previousGround != ENTITYNUM_NONE &&
+		ps->groundEntityNum == ENTITYNUM_NONE && upmove >= 10)
+	{
+		bs->sfjImprovisedForceActive = qtrue;
+		bs->sfjImprovisedForceStartTime = level.time;
+	}
+	if (bs->sfjImprovisedForceActive)
+	{
+		const gclient_t *client = g_entities[clientNum].client;
+		if ((bs->lastHurtTime > 0 && bs->lastHurtTime >= bs->sfjImprovisedForceStartTime) ||
+			(client->pushEffectTime > 0 && client->pushEffectTime >= bs->sfjImprovisedForceStartTime) ||
+			ps->fd.forceGripBeingGripped > level.time || (ps->pm_flags & PMF_TIME_KNOCKBACK) ||
+			BG_InKnockDown(ps->legsAnim))
+			bs->sfjImprovisedForceInterfered = qtrue;
+		if (previousGround == ENTITYNUM_NONE && ps->groundEntityNum != ENTITYNUM_NONE)
+		{
+			if (!bs->sfjImprovisedForceInterfered && g_entities[clientNum].health > 0)
+			{
+				const int flagTarget = bs->sfjTravelGoalValid &&
+					(bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_ATTACK ||
+					 bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_RECOVER ||
+					 bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_SCORE) &&
+					Distance(bs->sfjImprovisedForceTarget, bs->sfjTravelGoal) <= 128.0f;
+				const int direction = BotSFJ_ForceJumpLandingDirection(bs->sfjImprovisedForceStart,
+					bs->sfjImprovisedForceTarget, ps->origin, flagTarget);
+				const int accurate = BotSFJ_RecordedLandingAllows(bs->sfjImprovisedForceTarget[0],
+					bs->sfjImprovisedForceTarget[1], bs->sfjImprovisedForceTarget[2],
+					ps->origin[0], ps->origin[1], ps->origin[2], flagTarget ? 32.0f : 48.0f);
+				const int statIndex = direction || accurate ?
+					BotSFJ_ImprovisedStat(bs->sfjImprovisedForceStart,
+						bs->sfjImprovisedForceTarget, bs->sfjImprovisedForceContext, qtrue) : -1;
+				if (statIndex >= 0)
+				{
+					bot_sfj_route_stat_t *stat = &g_botSfjRouteStats[statIndex];
+					if (direction)
+					{
+						stat->hopHoldTrial[0] = BotSFJ_ForceJumpChooseTrial(
+							bs->sfjForceJumpHoldTrial, direction,
+							stat->hopHoldBest[0], stat->hopHoldBestValid[0]);
+						stat->hopFailures[0]++;
+					}
+					else if (accurate)
+					{
+						stat->hopPasses[0]++;
+						stat->hopHoldTrial[0] = stat->hopHoldBest[0] = bs->sfjForceJumpHoldTrial;
+						stat->hopHoldBestValid[0] = 1;
+					}
+					g_botSfjRouteStatsDirty = qtrue;
+				}
+			}
+			bs->sfjImprovisedForceTrial = bs->sfjImprovisedForceActive = qfalse;
+			bs->sfjForceJumpHop = qfalse;
+		}
+	}
 	if (!bs->inuse || !bs->sfjRouteAttemptActive || bs->sfjRouteApproach ||
 		bs->sfjRoute <= 0 || bs->sfjRoute > g_botSfjTrackRouteCount)
 		return;
@@ -7587,7 +7758,6 @@ void BotSFJ_ResolvedMotion(int clientNum, int previousGround, int upmove)
 	node = bs->sfjRouteNode;
 	if (node < 0 || node >= route->nodeCount)
 		return;
-	ps = &g_entities[clientNum].client->ps;
 	if (!bs->sfjRouteHopLaunched && BotSFJ_RecordedEntryLaunch(route->entryKind, node,
 		previousGround != ENTITYNUM_NONE, ps->groundEntityNum != ENTITYNUM_NONE,
 		upmove, ps->velocity[2], BG_InRoll((playerState_t *)ps, ps->legsAnim)))
@@ -7596,8 +7766,14 @@ void BotSFJ_ResolvedMotion(int clientNum, int previousGround, int upmove)
 		bs->sfjRouteLaunchedNode = node;
 		bs->sfjRouteLaunchTime = level.time;
 		bs->sfjRouteLaunchCmdTime = ps->commandTime;
+		bs->sfjForceJumpHoldNoted = qfalse;
+		bs->sfjForceJumpHoldTrial = bs->sfjRouteStat >= 0 ?
+			g_botSfjRouteStats[bs->sfjRouteStat].hopHoldTrial[node] : 0;
 		bs->sfjRouteJumpReleaseMs = BotSFJ_ReplayJumpReleaseMs(
 			BotSFJ_RouteSamples(bs->sfjRoute - 1), route->sampleCount, node);
+		if (bs->sfjForceJumpHop && bs->sfjRouteJumpReleaseMs >= 0)
+			bs->sfjRouteJumpReleaseMs = Com_Clampi(0, 3000,
+				bs->sfjRouteJumpReleaseMs + bs->sfjForceJumpHoldTrial);
 		bs->sfjPendingHopTime = 0;
 		if (!node && route->entryKind != STRAFE_ROUTE_ENTRY_NORMAL)
 		{
@@ -7611,6 +7787,29 @@ void BotSFJ_ResolvedMotion(int clientNum, int previousGround, int upmove)
 		return;
 	loosen = bot_strafe_loosen.integer != 0;
 	from = node ? route->node[node - 1] : route->start;
+	if (bs->sfjRouteLaunchedNode == node && bs->sfjForceJumpHop && !bs->sfjForceJumpHoldNoted &&
+		!bs->sfjHopInterfered && !bs->sfjRouteInterfered &&
+		!bs->sfjRouteCollision && !bs->sfjRouteMomentumLost &&
+		bs->sfjRouteStat >= 0 && bs->sfjRouteStat < g_botSfjRouteStatCount)
+	{
+		const int flagTarget = bs->sfjTravelGoalValid && node == bs->sfjRouteEndNode - 1 &&
+			(bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_ATTACK ||
+			 bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_RECOVER ||
+			 bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_SCORE) &&
+			Distance(route->node[node], bs->sfjTravelGoal) <= 128.0f;
+		const int direction = BotSFJ_ForceJumpLandingDirection(from, route->node[node],
+			ps->origin, flagTarget);
+		if (direction)
+		{
+			bot_sfj_route_stat_t *stat = &g_botSfjRouteStats[bs->sfjRouteStat];
+			stat->hopHoldHeight[node] = fmaxf(stat->hopHoldHeight[node],
+				bs->sfjForceJumpTargetHeight - bs->sfjForceJumpHoldTrial * 0.4f);
+			stat->hopHoldTrial[node] = BotSFJ_ForceJumpChooseTrial(bs->sfjForceJumpHoldTrial,
+				direction, stat->hopHoldBest[node], stat->hopHoldBestValid[node]);
+			bs->sfjForceJumpHoldNoted = qtrue;
+			g_botSfjRouteStatsDirty = qtrue;
+		}
+	}
 	if (BotSFJ_TrackNodePassed(ps->origin, from, route->node[node], 1,
 		node == bs->sfjRouteEndNode - 1 ? 96.0f :
 			BotSFJ_TrackNodeTolerance(BotSFJ_Tolerance(),
@@ -10811,6 +11010,8 @@ static void BotSFJ_TrackRouteStyle(const bot_state_t *bs, bot_sfj_hop_style_t *s
 	const bot_sfj_track_route_t *route;
 
 	BotSFJ_HopStyleClear(style);
+	if (bs && (bs->sfjImprovisedForceTrial || bs->sfjImprovisedForceActive))
+		style->forceJump = 1;
 	if (!bs || bs->sfjRoute <= 0 || bs->sfjRoute > g_botSfjTrackRouteCount)
 		return;
 	route = &g_botSfjTrackRoutes[bs->sfjRoute - 1];
@@ -11052,7 +11253,8 @@ static qboolean BotSFJ_ArcIsSafe(bot_state_t *bs, const playerState_t *ps,
 	heldRemaining = launched ? commandMsec : 0;
 	forceRemaining = ps->fd.forcePower;
 	nextForceDrain = ps->fd.forcePowerDebounce[FP_LEVITATION];
-	if (bs->sfjRoute && bs->sfjForceJumpHop && bs->sfjForceJumpTargetHeight > 0.0f)
+	if ((bs->sfjRoute || bs->sfjImprovisedForceTrial || bs->sfjImprovisedForceActive) &&
+		bs->sfjForceJumpHop && bs->sfjForceJumpTargetHeight > 0.0f)
 	{
 		heldTarget = bs->sfjForceJumpTargetHeight;
 		recordedHold = qtrue;
@@ -11462,7 +11664,10 @@ static qboolean BotSFJ_CachedArcIsSafe(bot_state_t *bs, const playerState_t *ps,
 	if (bs->sfjRoute && bs->sfjForceJumpHop && ps->groundEntityNum != ENTITYNUM_NONE)
 	{
 		const bot_sfj_track_route_t *route = &g_botSfjTrackRoutes[bs->sfjRoute - 1];
-		const int failures = bs->sfjRouteStat >= 0 ?
+		const int failures = bs->sfjRouteStat >= 0 &&
+			!g_botSfjRouteStats[bs->sfjRouteStat].hopHoldTrial[bs->sfjRouteNode] &&
+			!g_botSfjRouteStats[bs->sfjRouteStat].hopHoldBestValid[bs->sfjRouteNode] &&
+			g_botSfjRouteStats[bs->sfjRouteStat].hopHoldHeight[bs->sfjRouteNode] <= 0.0f ?
 			g_botSfjRouteStats[bs->sfjRouteStat].hopRecentFailures[bs->sfjRouteNode] : 0;
 		const int forceLevel = ps->fd.forcePowerLevel[FP_LEVITATION];
 
@@ -11476,6 +11681,39 @@ static qboolean BotSFJ_CachedArcIsSafe(bot_state_t *bs, const playerState_t *ps,
 			bs->sfjForceJumpTargetHeight = BotSFJ_ClampSetting(
 				g_botSfjRouteStats[bs->sfjRouteStat].hopHoldHeight[bs->sfjRouteNode],
 				0.0f, forceJumpHeight[forceLevel]);
+		if (bs->sfjRouteStat >= 0 && forceLevel > 0 && forceLevel <= 3)
+			bs->sfjForceJumpTargetHeight = BotSFJ_ClampSetting(bs->sfjForceJumpTargetHeight +
+				g_botSfjRouteStats[bs->sfjRouteStat].hopHoldTrial[bs->sfjRouteNode] * 0.4f,
+				0.0f, forceJumpHeight[forceLevel]);
+	}
+	if (!bs->sfjRoute && !bs->sfjImprovisedForceActive &&
+		ps->groundEntityNum != ENTITYNUM_NONE)
+	{
+		const int forceLevel = ps->fd.forcePowerLevel[FP_LEVITATION];
+		bs->sfjImprovisedForceTrial = qfalse;
+		bs->sfjForceJumpHop = qfalse;
+		if (!bs->sfjBackward && bot_forcepowers.integer &&
+			!(g_forcePowerDisable.integer & (1 << FP_LEVITATION)) &&
+			forceLevel > FORCE_LEVEL_0 && forceLevel <= FORCE_LEVEL_3 &&
+			ps->fd.forcePower > 0 &&
+			BG_CanUseFPNow(level.gametype, (playerState_t *)ps, time, FP_LEVITATION) &&
+			!(bs->currentEnemy && bs->currentEnemy->client && bs->frame_Enemy_Vis &&
+				Distance(bs->currentEnemy->client->ps.origin, routeDestination) < 128.0f) &&
+			BotSFJ_ImprovisedForceTarget(ps->origin, routeDestination, forceJumpHeight[forceLevel]))
+		{
+			const int context = BotSFJ_PlayerSpeedContext(ps) * 4 + forceLevel - 1;
+			const int statIndex = BotSFJ_ImprovisedStat(ps->origin, routeDestination, context, qfalse);
+			bs->sfjImprovisedForceContext = context;
+			bs->sfjForceJumpHoldTrial = statIndex >= 0 ?
+				g_botSfjRouteStats[statIndex].hopHoldTrial[0] : 0;
+			VectorCopy(ps->origin, bs->sfjImprovisedForceStart);
+			VectorCopy(routeDestination, bs->sfjImprovisedForceTarget);
+			bs->sfjForceJumpTargetHeight = BotSFJ_ClampSetting(
+				routeDestination[2] - ps->origin[2] + 24.0f +
+					bs->sfjForceJumpHoldTrial * 0.4f, 32.0f, forceJumpHeight[forceLevel]);
+			bs->sfjImprovisedForceInterfered = qfalse;
+			bs->sfjImprovisedForceTrial = bs->sfjForceJumpHop = qtrue;
+		}
 	}
 	if (trustInput)
 	{
@@ -11487,6 +11725,12 @@ static qboolean BotSFJ_CachedArcIsSafe(bot_state_t *bs, const playerState_t *ps,
 	}
 	bs->sfjArcSafe = BotSFJ_ArcIsSafe(bs, ps, routeDirection, routeDestination,
 		commandMsec, sliceMsec);
+	if (!bs->sfjArcSafe && bs->sfjImprovisedForceTrial && !bs->sfjImprovisedForceActive)
+	{
+		bs->sfjImprovisedForceTrial = bs->sfjForceJumpHop = qfalse;
+		bs->sfjArcSafe = BotSFJ_ArcIsSafe(bs, ps, routeDirection, routeDestination,
+			commandMsec, sliceMsec);
+	}
 	hazard = bs->sfjArcHazard;
 	initialHazard = hazard;
 	initialForce = bs->sfjForceJumpHop;
@@ -13357,7 +13601,8 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 	}
 	if (BotSFJ_JumpPressed(bs->sfjPhase, grounded))
 		candidate.actionflags |= ACTION_JUMP;
-	else if (!grounded && bs->sfjRoute > 0 && !bs->sfjRouteApproach && (ps->pm_flags & PMF_JUMP_HELD) &&
+	else if (!grounded && (bs->sfjRoute > 0 || bs->sfjImprovisedForceActive) &&
+		!bs->sfjRouteApproach && (ps->pm_flags & PMF_JUMP_HELD) &&
 		hopStyle.forceJump && bot_forcepowers.integer && !(g_forcePowerDisable.integer & (1 << FP_LEVITATION)) &&
 		ps->fd.forcePowerLevel[FP_LEVITATION] > FORCE_LEVEL_0 && ps->fd.forcePower > 0)
 	{
@@ -14201,6 +14446,53 @@ int ScanForEnemies(bot_state_t* bs)
 	}
 
 	return bestindex;
+}
+
+static void BotNav_ApplyElevatorBoarding(bot_state_t *bs, bot_input_t *bi)
+{
+	const playerState_t *ps = &bs->cur_ps;
+	gentity_t *mover;
+	vec3_t destination, direction, mins = {-15.0f, -15.0f, DEFAULT_MINS_2};
+	vec3_t maxs = {15.0f, 15.0f, DEFAULT_MAXS_2};
+	trace_t trace;
+	float marginX, marginY, distance;
+	int ground = ps->groundEntityNum;
+	int mask = MASK_PLAYERSOLID | CONTENTS_LAVA | CONTENTS_SLIME | CONTENTS_NODROP;
+
+	if (ground < MAX_CLIENTS || ground >= ENTITYNUM_WORLD || !bs->navRideRestSince ||
+		level.time - bs->navRideRestSince < 400 || bs->navHazardUntil > level.time ||
+		!(bs->goalPosition[2] > ps->origin[2] + 48.0f ||
+			(bs->sfjTravelGoalValid && bs->sfjTravelGoal[2] > ps->origin[2] + 48.0f)) ||
+		(bs->currentEnemy && bs->frame_Enemy_Vis && bs->frame_Enemy_Len < BOT_SFJ_NAV_ENEMY_GUARD))
+		return;
+	mover = &g_entities[ground];
+	if (!mover->inuse || mover->s.eType != ET_MOVER || mover->moverState != MOVER_POS1 ||
+		mover->pos2[2] <= mover->pos1[2] + 32.0f)
+		return;
+	marginX = fminf(64.0f, (mover->r.absmax[0] - mover->r.absmin[0]) * 0.5f);
+	marginY = fminf(64.0f, (mover->r.absmax[1] - mover->r.absmin[1]) * 0.5f);
+	if (ps->origin[0] >= mover->r.absmin[0] + marginX &&
+		ps->origin[0] <= mover->r.absmax[0] - marginX &&
+		ps->origin[1] >= mover->r.absmin[1] + marginY &&
+		ps->origin[1] <= mover->r.absmax[1] - marginY)
+		return;
+	VectorSet(direction, (mover->r.absmin[0] + mover->r.absmax[0]) * 0.5f - ps->origin[0],
+		(mover->r.absmin[1] + mover->r.absmax[1]) * 0.5f - ps->origin[1], 0.0f);
+	distance = VectorNormalize(direction);
+	if (distance < 1.0f)
+		return;
+	VectorMA(ps->origin, fminf(32.0f, distance), direction, destination);
+	if (BotNav_SweepTouchesInstantKillTrigger(ps->origin, destination))
+		return;
+	JP_Trace(&trace, (float *)ps->origin, mins, maxs, destination, bs->client, mask, qfalse, 0, 0);
+	if (trace.startsolid || trace.allsolid || trace.fraction < 1.0f ||
+		(trace.contents & (CONTENTS_LAVA | CONTENTS_SLIME | CONTENTS_NODROP)))
+		return;
+	VectorCopy(direction, bi->dir);
+	bi->speed = 200.0f;
+	bi->actionflags &= ~(ACTION_MOVEFORWARD | ACTION_MOVEBACK | ACTION_MOVELEFT |
+		ACTION_MOVERIGHT | ACTION_JUMP | ACTION_DELAYEDJUMP);
+	bi->actionflags |= ACTION_WALK;
 }
 
 int WaitingForNow(bot_state_t *bs, vec3_t goalpos)
@@ -19759,7 +20051,7 @@ static qboolean NewBotAI_CanAttemptFlipkick(bot_state_t *bs)
 	}
 
 	if (bs->cur_ps.duelInProgress &&
-		dueltypes[bs->client] == 0)
+		dueltypes[bs->client] == 0 && !g_saberduelflipkick.integer)
 	{
 		return qfalse;
 	}
@@ -25379,6 +25671,8 @@ static qboolean NewBotAI_ShouldIssueBotDuelChallenge(bot_state_t *bs, int target
 	{
 		return qfalse;
 	}
+	if (g_entities[bs->client].client->ps.duelTime >= level.time)
+		return qfalse;
 	if (bs->botDuelRequestThrottleUntil > level.time ||
 		NewBotAI_DuelRequestCooldownBlocked(level.time, bs->botChallengingTime,
 			BotUnattendedSaberSoak(targetMode),
@@ -25406,7 +25700,8 @@ static qboolean NewBotAI_TryIssueBotDuelChallenge(bot_state_t *bs, int targetMod
 		return qfalse;
 	}
 
-	VectorSubtract(bs->currentEnemy->client->ps.origin, bs->eye, toEnemy);
+	VectorSubtract(bs->currentEnemy->client->ps.origin, bs->cur_ps.origin, toEnemy);
+	toEnemy[2] -= bs->cur_ps.viewheight * VectorLength(toEnemy) / 256.0f;
 	vectoangles(toEnemy, toEnemy);
 	VectorCopy(g_entities[bs->client].client->ps.viewangles, oldViewAngles);
 	VectorCopy(toEnemy, g_entities[bs->client].client->ps.viewangles);
@@ -25417,13 +25712,21 @@ static qboolean NewBotAI_TryIssueBotDuelChallenge(bot_state_t *bs, int targetMod
 	Cmd_EngageDuel_f(&g_entities[bs->client], duelType);
 
 	VectorCopy(oldViewAngles, g_entities[bs->client].client->ps.viewangles);
+	bs->botDuelRequestThrottleUntil = level.time + NEWBOTAI_DUEL_REQUEST_MIN_INTERVAL_MS;
+	if (!g_entities[bs->client].client->ps.duelInProgress &&
+		!(g_entities[bs->client].client->ps.duelIndex == bs->currentEnemy->s.number &&
+			g_entities[bs->client].client->ps.duelTime > level.time))
+	{
+		bs->botDuelRetryUntil = level.time + NEWBOTAI_DUEL_REQUEST_MIN_INTERVAL_MS;
+		return qfalse;
+	}
+	bs->botDuelRetryUntil = 0;
 	bs->botChallengingTime = level.time + NewBotAI_GetDuelRequestCooldownMs(
 		NEWBOTAI_DUEL_REQUEST_COOLDOWN_MS,
 		NEWBOTAI_DUEL_REQUEST_BOT_VS_BOT_COOLDOWN_MS,
 		BotTargetModeUsesExtendedBotDuelCooldown(targetMode) ? 1 : 0,
 		(g_entities[bs->client].r.svFlags & SVF_BOT) ? 1 : 0,
 		(bs->currentEnemy->r.svFlags & SVF_BOT) ? 1 : 0);
-	bs->botDuelRequestThrottleUntil = level.time + NEWBOTAI_DUEL_REQUEST_MIN_INTERVAL_MS;
 	bs->duelNoStrafeUntil = level.time + Com_Clampi(0, 10000, bot_duel_nostrafetime.integer);
 	bs->beStill = level.time + 250;
 	bs->doAttack = 0;
@@ -28113,15 +28416,20 @@ static void NewBotAI_ApplyPassiveEtiquette(bot_state_t *bs, bot_input_t *bi, int
 	gentity_t *self = &g_entities[bs->client];
 	gentity_t *partner;
 	float partnerDist = -1.0f, targetDist = -1.0f;
-	int selfMeditating, recentlyHurt, action;
+	int selfMeditating, recentlyHurt, action, delay = 0;
 
 	bs->passiveMeditateAction = NEWBOTAI_MEDITATE_NONE;
 	selfMeditating = NewBotAI_ClientMeditating(self);
 	recentlyHurt = bs->lastHurtTime > level.time - 3000;
 	partner = passive ? NewBotAI_PassiveMeditatingNeighbour(bs, &partnerDist) : NULL;
-	if (partner)
-		bs->passiveMeditateLingerUntil = level.time + Q_irand(800, 2000);
-	action = NewBotAI_PassiveMeditateAction(passive, partner != NULL, partnerDist,
+	if (passive && !recentlyHurt && (partner != NULL) != bs->passiveMeditatePartnerPresent)
+		delay = Q_irand(
+			NEWBOTAI_PASSIVE_MEDITATE_REACTION_MIN_MS, NEWBOTAI_PASSIVE_MEDITATE_REACTION_MAX_MS);
+	NewBotAI_PassiveMeditateReaction(passive, recentlyHurt, partner != NULL, level.time, delay,
+		&bs->passiveMeditatePartnerPresent, &bs->passiveMeditateStartUntil,
+		&bs->passiveMeditateLingerUntil);
+	action = NewBotAI_PassiveMeditateAction(passive,
+		partner != NULL && (selfMeditating || bs->passiveMeditateStartUntil <= level.time), partnerDist,
 		selfMeditating, bs->passiveMeditateLingerUntil > level.time, recentlyHurt);
 	bs->passiveMeditateAction = action;
 	if (action != NEWBOTAI_MEDITATE_NONE)
@@ -31464,7 +31772,8 @@ static newbotai_saber_family_t NewBotAI_SelectSaberSequence(bot_state_t *bs,
 	const int directionalEligible = context.closingKnown && context.currentDistance < 128.0f &&
 		ps->groundEntityNum != ENTITYNUM_NONE && !context.selfBlocked &&
 		!PM_SaberInReturn(ps->saberMove) && !bs->saberDefenseActive && !context.recentlyHurt;
-	if (!context.fanStance || !NewBotAI_SaberFamilyMaySelectRecipe(family) ||
+	if (!NewBotAI_SaberRecipeStance(context.fanStance, ps->fd.saberAnimLevel) ||
+		!NewBotAI_SaberFamilyMaySelectRecipe(family) ||
 		(context.saberOnlyDuel && context.enemyHorizontalFan && context.enemySwingChain >= 2 &&
 		 family == NEWBOTAI_SABER_HORIZONTAL) ||
 		NewBotAI_SaberNeedsSafetyExit(context))
@@ -32259,6 +32568,9 @@ static void NewBotAI_ApplySaberTechniqueInput(bot_state_t *bs, bot_input_t *bi, 
 			NewBotAI_SaberAnimationProgress(ps->torsoTimer, bs->saberTechniqueAnimDuration),
 			actualDirection, preparationDirection, bs->saberTechniqueFamily != NEWBOTAI_SABER_BASIC,
 			sweepAmplitude);
+		if (phase == NEWBOTAI_SABER_YAW_PREPARE && preparationDirection &&
+			(ps->fd.saberAnimLevel == SS_MEDIUM || ps->fd.saberAnimLevel == SS_STRONG))
+			offset = NewBotAI_SaberStartYawOffset(ps->fd.saberAnimLevel, preparationDirection);
 		if (!bs->saberTechniqueYawTime)
 			bs->saberTechniqueYawOffset = 0.0f;
 		sweepRate = NewBotAI_GetSaberSweepRateScaled(bs->settings.skill,
@@ -32339,6 +32651,10 @@ static void NewBotAI_ApplySaberTechniqueInput(bot_state_t *bs, bot_input_t *bi, 
 		VectorSubtract(bs->currentEnemy->r.currentOrigin, ps->origin, toEnemy);
 		NewBotAI_SaberAimAlignedFooting(AngleDelta(bi->viewangles[YAW], vectoyaw(toEnemy)),
 			NewBotAI_GetEnemyDistance2D(bs), actualDirection, &command.forward, &command.right);
+		if (g_entities[bs->client].health > 35 && !NewBotAI_IsRecoveryMovementActive(bs))
+			NewBotAI_SaberHorizontalPressureFooting(ps->fd.saberAnimLevel, actualDirection,
+				NewBotAI_SaberAnimationProgress(ps->torsoTimer, bs->saberTechniqueAnimDuration),
+				ps->weaponTime, &command.forward, &command.right);
 		if (bs->counterMotorUntil > time)
 			command.forward = BotLearn_CounterFootingForward(bs->counterMotorMode,
 				NewBotAI_GetEnemyDistance2D(bs), command.forward);
@@ -32629,7 +32945,13 @@ void NewBotAI_NF(bot_state_t *bs)
 	if (bs->cur_ps.forceHandExtend == HANDEXTEND_KNOCKDOWN)
 		NewBotAI_Getup(bs);
 	else
+	{
 		NewBotAI_RunCircleEscape(bs);
+		if (NewBotAI_IsSaberOnlyDuel(bs) && g_saberduelflipkick.integer &&
+			NewBotAI_CanAttemptFlipkick(bs) &&
+			bs->frame_Enemy_Len <= NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE)
+			NewBotAI_Flipkick(bs);
+	}
 }
 
 void G_Kill(gentity_t *ent);
@@ -33513,7 +33835,8 @@ static void NewBotAI_UpdateDuelStalemate(bot_state_t *bs, int targetMode)
 		bs->duelStalemateSince = level.time;
 		return;
 	}
-	if (level.time - bs->duelStalemateSince < NEWBOTAI_DUEL_STALEMATE_MS)
+	if (level.time - bs->duelStalemateSince < NEWBOTAI_DUEL_STALEMATE_MS +
+		(bs->botDuelRetryUntil >= level.time ? NEWBOTAI_DUEL_STALEMATE_MS : 0))
 		return;
 
 	otherBS = botstates[enemy->s.number];
