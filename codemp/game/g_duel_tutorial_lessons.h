@@ -79,6 +79,7 @@ typedef struct {
 #define DC_LESSON(t,a,m,p,l2,l3) {t,a,m,p,l2,l3,DUEL_CURRICULUM_LITERAL,-1,-1}
 #define DC_COST(t,p) {t,0,1,DC_POWER(p),0,0,DUEL_CURRICULUM_MINIMUM_FP,DUEL_CURRICULUM_##p,-1}
 #define DC_START(t,p) {t,0,1,DC_POWER(p),0,0,DUEL_CURRICULUM_THRESHOLD_AND_COST,DUEL_CURRICULUM_##p,-1}
+#define DC_STARTA(t,p) {t,1,1,DC_POWER(p),0,0,DUEL_CURRICULUM_THRESHOLD_AND_COST,DUEL_CURRICULUM_##p,-1}
 #define DC_ACT(t,a,p) {t,a,1,DC_POWER(p),0,0,DUEL_CURRICULUM_ACTION_COST,DUEL_CURRICULUM_##p,-1}
 #define DC_ACT2(t,a,p,q) {t,a,1,DC_POWER(p)|DC_POWER(q),0,0,DUEL_CURRICULUM_ACTION_COST,DUEL_CURRICULUM_##p,-1}
 #define DC_PAIR(t,a,p,q) {t,a,1,DC_POWER(p)|DC_POWER(q),0,0,DUEL_CURRICULUM_TWO_COSTS_SUM,DUEL_CURRICULUM_##p,DUEL_CURRICULUM_##q}
@@ -124,7 +125,7 @@ static const duel_curriculum_lesson_t g_duelCurriculumLessons[] = {
 	DC_ACT_VALUE("Heal spends %d ^5FP^7 for up to %d ^1HP^7 at your level, capped by missing ^1HP^7.",0,HEAL,HEAL_GAIN),
 	DC_B("If you have ^140 HP^7 and the opponent has 80, create space and Heal rather than charging into another exchange.",DC_POWER(HEAL)),
 	DC_LESSON("If you have ^180 HP^7 and the opponent has 40, press the advantage, but leave enough ^5FP^7 to answer a counter.",0,1,0,0,0),
-	DC_VALUES("Grip spends %d ^5FP^7 after acquiring a target, then %d ^5FP^7 per hold tick.",0,DC_POWER(GRIP),GRIP_START_COST,GRIP_HOLD_COST),
+	DC_START("Grip requires %d ^5FP^7 to start, then takes %d ^5FP^7 on acquisition plus 1 ^5FP^7 per hold tick.",GRIP),
 	DC_VALUES("Drain fires at a nominal %d ms cadence and costs %d ^5FP^7 per processed shot; line misses can skip the cost.",0,DC_POWER(DRAIN),DRAIN_SHOT_MS,DRAIN_SHOT_COST),
 	DC_VALUES("Lightning's ongoing ticks cost %d ^5FP^7 each at a nominal %d ms cadence.",0,DC_POWER(LIGHTNING),LIGHTNING_SHOT_COST,LIGHTNING_SHOT_MS),
 	/* Healing. */
@@ -264,7 +265,7 @@ static const duel_curriculum_lesson_t g_duelCurriculumLessons[] = {
 	DC_PULL_THROW("Pull %d plus throw %d costs %d ^5FP^7; a clean throw has %d base ^1damage^7 before reductions.",1),
 	DC_PAIR("Absorb and Speed cost %d and %d ^5FP^7, totaling %d ^5FP^7 before Absorb's ongoing drain.",1,ABSORB,SPEED),
 	DC_PAIR("Protect and Pull cost %d and %d ^5FP^7, totaling %d ^5FP^7 before Protect's ongoing drain.",1,PROTECT,PULL),
-	DC_VALUES("Grip spends %d ^5FP^7 on acquisition and %d per hold tick; its starting threshold is a separate check.",1,DC_POWER(GRIP),GRIP_START_COST,GRIP_HOLD_COST),
+	DC_STARTA("Keep %d ^5FP^7 before Grip; the grab takes %d ^5FP^7, then each hold tick takes 1 ^5FP^7 more.",GRIP),
 	DC_A("After Drain, both players have a recovery delay; repeated clean hits can keep the target's delay refreshed.",DC_POWER(DRAIN)),
 	DC_A("Lightning can interrupt an opponent's approach; combine it with movement to control the distance.",DC_POWER(LIGHTNING)),
 	DC_ACT("Throw spends %d ^5FP^7 on launch; normal ^5FP^7 regeneration is suppressed while the blade is in flight.",1,THROW),
@@ -318,7 +319,7 @@ static const duel_curriculum_lesson_t g_duelCurriculumLessons[] = {
 	DC_A("A gripped opponent close enough to kick may punish the hold. Control separation during acquisition.",DC_POWER(GRIP)),
 	DC_A("Grip followed by a saber approach requires releasing the hold and tracking the target's new location.",DC_POWER(GRIP)),
 	DC_A("An opponent's Absorb can reduce or prevent Grip effects; watch the result before closing.",DC_POWER(GRIP)),
-	DC_VALUES("Grip requires a separate threshold, then spends %d ^5FP^7 on acquisition and %d ^5FP^7 per hold tick.",1,DC_POWER(GRIP),GRIP_START_COST,GRIP_HOLD_COST),
+	DC_STARTA("Grip can't start below %d ^5FP^7; once it grabs, it takes %d ^5FP^7 plus 1 ^5FP^7 per hold tick.",GRIP),
 	DC_A("Choose the Grip line before starting: terrain can obstruct the target or your own retreat.",DC_POWER(GRIP)),
 	DC_A("A failed Grip leaves a committed attacker; strafe out of the opponent's counterattack line.",DC_POWER(GRIP)),
 	DC_A("If a Grip ends without moving the opponent as expected, do not swing at their assumed landing spot.",DC_POWER(GRIP)),
@@ -406,7 +407,7 @@ static const duel_curriculum_lesson_t g_duelCurriculumLessons[] = {
 	DC_A("Short Drain taps after successful attacks can keep pressure on a low-^5FP^7 opponent while recovering ^1HP^7.",DC_POWER(DRAIN)),
 	DC_ACT("Speed spends %d ^5FP^7; close and stop at saber range rather than running past the target.",1,SPEED),
 	DC_ACT("Pull spends %d ^5FP^7; confirm displacement before committing to a close kick.",1,PULL),
-	DC_VALUE("Grip spends %d ^5FP^7 on acquisition, plus hold ticks; release and track the target before swinging.",1,DC_POWER(GRIP),GRIP_START_COST),
+	DC_STARTA("Grip needs %d ^5FP^7, takes %d on the grab plus hold ticks; release and track the target before swinging.",GRIP),
 	DC_ACT2("Push spends %d FP; keep that reserve after Lightning if you plan to Push away.",1,PUSH,LIGHTNING),
 	DC_A("After a saber hit, ^3PTK^7 adds a throw and kick threat while the opponent recovers.",DC_POWER(PULL)|DC_POWER(THROW)),
 	DC_A("Absorb, close distance, then use the saber: active defense does not guarantee the opponent cannot counter.",DC_POWER(ABSORB)),
@@ -716,6 +717,43 @@ static inline int G_DuelCurriculumBasicBatch(int start, unsigned int availablePo
 		indices[count] = previous = selected;
 		start = selected + 1;
 		++count;
+	}
+	return count;
+}
+
+/* Scan in catalog order, recording only delivered indices. Ineligible lessons
+ * remain available if the player's powers or server restrictions change. */
+static inline int G_DuelCurriculumStartedBasics(const unsigned char *seen)
+{
+	int i;
+	for (i = 0; i < (int)DUEL_CURRICULUM_COUNT; ++i)
+		if (seen[i] && !g_duelCurriculumLessons[i].advanced)
+			return 1;
+	return 0;
+}
+
+static inline int G_DuelCurriculumUnheardBatch(int first, int end, int advanced,
+	const unsigned char *seen, unsigned int availablePowers, const int *powerLevels,
+	const duel_curriculum_inputs_t *inputs, char messages[][150], int *indices, int limit)
+{
+	int i, count = 0, previous = -1, group = -1;
+	unsigned int topic = 0;
+	char message[150];
+	for (i = first; i < end && i < (int)DUEL_CURRICULUM_COUNT && count < limit; ++i)
+	{
+		const duel_curriculum_lesson_t *lesson = &g_duelCurriculumLessons[i];
+		if (seen[i] || lesson->advanced != advanced ||
+			!G_DuelCurriculumAllowed(lesson, 1, availablePowers, powerLevels) ||
+			!G_DuelCurriculumRender(lesson, inputs, message, sizeof(message)))
+			continue;
+		if (count && (advanced || (first == 0 ?
+			G_DuelCurriculumIntroGroup(i) != group :
+			(i != previous + 1 || !topic || lesson->requiredPowers != topic))))
+			break;
+		group = G_DuelCurriculumIntroGroup(i);
+		topic = lesson->requiredPowers;
+		previous = indices[count] = i;
+		memcpy(messages[count++], message, strlen(message) + 1);
 	}
 	return count;
 }

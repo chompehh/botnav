@@ -70,15 +70,40 @@ typedef enum
 #define BOTLEARN_SABER_SEQUENCE_COUNT 12
 #define BOTLEARN_SABER_SEQUENCE_LENGTH 3
 
-/* Version 1 counter trials are separate from action-token and motor evidence. */
-#define BOTLEARN_COUNTER_CHOICES 3
+/* Counter trials are separate from action-token and recorded motor evidence.
+ * V2 stores opponent source and uses four motor choices; V1 is not reinterpreted. */
+#define BOTLEARN_COUNTER_CHOICES 4
+#define BOTLEARN_COUNTER_ESCAPE 3
+#define BOTLEARN_COUNTER_SOAK_KEY (1 << 20)
 #define BOTLEARN_COUNTER_RECIPE_BASE BOTLEARN_COUNTER_CHOICES
 #define BOTLEARN_COUNTER_FAMILIES (6 + BOTLEARN_SABER_SEQUENCE_COUNT)
-#define BOTLEARN_COUNTER_MOTORS 2
+#define BOTLEARN_COUNTER_MOTORS 4
 #define BOTLEARN_COUNTER_COMBO_BASE (BOTLEARN_COUNTER_RECIPE_BASE + \
 	BOTLEARN_COUNTER_CHOICES * BOTLEARN_COUNTER_FAMILIES * BOTLEARN_COUNTER_MOTORS)
 #define BOTLEARN_COUNTER_STORE_CHOICES (BOTLEARN_COUNTER_COMBO_BASE + \
 	BOTLEARN_COUNTER_CHOICES * BOTLEARN_SABER_SEQUENCE_COUNT * BOTLEARN_COUNTER_MOTORS)
+
+static inline int BotLearn_CounterSource(int ownDuel, int saberOnly, int enemyBot,
+	int soak, int targetMode)
+{
+	if (!ownDuel || !saberOnly)
+		return -1;
+	if (!enemyBot)
+		return 0;
+	return soak && targetMode == -5 ? BOTLEARN_COUNTER_SOAK_KEY : -1;
+}
+
+/* Cap aggregate soak influence, rather than merely discounting each sample:
+ * even unlimited self-play cannot overwhelm repeated human-opponent outcomes. */
+static inline void BotLearn_CounterMerge(int humanSamples, int humanNet,
+	int soakSamples, int soakNet, int *samples, int *net)
+{
+	int soakWeight = soakSamples < 4 ? soakSamples : 4;
+	*samples = humanSamples * 4 + soakWeight;
+	*net = humanNet * 4;
+	if (soakSamples > 0)
+		*net += (int)((double)soakNet * soakWeight / soakSamples);
+}
 static inline int BotLearn_CounterKey(int move, int stance, int enemyStance,
 	int chain, float distance, float closing)
 {
@@ -123,9 +148,9 @@ static inline int BotLearn_CounterDelay(int choice)
 static inline int BotLearn_CounterSelect(const int *samples, const int *net, int roll)
 {
 	int i, best = -1, bestScore = -101;
-	/* Bounded exploration is a legal timing variation, not a mistake. */
-	if (roll < 30)
-		return (roll / 10) % BOTLEARN_COUNTER_CHOICES;
+	/* Bounded exploration compares legal entry timings with repositioning. */
+	if (roll < 40)
+		return roll / 10;
 	for (i = 0; i < BOTLEARN_COUNTER_CHOICES; i++)
 	{
 		int score;
@@ -172,7 +197,7 @@ static inline int BotLearn_CounterMotorSelect(const int *samples, const int *net
 {
 	int i, best = 1, bestScore = -101;
 	if (roll < 20)
-		return roll / 10;
+		return roll / 5;
 	for (i = 0; i < BOTLEARN_COUNTER_MOTORS; i++)
 	{
 		int score;
@@ -184,6 +209,17 @@ static inline int BotLearn_CounterMotorSelect(const int *samples, const int *net
 	return best;
 }
 
+static inline int BotLearn_CounterFootingForward(int motor, float range, int forward)
+{
+	return motor >= 2 && motor < BOTLEARN_COUNTER_MOTORS &&
+		isfinite(range) && range < 72.0f && forward > 0 ? 0 : forward;
+}
+
+static inline int BotLearn_CounterEscapeMovement(float towardDot, int safe)
+{
+	return safe && isfinite(towardDot) && towardDot <= 0.1f;
+}
+
 static inline int BotLearn_CounterWindow(int elapsed, int choice)
 {
 	int delay = BotLearn_CounterDelay(choice);
@@ -192,10 +228,13 @@ static inline int BotLearn_CounterWindow(int elapsed, int choice)
 
 static inline int BotLearn_CounterPhaseDelay(int choice, int duration, int phase)
 {
-	int percent = choice <= 0 ? 0 : phase == 2 ? (choice == 1 ? 35 : 70) :
+	int percent, delay, cap;
+	if (choice == BOTLEARN_COUNTER_ESCAPE)
+		return 0;
+	percent = choice <= 0 ? 0 : phase == 2 ? (choice == 1 ? 35 : 70) :
 		phase == 0 || phase == 3 ? (choice == 1 ? 20 : 45) : (choice == 1 ? 125 : 250);
-	int delay = phase == 1 ? percent * duration / 1000 : percent * duration / 100;
-	int cap = phase == 1 ? 225 : 1500;
+	delay = phase == 1 ? percent * duration / 1000 : percent * duration / 100;
+	cap = phase == 1 ? 225 : 1500;
 	return delay > cap ? cap : delay;
 }
 
@@ -209,13 +248,16 @@ static inline int BotLearn_CounterPhaseWindow(int elapsed, int choice, int durat
 struct sqlite3;
 struct gentity_s;
 void G_BotCounterCacheClear(void);
+void G_BotCounterClearSoak(void);
 int G_BotCounterLoad(struct sqlite3 *db);
 int G_BotCounterFlush(struct sqlite3 *db);
+int G_BotCounterHasPending(void);
 void G_BotCounterFinishDuel(int clientA, int clientB);
 int G_BotCounterChoice(int key, int roll);
 int G_BotCounterRecipeBonus(int key, int timing, int sequence);
 int G_BotCounterMotorChoice(int key, int timing, int family, int roll);
-void G_BotCounterBegin(struct gentity_s *self, struct gentity_s *enemy,
+int G_BotCounterCanPractice(struct gentity_s *self, struct gentity_s *enemy);
+int G_BotCounterBegin(struct gentity_s *self, struct gentity_s *enemy,
 	int key, int choice, int family, int motor);
 int G_BotCounterAccepted(struct gentity_s *self, struct gentity_s *enemy);
 

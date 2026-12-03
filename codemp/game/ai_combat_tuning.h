@@ -70,6 +70,13 @@ static inline int BotNav_LedgeOffenseAllowed(int exposed, float enemyDistance,
 	return !exposed || (!hasSafeReposition && imminentThreat && enemyDistance <= 96.0f);
 }
 
+/* Exposed with no safer floor: freezing does not reduce exposure and deadlocks
+ * duels, so fight on unless the bot's own movement leads into a hazard. */
+static inline int BotNav_ExposedStranded(int exposed, int hasSafeReposition, int moveHazard)
+{
+	return exposed && !hasSafeReposition && !moveHazard;
+}
+
 static inline int BotNav_RouteDrainAllowed(int recordedRoute, int grounded,
 	int objectiveCritical, int visible, int inDrainRange, int noImmediateThreat,
 	int canDrain, int needsHealth, int enemyHasForce)
@@ -474,6 +481,7 @@ typedef struct
 	int enemySwingTimingKnown;	// msSinceEnemySwingStart is valid (zero-initialized: unknown)
 	int msSinceEnemySwingStart;
 	int enemySwingChain;	// enemy swings linked within NEWBOTAI_SWEEP_CHAIN_LINK_MS (0: unknown)
+	int enemyHorizontalFan;
 } newbotai_saber_tactic_context_t;
 
 typedef struct
@@ -565,12 +573,20 @@ static inline newbotai_saber_grade_t NewBotAI_GetSaberChoiceGrade(int skill, int
 	return NEWBOTAI_SABER_GRADE_GOOD;
 }
 
+static inline int NewBotAI_SaberMayFinishFanCounter(newbotai_saber_tactic_context_t context)
+{
+	return context.saberOnlyDuel && context.fanStance && context.enemyHorizontalFan &&
+		context.enemySwingChain >= 2 && context.selfAttacking && context.chainLength < 4 &&
+		context.enemyDistance <= NEWBOTAI_SABER_SWING_START_MAX_RANGE &&
+		!context.recentlyHurt && !context.selfBlocked;
+}
+
 static inline int NewBotAI_SaberNeedsSafetyExit(newbotai_saber_tactic_context_t context)
 {
 	// Saber-only: health does not change play; exit only from a live enemy chain.
 	if (context.saberOnlyDuel)
 		return context.selfBlocked || (!context.enemyVulnerable && context.enemyAttacking &&
-			context.chainLength >= 2);
+			context.chainLength >= 2 && !NewBotAI_SaberMayFinishFanCounter(context));
 	return context.selfBlocked || (!context.enemyVulnerable &&
 		((context.ourTotalHealth <= NEWBOTAI_SABER_CRITICAL_TOTAL_HEALTH &&
 		  context.enemyTotalHealth > context.ourTotalHealth &&
@@ -649,6 +665,15 @@ static inline int NewBotAI_SweepChainStepsIn(int enemyChain, float enemyDistance
 		enemyDistance2D <= NEWBOTAI_CHAIN_COUNTER_RANGE;
 }
 
+static inline int NewBotAI_SaberFanCounterChain(newbotai_saber_tactic_context_t context)
+{
+	return context.saberOnlyDuel && context.fanStance && context.enemySwingChain >= 2 &&
+		context.enemyHorizontalFan &&
+		context.selfAttacking && context.chainLength > 0 && context.chainLength < 4 &&
+		context.enemyDistance <= NEWBOTAI_SABER_SWING_START_MAX_RANGE &&
+		!context.recentlyHurt && !NewBotAI_SaberNeedsSafetyExit(context);
+}
+
 static inline newbotai_saber_tactic_t NewBotAI_GetCorrectSaberTactic(
 	newbotai_saber_tactic_context_t context)
 {
@@ -676,6 +701,8 @@ static inline newbotai_saber_tactic_t NewBotAI_GetCorrectSaberTactic(
 	if (NewBotAI_SaberPressureCounterReady(context) || NewBotAI_SweepChainCounterReady(context))
 		return NEWBOTAI_SABER_TACTIC_COUNTER;
 	if (context.saberOnlyDuel && context.selfAttacking && context.landedHit && inSwingReach)
+		return NEWBOTAI_SABER_TACTIC_CHAIN;
+	if (NewBotAI_SaberFanCounterChain(context))
 		return NEWBOTAI_SABER_TACTIC_CHAIN;
 
 	if (context.enemyAttacking && inSwingReach)
@@ -718,7 +745,8 @@ static inline newbotai_saber_tactic_t NewBotAI_ApplySaberChoiceGrade(
 		// A chain that is still landing hits keeps going (humans idle->swing x3:
 		// 96% wins, +16.8 net per sample); only an unproductive chain resets early.
 		if (tactic == NEWBOTAI_SABER_TACTIC_CHAIN &&
-			context.chainLength >= NEWBOTAI_SABER_GOOD_CHAIN_LENGTH && !context.landedHit)
+			context.chainLength >= NEWBOTAI_SABER_GOOD_CHAIN_LENGTH && !context.landedHit &&
+			!NewBotAI_SaberFanCounterChain(context))
 		{
 			return NEWBOTAI_SABER_TACTIC_REPOSITION;
 		}
@@ -1340,6 +1368,26 @@ static inline int NewBotAI_SaberCommittedSwingDropsBackpedal(int skill, int comm
 	int defenseActive)
 {
 	return committedSwing && !defenseActive && skill >= NEWBOTAI_SABER_BACKPEDAL_SWING_MAX_SKILL;
+}
+
+static inline void NewBotAI_SaberAimAlignedFooting(float yawError, float range,
+	int fallbackSide, int *forward, int *right)
+{
+	const float radians = yawError * 0.0174532925f;
+	const float lateral = sinf(radians);
+	*forward = range > NEWBOTAI_SABER_COMMIT_PEAK_RANGE && cosf(radians) > 0.3827f ? 1 : 0;
+	*right = lateral > 0.3827f ? 1 : lateral < -0.3827f ? -1 : 0;
+	if (!*forward && !*right)
+		*right = lateral > 0.0f ? 1 : lateral < 0.0f ? -1 : fallbackSide;
+}
+
+static inline int NewBotAI_SaberParryCounterReady(int weaponTime, int elapsed,
+	int skill, int mistakeBias, int roll, int forbiddenTop)
+{
+	if (skill < 1) skill = 1;
+	if (skill > 10) skill = 10;
+	return !forbiddenTop && weaponTime <= 0 && elapsed >= (10 - skill) * 8 &&
+		roll > NewBotAI_GetSaberTacticMistakeChance(skill, mistakeBias);
 }
 
 // Remove the component of (x, y) that points away from the enemy (enemy direction
@@ -2408,12 +2456,8 @@ static inline float NewBotAI_SaberYawOffsetScaled(newbotai_saber_yaw_phase_t pha
 	return actualDirection * (start - 2.0f * amplitude * progress);
 }
 
-// Single-saber horizontal yaw (release dueltracks, attack_sample target_yaw_error = own yaw
-// minus enemy direction, median by attack_elapsed_ms 0/66/132/198/264): human yellow R2L
-// +2/+11/+17/+20/+15 and L2R +3/-3/-2/+2/-3 (red R2L -3/+2/+4/+6, L2R about -4..0), i.e.
-// start on target and turn with the blade on R2L only. Bots began R2L at +27 (L2R -9..-19,
-// red -19) and turned back against the blade: lagged aim from strafing into the swing.
-// Returns the target offset from the true enemy direction; staffs/duals keep their sweep.
+// Grounded human horizontal yaw profiles cross the target late in L2R, rather than
+// converging to center. Red uses a smaller arc; staffs/duals retain their wider sweep.
 #define NEWBOTAI_SABER_HUMAN_YAW_POINTS 5
 #define NEWBOTAI_SABER_HUMAN_YAW_STEP_MS 66
 #define NEWBOTAI_SABER_LAG_CORRECTION_MAX 30.0f
@@ -2426,7 +2470,7 @@ static inline int NewBotAI_SaberUsesHumanYawProfile(int stance)
 static inline float NewBotAI_SaberHumanYawProfile(int actualDirection, int stance, int elapsedMs)
 {
 	static const float r2l[NEWBOTAI_SABER_HUMAN_YAW_POINTS] = { 0.0f, 10.0f, 17.0f, 20.0f, 15.0f };
-	static const float l2r[NEWBOTAI_SABER_HUMAN_YAW_POINTS] = { 0.0f, -2.0f, -3.0f, -2.0f, 0.0f };
+	static const float l2r[NEWBOTAI_SABER_HUMAN_YAW_POINTS] = { -2.0f, -5.0f, -6.0f, -0.5f, 9.0f };
 	const float *curve;
 	float scale, t, a, b;
 	int i;
@@ -2434,7 +2478,7 @@ static inline float NewBotAI_SaberHumanYawProfile(int actualDirection, int stanc
 	if (!actualDirection || !NewBotAI_SaberUsesHumanYawProfile(stance))
 		return 0.0f;
 	curve = actualDirection < 0 ? r2l : l2r;
-	scale = (stance == 3 && actualDirection < 0) ? 0.3f : 1.0f;
+	scale = stance == 3 ? 0.3f : 1.0f;
 	if (elapsedMs <= 0)
 		return curve[0] * scale;
 	i = elapsedMs / NEWBOTAI_SABER_HUMAN_YAW_STEP_MS;
@@ -2639,6 +2683,75 @@ static inline int NewBotAI_TargetModeDuelOnly(int mode)
 {
 	return mode == NEWBOTAI_TARGET_PREFER_HUMANS_DUEL ||
 		mode == NEWBOTAI_TARGET_PREFER_HUMANS_SABER_DUEL;
+}
+
+static inline int NewBotAI_UnattendedSaberSoak(int soak, int mode, int humanConnected)
+{
+	return soak && mode == NEWBOTAI_TARGET_PREFER_HUMANS_SABER_DUEL && !humanConnected;
+}
+
+static inline int NewBotAI_DuelRequestCooldownBlocked(int now, int until,
+	int unattendedSaberSoak, int targetIsBot, int normalCooldownMs)
+{
+	if (unattendedSaberSoak && targetIsBot && until - now > normalCooldownMs)
+		return 0;
+	return until > now;
+}
+
+static inline int NewBotAI_DuelBlacklistBlocks(int blacklistActive,
+	int unattendedSaberSoak, int targetIsBot)
+{
+	return blacklistActive && !(unattendedSaberSoak && targetIsBot);
+}
+
+static inline int NewBotAI_PassiveDuelMode(int mode, int duelInProgress)
+{
+	return NewBotAI_TargetModeDuelOnly(mode) && !duelInProgress;
+}
+
+static inline int NewBotAI_DuelOnlyInputFlags(int flags, int attackMask, int forceMask,
+	int passive, int saberOnly, int defensivePower, int movementPower)
+{
+	if (passive)
+		flags &= ~attackMask;
+	if ((saberOnly && !movementPower) ||
+		(passive && !defensivePower && !movementPower))
+		flags &= ~forceMask;
+	return flags;
+}
+
+/* Passive -4/-5 etiquette: walk near the target and answer meditation in kind. */
+#define NEWBOTAI_PASSIVE_WALK_RANGE 384.0f
+#define NEWBOTAI_PASSIVE_MEDITATE_RANGE 512.0f
+
+enum
+{
+	NEWBOTAI_MEDITATE_NONE,
+	NEWBOTAI_MEDITATE_START,
+	NEWBOTAI_MEDITATE_HOLD,
+	NEWBOTAI_MEDITATE_STOP
+};
+
+static inline int NewBotAI_PassiveWalk(int passive, int grounded, float targetDistance,
+	int recentlyHurt)
+{
+	return passive && grounded && !recentlyHurt && targetDistance >= 0.0f &&
+		targetDistance <= NEWBOTAI_PASSIVE_WALK_RANGE;
+}
+
+/* Meditate while a nearby target meditates, linger briefly after it stops, and
+ * break off at once when the duel starts or the bot is hurt. */
+static inline int NewBotAI_PassiveMeditateAction(int passive, int targetMeditating,
+	float targetDistance, int selfMeditating, int lingerActive, int recentlyHurt)
+{
+	int want = passive && !recentlyHurt &&
+		((targetMeditating && targetDistance >= 0.0f &&
+			targetDistance <= NEWBOTAI_PASSIVE_MEDITATE_RANGE) ||
+		(selfMeditating && lingerActive));
+
+	if (want)
+		return selfMeditating ? NEWBOTAI_MEDITATE_HOLD : NEWBOTAI_MEDITATE_START;
+	return selfMeditating ? NEWBOTAI_MEDITATE_STOP : NEWBOTAI_MEDITATE_NONE;
 }
 
 static inline int NewBotAI_DuelOfferType(int targetMode, int targetIsBot, int humanPreference)
@@ -3035,6 +3148,66 @@ static inline int NewBotAI_SaberThrowShouldRetreat(int saberInFlight, float rang
 #define NEWBOTAI_THROW_PASS_SWITCH_DEG 9.0f
 #define NEWBOTAI_THROW_TRAIL_RANGE 400.0f
 
+typedef struct
+{
+	int health, maxHealth, armor, damage, followupDamage;
+	int force, enemyForce, forcePerTick, healPerTick;
+	int impactMs, firstDrainTickMs;
+	int canDrain, canBlock;
+} newbotai_throw_survival_t;
+
+enum
+{
+	NEWBOTAI_THROW_DEFENSE_NONE,
+	NEWBOTAI_THROW_DEFENSE_BLOCK,
+	NEWBOTAI_THROW_DEFENSE_DRAIN,
+	NEWBOTAI_THROW_DEFENSE_EVADE
+};
+
+static inline int NewBotAI_FlipkickThreatDamage(int mode, float scale, float speed)
+{
+	float damage = speed * 0.05f;
+	if (!mode || scale <= 0.0f)
+		return 0;
+	if (mode >= 3)
+		return 20;
+	if (damage < 20.0f || mode == 2)
+		damage = 20.0f;
+	return (int)ceilf(damage * scale);
+}
+
+static inline int NewBotAI_ThrowDrainHealth(newbotai_throw_survival_t c)
+{
+	int ticks, budget, gain;
+	if (!c.canDrain || c.force < 25 || c.enemyForce <= 0 ||
+		c.forcePerTick <= 0 || c.healPerTick <= 0 || c.impactMs <= c.firstDrainTickMs)
+		return c.health;
+	/* ForceShootDrain spends 5 FP every 50ms, and stops below 25 FP.
+	 * Only credit whole successful ticks strictly before the predicted hit. */
+	ticks = (c.impactMs - c.firstDrainTickMs - 1) / 50 + 1;
+	budget = (c.force - 25) / 5 + 1;
+	if (ticks > budget)
+		ticks = budget;
+	budget = c.enemyForce / c.forcePerTick;
+	if (ticks > budget)
+		ticks = budget;
+	gain = c.health + ticks * c.healPerTick;
+	return gain > c.maxHealth ? c.maxHealth : gain;
+}
+
+static inline int NewBotAI_ThrowSurvivalDefense(newbotai_throw_survival_t c)
+{
+	int healed = NewBotAI_ThrowDrainHealth(c);
+	int healthDamage = c.damage > c.armor ? c.damage - c.armor : 0;
+	if (c.canBlock && c.impactMs <= 150 && c.health > c.followupDamage + 5)
+		return NEWBOTAI_THROW_DEFENSE_BLOCK;
+	if (c.canDrain && healed > healthDamage + c.followupDamage + 5)
+		return NEWBOTAI_THROW_DEFENSE_DRAIN;
+	if (c.canBlock)
+		return NEWBOTAI_THROW_DEFENSE_BLOCK;
+	return NEWBOTAI_THROW_DEFENSE_EVADE;
+}
+
 typedef enum
 {
 	NEWBOTAI_THROW_LAUNCH = 0,
@@ -3130,8 +3303,16 @@ static inline void NewBotAI_SaberThrowLaneOffsets(newbotai_throw_phase_t phase,
 		*rear = phase == NEWBOTAI_THROW_BYPASS ? -48.0f : -128.0f;
 		*side = (lane < 0 ? -1.0f : 1.0f) *
 			(overhead ? 32.0f : phase == NEWBOTAI_THROW_BYPASS ? 112.0f : 72.0f);
-		*height = overhead ? (phase == NEWBOTAI_THROW_BYPASS ? 128.0f : 96.0f) : 0.0f;
+		*height = overhead ? (phase == NEWBOTAI_THROW_BYPASS ? 12.0f : 8.0f) : 0.0f;
 	}
+}
+
+static inline float NewBotAI_SaberThrowAimDrop(float range)
+{
+	float drop = range * 0.1051f;
+	if (drop < 8.0f)
+		drop = 8.0f;
+	return drop > 32.0f ? 32.0f : drop;
 }
 
 static inline newbotai_throw_phase_t NewBotAI_SaberThrowNextPhase(newbotai_throw_phase_t phase,
@@ -3193,17 +3374,18 @@ static inline int NewBotAI_SaberThrowExtensionRecallDue(int throwLevel, int held
 	return heldMs < 0 || heldMs >= maximum;
 }
 
-// Start time the throw controller should judge the current throw by: the engine stamps
-// saberDidThrowTime on every throw, so a tracked start from an earlier throw is replaced.
-// Returns 0 when no saber is in flight.
+/* Pmove sets saberInFlight before the next saber update stamps saberDidThrowTime.
+ * Start a newly observed flight now; never adopt the previous flight's stamp. */
 static inline int NewBotAI_SaberThrowSyncedStart(int inFlight, int trackedStart,
 	int didThrowTime, int now)
 {
 	if (!inFlight)
 		return 0;
-	if (didThrowTime > 0)
+	if (trackedStart <= 0)
+		return now;
+	if (didThrowTime > trackedStart && didThrowTime <= now)
 		return didThrowTime;
-	return trackedStart > 0 ? trackedStart : now;
+	return trackedStart;
 }
 
 static inline int NewBotAI_SaberThrowRoutingHold(int throwLevel, newbotai_throw_phase_t phase,

@@ -69,6 +69,27 @@ BOOST_AUTO_TEST_CASE( push_pull_exposure_suppresses_offense_except_an_immediate_
 	BOOST_CHECK(!BotNav_LedgeOffenseAllowed(1, 80.0f, 0, 0));
 	BOOST_CHECK(BotNav_LedgeOffenseAllowed(1, 80.0f, 0, 1));
 	BOOST_CHECK(BotNav_LedgeOffenseAllowed(0, 80.0f, 1, 1));
+	BOOST_CHECK(BotNav_ExposedStranded(1, 0, 0));
+	BOOST_CHECK(!BotNav_ExposedStranded(1, 1, 0));
+	BOOST_CHECK(!BotNav_ExposedStranded(1, 0, 1));
+	BOOST_CHECK(!BotNav_ExposedStranded(0, 0, 0));
+}
+
+BOOST_AUTO_TEST_CASE( passive_duel_mode_walks_near_target_and_mirrors_meditation )
+{
+	BOOST_CHECK(NewBotAI_PassiveWalk(1, 1, 300.0f, 0));
+	BOOST_CHECK(!NewBotAI_PassiveWalk(1, 1, 600.0f, 0));
+	BOOST_CHECK(!NewBotAI_PassiveWalk(0, 1, 300.0f, 0));
+	BOOST_CHECK(!NewBotAI_PassiveWalk(1, 0, 300.0f, 0));
+	BOOST_CHECK(!NewBotAI_PassiveWalk(1, 1, 300.0f, 1));
+
+	BOOST_CHECK_EQUAL(NewBotAI_PassiveMeditateAction(1, 1, 200.0f, 0, 0, 0), NEWBOTAI_MEDITATE_START);
+	BOOST_CHECK_EQUAL(NewBotAI_PassiveMeditateAction(1, 1, 200.0f, 1, 1, 0), NEWBOTAI_MEDITATE_HOLD);
+	BOOST_CHECK_EQUAL(NewBotAI_PassiveMeditateAction(1, 0, -1.0f, 1, 1, 0), NEWBOTAI_MEDITATE_HOLD);
+	BOOST_CHECK_EQUAL(NewBotAI_PassiveMeditateAction(1, 0, -1.0f, 1, 0, 0), NEWBOTAI_MEDITATE_STOP);
+	BOOST_CHECK_EQUAL(NewBotAI_PassiveMeditateAction(1, 1, 800.0f, 0, 0, 0), NEWBOTAI_MEDITATE_NONE);
+	BOOST_CHECK_EQUAL(NewBotAI_PassiveMeditateAction(1, 1, 200.0f, 1, 1, 1), NEWBOTAI_MEDITATE_STOP);
+	BOOST_CHECK_EQUAL(NewBotAI_PassiveMeditateAction(0, 1, 200.0f, 1, 1, 0), NEWBOTAI_MEDITATE_STOP);
 }
 
 BOOST_AUTO_TEST_CASE( route_drain_is_grounded_noncritical_recovery_only )
@@ -2758,11 +2779,11 @@ BOOST_AUTO_TEST_CASE( saber_throw_overhead_fallback_preserves_rear_placement_and
 		NewBotAI_SaberThrowLaneOffsets( NEWBOTAI_THROW_BYPASS, lane, 1, &rear, &side, &height );
 		BOOST_CHECK_EQUAL( rear, -48.0f );
 		BOOST_CHECK_EQUAL( side, lane * 32.0f );
-		BOOST_CHECK_EQUAL( height, 128.0f );
+		BOOST_CHECK_EQUAL( height, 12.0f );
 		NewBotAI_SaberThrowLaneOffsets( NEWBOTAI_THROW_REAR, lane, 1, &rear, &side, &height );
 		BOOST_CHECK_EQUAL( rear, -128.0f );
 		BOOST_CHECK_EQUAL( side, lane * 32.0f );
-		BOOST_CHECK_EQUAL( height, 96.0f );
+		BOOST_CHECK_EQUAL( height, 8.0f );
 		// Once behind, redirect through the opponent instead of steering farther away.
 		NewBotAI_SaberThrowLaneOffsets( NEWBOTAI_THROW_CUT_THROUGH, lane, 1, &rear, &side, &height );
 		BOOST_CHECK_SMALL( rear, 0.001f );
@@ -2982,6 +3003,26 @@ BOOST_AUTO_TEST_CASE( saber_duel_mode_preserves_force_mode_behavior_and_preferen
 	BOOST_CHECK_EQUAL( NewBotAI_DuelOfferType(-5, 0, 2), 1 );
 	BOOST_CHECK_EQUAL( NewBotAI_DuelOfferType(-4, 0, 1), 0 );
 	BOOST_CHECK_EQUAL( NewBotAI_DuelOfferType(-5, 1, 2), 0 );
+}
+
+BOOST_AUTO_TEST_CASE( unattended_saber_soak_relaxes_only_bot_duel_gates )
+{
+	BOOST_CHECK( NewBotAI_UnattendedSaberSoak(1, -5, 0) );
+	BOOST_CHECK( !NewBotAI_UnattendedSaberSoak(0, -5, 0) );
+	BOOST_CHECK( !NewBotAI_UnattendedSaberSoak(1, -4, 0) );
+	BOOST_CHECK( !NewBotAI_UnattendedSaberSoak(1, -3, 0) );
+	BOOST_CHECK( !NewBotAI_UnattendedSaberSoak(1, -2, 0) );
+	BOOST_CHECK( !NewBotAI_UnattendedSaberSoak(1, -5, 1) );
+
+	BOOST_CHECK( !NewBotAI_DuelRequestCooldownBlocked(1000, 121000, 1, 1, 7000) );
+	BOOST_CHECK( NewBotAI_DuelRequestCooldownBlocked(1000, 8000, 1, 1, 7000) );
+	BOOST_CHECK( !NewBotAI_DuelRequestCooldownBlocked(1000, 1000, 1, 1, 7000) );
+	BOOST_CHECK( NewBotAI_DuelRequestCooldownBlocked(1000, 121000, 0, 1, 7000) );
+	BOOST_CHECK( NewBotAI_DuelRequestCooldownBlocked(1000, 121000, 1, 0, 7000) );
+	BOOST_CHECK( !NewBotAI_DuelBlacklistBlocks(1, 1, 1) );
+	BOOST_CHECK( NewBotAI_DuelBlacklistBlocks(1, 1, 0) );
+	BOOST_CHECK( NewBotAI_DuelBlacklistBlocks(1, 0, 1) );
+	BOOST_CHECK( !NewBotAI_DuelBlacklistBlocks(0, 0, 1) );
 }
 
 BOOST_AUTO_TEST_CASE( airborne_sniping_starts_at_apex_and_preserves_safety )
@@ -3264,6 +3305,142 @@ BOOST_AUTO_TEST_CASE( contextual_throw_extensions_never_shorten_legacy_protectio
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowSyncedStart( 1, 1000, 0, 5200 ), 1000 );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowSyncedStart( 1, 0, 0, 5200 ), 5200 );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowSyncedStart( 0, 1000, 5000, 5200 ), 0 );
+}
+
+BOOST_AUTO_TEST_CASE( throw_launch_does_not_charge_previous_flight_time )
+{
+	int start = NewBotAI_SaberThrowSyncedStart( 0, 1000, 1000, 9000 );
+	start = NewBotAI_SaberThrowSyncedStart( 1, start, 1000, 9033 );
+	BOOST_CHECK_EQUAL( start, 9033 );
+	BOOST_CHECK( NewBotAI_SaberThrowWantsHold( 3, NEWBOTAI_THROW_LAUNCH,
+		9033 - start, 0, 1, 0, 1, 0, 0 ) );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowSyncedStart( 1, start, 1000, 9066 ), start );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowSyncedStart( 1, start, 9050, 9066 ), 9050 );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowSyncedStart( 1, start, 9100, 9066 ), start );
+}
+
+BOOST_AUTO_TEST_CASE( throw_pitch_stays_near_torso_with_a_small_overhead_lane )
+{
+	float rear, side, height;
+	for (float range : { 100.0f, 200.0f, 400.0f })
+	{
+		float drop = NewBotAI_SaberThrowAimDrop( range );
+		BOOST_CHECK_GE( drop, 8.0f );
+		BOOST_CHECK_LE( drop, 32.0f );
+		NewBotAI_SaberThrowLaneOffsets( NEWBOTAI_THROW_BYPASS, 1, 1, &rear, &side, &height );
+		BOOST_CHECK_LT( fabsf( atan2f( height - drop, range ) * 180.0f / 3.14159265f ), 7.0f );
+	}
+}
+
+BOOST_AUTO_TEST_CASE( throw_survival_credits_only_affordable_healing_before_impact )
+{
+	newbotai_throw_survival_t c = { 15, 100, 0, 30, 0, 60, 80, 4, 4, 350, 100, 1, 1 };
+	BOOST_CHECK_EQUAL( NewBotAI_ThrowDrainHealth( c ), 35 );
+	BOOST_CHECK_EQUAL( NewBotAI_ThrowSurvivalDefense( c ), NEWBOTAI_THROW_DEFENSE_BLOCK );
+	c.impactMs = 400;
+	BOOST_CHECK_EQUAL( NewBotAI_ThrowDrainHealth( c ), 39 );
+	BOOST_CHECK_EQUAL( NewBotAI_ThrowSurvivalDefense( c ), NEWBOTAI_THROW_DEFENSE_DRAIN );
+	c.followupDamage = 20;
+	BOOST_CHECK_EQUAL( NewBotAI_ThrowSurvivalDefense( c ), NEWBOTAI_THROW_DEFENSE_BLOCK );
+	c.canBlock = 0;
+	BOOST_CHECK_EQUAL( NewBotAI_ThrowSurvivalDefense( c ), NEWBOTAI_THROW_DEFENSE_EVADE );
+	c.followupDamage = 0;
+	c.force = 25;
+	BOOST_CHECK_EQUAL( NewBotAI_ThrowDrainHealth( c ), 19 );
+	c.force = 60;
+	c.enemyForce = 3;
+	BOOST_CHECK_EQUAL( NewBotAI_ThrowDrainHealth( c ), 15 );
+	c.enemyForce = 80;
+	c.canDrain = 0;
+	BOOST_CHECK_EQUAL( NewBotAI_ThrowDrainHealth( c ), 15 );
+	c.canDrain = c.canBlock = 1;
+	c.impactMs = 100;
+	BOOST_CHECK_EQUAL( NewBotAI_ThrowDrainHealth( c ), 15 );
+	BOOST_CHECK_EQUAL( NewBotAI_ThrowSurvivalDefense( c ), NEWBOTAI_THROW_DEFENSE_BLOCK );
+	c.armor = 100;
+	c.followupDamage = 20;
+	c.canBlock = 0;
+	BOOST_CHECK_EQUAL( NewBotAI_ThrowSurvivalDefense( c ), NEWBOTAI_THROW_DEFENSE_EVADE );
+	BOOST_CHECK_EQUAL( NewBotAI_FlipkickThreatDamage( 2, 2.0f, 500 ), 40 );
+	BOOST_CHECK_EQUAL( NewBotAI_FlipkickThreatDamage( 1, 1.0f, 1000 ), 50 );
+	BOOST_CHECK_EQUAL( NewBotAI_FlipkickThreatDamage( 3, 2.0f, 500 ), 20 );
+}
+
+BOOST_AUTO_TEST_CASE( passive_duels_filter_route_and_stale_combat_input )
+{
+	const int attack = 1, alt = 2, force = 4, move = 8;
+	for (int mode : { -4, -5 })
+	{
+		int passive = NewBotAI_PassiveDuelMode( mode, 0 );
+		BOOST_CHECK_EQUAL( NewBotAI_DuelOnlyInputFlags( attack | alt | force | move,
+			attack | alt, force, passive, 0, 0, 0 ), move );
+		BOOST_CHECK_EQUAL( NewBotAI_DuelOnlyInputFlags( attack | force | move,
+			attack | alt, force, passive, 0, 1, 0 ), force | move );
+		BOOST_CHECK_EQUAL( NewBotAI_DuelOnlyInputFlags( attack | force | move,
+			attack | alt, force, NewBotAI_PassiveDuelMode( mode, 1 ), 0, 0, 0 ), attack | force | move );
+	}
+	BOOST_CHECK_EQUAL( NewBotAI_DuelOnlyInputFlags( attack | alt | force | move,
+		attack | alt, force, 0, 1, 0, 0 ), attack | alt | move );
+}
+
+BOOST_AUTO_TEST_CASE( fan_footing_tracks_the_target_through_wide_yaw_without_backpedal )
+{
+	int forward, right;
+	const float yaw[] = { 90, 45, 0, -45, -90 };
+	const int expectedForward[] = { 0, 1, 1, 1, 0 };
+	const int expectedRight[] = { 1, 1, 0, -1, -1 };
+	for (int i = 0; i < 5; i++)
+	{
+		float x, y;
+		NewBotAI_SaberAimAlignedFooting( yaw[i], 90, 1, &forward, &right );
+		BOOST_CHECK_EQUAL( forward, expectedForward[i] );
+		BOOST_CHECK_EQUAL( right, expectedRight[i] );
+		NewBotAI_SaberWorldDirection( yaw[i], forward, right, &x, &y );
+		BOOST_CHECK_GT( x, 0.6f );
+	}
+	NewBotAI_SaberAimAlignedFooting( 8, 90, 1, &forward, &right );
+	BOOST_CHECK_EQUAL( forward, 1 );
+	NewBotAI_SaberAimAlignedFooting( 0, 20, -1, &forward, &right );
+	BOOST_CHECK_EQUAL( forward, 0 );
+	BOOST_CHECK_EQUAL( right, -1 );
+}
+
+BOOST_AUTO_TEST_CASE( fan_counter_can_complete_four_links_but_never_broken_defense )
+{
+	newbotai_saber_tactic_context_t c = {};
+	c.saberOnlyDuel = c.fanStance = c.enemyHorizontalFan = c.enemyAttacking = c.selfAttacking = 1;
+	c.enemySwingChain = 3;
+	c.enemyDistance = 80;
+	c.skill = 10;
+	for (int links = 1; links < 4; links++)
+	{
+		c.chainLength = links;
+		BOOST_CHECK( NewBotAI_SaberFanCounterChain( c ) );
+		BOOST_CHECK_EQUAL( NewBotAI_GetCorrectSaberTactic( c ), NEWBOTAI_SABER_TACTIC_CHAIN );
+		BOOST_CHECK_EQUAL( NewBotAI_ApplySaberChoiceGrade( c, NEWBOTAI_SABER_TACTIC_CHAIN,
+			NEWBOTAI_SABER_GRADE_GOOD ), NEWBOTAI_SABER_TACTIC_CHAIN );
+	}
+	c.chainLength = 4;
+	BOOST_CHECK( !NewBotAI_SaberFanCounterChain( c ) );
+	BOOST_CHECK_EQUAL( NewBotAI_GetCorrectSaberTactic( c ), NEWBOTAI_SABER_TACTIC_RESET );
+	c.chainLength = 2;
+	c.selfBlocked = 1;
+	BOOST_CHECK_EQUAL( NewBotAI_GetCorrectSaberTactic( c ), NEWBOTAI_SABER_TACTIC_RESET );
+	c.selfBlocked = 0;
+	c.recentlyHurt = 1;
+	BOOST_CHECK( !NewBotAI_SaberFanCounterChain( c ) );
+	c.recentlyHurt = 0;
+	c.enemyHorizontalFan = 0;
+	BOOST_CHECK( !NewBotAI_SaberFanCounterChain( c ) );
+}
+
+BOOST_AUTO_TEST_CASE( parry_counter_waits_for_engine_readiness_and_keeps_top_vertical_ban )
+{
+	BOOST_CHECK( NewBotAI_SaberParryCounterReady( 0, 0, 10, 100, 1, 0 ) );
+	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 1, 100, 10, 0, 100, 0 ) );
+	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 0, 100, 10, 0, 100, 1 ) );
+	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 0, 10, 5, 0, 100, 0 ) );
+	BOOST_CHECK( NewBotAI_SaberParryCounterReady( 0, 40, 5, 0, 100, 0 ) );
 }
 
 BOOST_AUTO_TEST_CASE( contextual_throw_never_overrides_hard_recalls )
@@ -4417,7 +4594,8 @@ BOOST_AUTO_TEST_CASE( single_saber_horizontal_yaw_follows_the_human_profile )
 	BOOST_CHECK_CLOSE( NewBotAI_SaberHumanYawProfile( -1, 2, 99 ), 13.5f, 0.001f );
 	BOOST_CHECK_CLOSE( NewBotAI_SaberHumanYawProfile( -1, 2, 5000 ), 15.0f, 0.001f );
 	BOOST_CHECK_CLOSE( NewBotAI_SaberHumanYawProfile( -1, 3, 198 ), 6.0f, 0.001f );
-	BOOST_CHECK( fabsf( NewBotAI_SaberHumanYawProfile( 1, 2, 132 ) ) <= 3.0f );
+	BOOST_CHECK( fabsf( NewBotAI_SaberHumanYawProfile( 1, 2, 132 ) ) <= 8.0f );
+	BOOST_CHECK_GT( NewBotAI_SaberHumanYawProfile( 1, 2, 300 ), 0.0f );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberHumanYawProfile( -1, 7, 198 ), 0.0f );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberHumanYawProfile( 0, 2, 198 ), 0.0f );
 	// A view lagging 25 degrees behind the enemy is pulled back before the profile applies.

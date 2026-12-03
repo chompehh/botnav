@@ -1620,6 +1620,7 @@ void Svcmd_StrafeJumpStats_f(void);
 void Svcmd_ResetDuelTrack_f(void);
 void Svcmd_CompactDuelTrack_f(void);
 void Svcmd_ResetLearningTrack_f(void);
+void Svcmd_ResetSaberSoakLearning_f(void);
 void Svcmd_ImportDuelTrack_f(void);
 void Svcmd_DuelTrackInfo_f(void);
 #if _ELORANKING
@@ -1722,6 +1723,7 @@ svcmd_t svcmds[] = {
 	{ "resetdueltrack",				Svcmd_ResetDuelTrack_f,				qfalse },
 	{ "resetdueltracks",			Svcmd_ResetDuelTrack_f,				qfalse },
 	{ "resetlearningtrack",			Svcmd_ResetLearningTrack_f,			qfalse },
+	{ "resetSaberSoakLearning",		Svcmd_ResetSaberSoakLearning_f,		qfalse },
 	{ "resetstrafetrack",			Svcmd_ResetStrafeTrack_f,			qfalse },
 	{ "routepriority",				Svcmd_RoutePriority_f,				qfalse },
 	{ "resetScores",				Svcmd_ResetScores_f,				qfalse },

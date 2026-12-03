@@ -4,7 +4,7 @@
 #include "sqlite3.h"
 #include <string.h>
 
-#define BOTLEARN_COUNTER_CACHE_SIZE 4096
+#define BOTLEARN_COUNTER_CACHE_SIZE 32768
 typedef struct
 {
 	int used, key, choice, samples, net, pendingSamples, pendingNet;
@@ -20,7 +20,7 @@ static inline botlearn_counter_entry_t *BotCounter_Find(botlearn_counter_cache_t
 {
 	unsigned int slot;
 	int i;
-	if (key < 0 || key >= 1048576 || choice < 0 ||
+	if (key < 0 || key >= 2097152 || choice < 0 ||
 		choice >= BOTLEARN_COUNTER_STORE_CHOICES)
 		return NULL;
 	slot = ((unsigned int)key * 2654435761u + choice * 131u) & (BOTLEARN_COUNTER_CACHE_SIZE - 1);
@@ -66,8 +66,8 @@ static inline int BotCounter_Record(botlearn_counter_cache_t *cache, int key, in
 
 /* Stage the entire load before replacing live totals. Pending local increments
  * survive failed loads and are merged with successfully reloaded DB totals. */
-static inline int BotCounter_Load(botlearn_counter_cache_t *cache,
-	botlearn_counter_cache_t *staging, sqlite3 *db)
+static inline int BotCounter_LoadTable(botlearn_counter_cache_t *cache,
+	botlearn_counter_cache_t *staging, sqlite3 *db, int separated)
 {
 	sqlite3_stmt *stmt = NULL;
 	int i, rc;
@@ -82,8 +82,9 @@ static inline int BotCounter_Load(botlearn_counter_cache_t *cache,
 		e->samples = e->pendingSamples = old->pendingSamples;
 		e->net = e->pendingNet = old->pendingNet;
 	}
-	rc = sqlite3_prepare_v2(db, "SELECT key,choice,samples,net FROM LocalBotCounterV1",
-		-1, &stmt, NULL);
+	rc = sqlite3_prepare_v2(db, separated ?
+		"SELECT key,choice,samples,net FROM LocalBotCounterV2" :
+		"SELECT key,choice,samples,net FROM LocalBotCounterV1", -1, &stmt, NULL);
 	if (rc == SQLITE_OK)
 	{
 		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
@@ -103,17 +104,21 @@ static inline int BotCounter_Load(botlearn_counter_cache_t *cache,
 	return 1;
 }
 
-static inline int BotCounter_Flush(botlearn_counter_cache_t *cache, sqlite3 *db)
+static inline int BotCounter_FlushTable(botlearn_counter_cache_t *cache, sqlite3 *db, int separated)
 {
 	sqlite3_stmt *insert = NULL, *update = NULL;
 	int i, rc;
 	if (!db || sqlite3_exec(db, "BEGIN", NULL, NULL, NULL) != SQLITE_OK)
 		return 0;
-	rc = sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO LocalBotCounterV1"
-		"(key,choice,samples,net) VALUES(?,?,0,0)", -1, &insert, NULL);
+	rc = sqlite3_prepare_v2(db, separated ?
+		"INSERT OR IGNORE INTO LocalBotCounterV2(key,choice,samples,net) VALUES(?,?,0,0)" :
+		"INSERT OR IGNORE INTO LocalBotCounterV1(key,choice,samples,net) VALUES(?,?,0,0)",
+		-1, &insert, NULL);
 	if (rc == SQLITE_OK)
-		rc = sqlite3_prepare_v2(db, "UPDATE LocalBotCounterV1 SET samples=samples+?,"
-			"net=net+? WHERE key=? AND choice=?", -1, &update, NULL);
+		rc = sqlite3_prepare_v2(db, separated ?
+			"UPDATE LocalBotCounterV2 SET samples=samples+?,net=net+? WHERE key=? AND choice=?" :
+			"UPDATE LocalBotCounterV1 SET samples=samples+?,net=net+? WHERE key=? AND choice=?",
+			-1, &update, NULL);
 	for (i = 0; rc == SQLITE_OK && i < BOTLEARN_COUNTER_CACHE_SIZE; i++)
 	{
 		botlearn_counter_entry_t *e = &cache->entries[i];
@@ -143,6 +148,42 @@ static inline int BotCounter_Flush(botlearn_counter_cache_t *cache, sqlite3 *db)
 	for (i = 0; i < BOTLEARN_COUNTER_CACHE_SIZE; i++)
 		cache->entries[i].pendingSamples = cache->entries[i].pendingNet = 0;
 	return 1;
+}
+
+static inline int BotCounter_Load(botlearn_counter_cache_t *cache,
+	botlearn_counter_cache_t *staging, sqlite3 *db)
+{
+	return BotCounter_LoadTable(cache, staging, db, 0);
+}
+
+static inline int BotCounter_Flush(botlearn_counter_cache_t *cache, sqlite3 *db)
+{
+	return BotCounter_FlushTable(cache, db, 0);
+}
+
+static inline void BotCounter_ClearSoak(botlearn_counter_cache_t *cache,
+	botlearn_counter_cache_t *staging)
+{
+	int i;
+	memset(staging, 0, sizeof(*staging));
+	for (i = 0; i < BOTLEARN_COUNTER_CACHE_SIZE; i++)
+	{
+		botlearn_counter_entry_t *old = &cache->entries[i], *entry;
+		if (!old->used || (old->key & BOTLEARN_COUNTER_SOAK_KEY))
+			continue;
+		entry = BotCounter_Find(staging, old->key, old->choice, 1);
+		if (entry)
+			*entry = *old;
+	}
+	*cache = *staging;
+}
+
+static inline int BotCounter_DeleteSoak(sqlite3 *db)
+{
+	if (!db)
+		return SQLITE_MISUSE;
+	return sqlite3_exec(db, "DELETE FROM LocalBotCounterV2 WHERE (key & 1048576) != 0",
+		NULL, NULL, NULL);
 }
 
 #endif

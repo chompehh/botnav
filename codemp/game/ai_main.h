@@ -431,6 +431,9 @@ typedef struct bot_state_s
 	int					counterTrialMove;
 	int					counterTrialPhase;
 	int					counterTrialMotor;
+	int					counterEscapeTrialSwing;
+	int					counterEscapeTrialEnemy;
+	int					counterEscapeTrialPhase;
 	int					counterPhaseEnemy;
 	int					counterPhaseMove;
 	int					counterPhaseStart;
@@ -500,6 +503,12 @@ typedef struct bot_state_s
 	float				saberTechniqueAppliedYaw;
 	float				saberTechniqueAppliedPitch;
 	qboolean			saberDefenseActive;
+	int					saberParryMove;
+	int					saberParrySeenTime;
+	int					saberParryCounterRoll;
+	int					passiveMeditateAction;	// NEWBOTAI_MEDITATE_* chosen this frame (applied to the ucmd)
+	int					passiveMeditateLingerUntil;	// keep meditating briefly after the target stops
+	int					passiveMeditateTryTime;	// debounce for starting the meditate taunt
 	int					saberDefenseEnemyNum;
 	int					saberDefenseRecoveryUntil;
 	int					saberDefenseFollowupUntil;

@@ -19,6 +19,7 @@
 #include "sqlite3.h"
 #include "ai_combat_tuning.h"
 #include "g_bot_learning.h"
+#include "g_bot_counter_store.h"
 #include "g_duel_command_capture.h"
 #include "ai_main.h"
 #include "w_saber.h"
@@ -414,6 +415,8 @@ typedef struct
 	char lessonIdentity[64];
 	qboolean publicBroadcast;
 	qboolean clearsPendingLoss;
+	qboolean beginnerOnly;
+	qboolean saberReminder;
 	char messages[TRACKED_DUEL_TUTORIAL_MAX_MESSAGES][MAX_SAY_TEXT];
 } bot_tutorial_queue_t;
 
@@ -842,6 +845,11 @@ static void G_EnsureLocalDuelTrackingSchema(sqlite3 *db)
 		"net INTEGER NOT NULL,PRIMARY KEY(key,choice))", NULL, NULL, NULL);
 	if (s != SQLITE_OK)
 		G_TrackedDBError("create counter learning evidence", db, s);
+	s = sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS LocalBotCounterV2("
+		"key INTEGER NOT NULL,choice INTEGER NOT NULL,samples INTEGER NOT NULL,"
+		"net INTEGER NOT NULL,PRIMARY KEY(key,choice))", NULL, NULL, NULL);
+	if (s != SQLITE_OK)
+		G_TrackedDBError("create separated counter learning evidence", db, s);
 
 	sql = "CREATE TABLE IF NOT EXISTS LocalDuelTrackSummary("
 		"id INTEGER PRIMARY KEY, start_time UNSIGNED INTEGER, end_time UNSIGNED INTEGER, duration UNSIGNED INTEGER, "
@@ -3035,58 +3043,108 @@ static void G_TutorialCurriculumInputs(gentity_t *player,
 	}
 }
 
-static qboolean G_TutorialCurriculumMessage(gentity_t *player, qboolean fullForce,
-	int rotation, qboolean arcade, char *message, size_t messageSize, int *selectedIndex)
-{
-	duel_curriculum_inputs_t inputs;
-	unsigned int available;
-	int selected;
-
-	G_TutorialCurriculumInputs(player, &inputs, &available);
-	selected = G_DuelCurriculumSelect(rotation > 0 ? rotation - 1 : 0,
-		fullForce && !arcade, available, player->client->ps.fd.forcePowerLevel,
-		&inputs, message, messageSize);
-	if (selectedIndex)
-		*selectedIndex = selected;
-	if (selected < 0)
-	{
-		trap->Print("Tutorial: no eligible curriculum message could be rendered.\n");
-		return qfalse;
-	}
-	return qtrue;
-}
-
-static int G_TutorialIntroBatch(sqlite3 *db, gentity_t *player, const char *identity,
-	int kind, unsigned int available, const duel_curriculum_inputs_t *inputs,
-	int *cursor, char messages[][MAX_SAY_TEXT], int *indices, int *count)
+static int G_TutorialSyncIdentity(sqlite3 *db, duel_tutorial_session_t *session,
+	const char *identity, int kind)
 {
 	int rc;
-	*count = G_DuelCurriculumIntroBatch(*cursor, available,
-		player->client->ps.fd.forcePowerLevel, inputs, messages, indices,
-		TRACKED_DUEL_TUTORIAL_MAX_MESSAGES);
-	if (*count)
+	if (kind != DUEL_TRACK_ID_LOGIN || !session->guestIdentity[0] ||
+		!Q_stricmp(session->syncedAccount, identity))
 		return SQLITE_OK;
-	rc = G_DuelTutorialIntroCursor(db, identity, kind, DUEL_CURRICULUM_INTRO_COUNT, cursor);
+	rc = G_DuelTutorialMergeSessionLessons(db, identity, kind, session->guestLessons,
+		(int)DUEL_CURRICULUM_COUNT);
 	if (rc == SQLITE_OK)
-		*cursor = DUEL_CURRICULUM_INTRO_COUNT;
+		Q_strncpyz(session->syncedAccount, identity, sizeof(session->syncedAccount));
 	return rc;
 }
 
-static int G_TutorialBasicBatch(sqlite3 *db, gentity_t *player, const char *identity,
+static int G_TutorialLessonBatch(sqlite3 *db, gentity_t *player, const char *identity,
 	int kind, unsigned int available, const duel_curriculum_inputs_t *inputs,
-	char messages[][MAX_SAY_TEXT], int *indices, int *count)
+	int first, int end, int advanced, char messages[][MAX_SAY_TEXT], int *indices, int *count)
 {
-	int cursor = 0;
-	int rc = G_DuelTutorialBasicCursor(db, identity, kind, 0, &cursor);
+	unsigned char seen[DUEL_CURRICULUM_COUNT];
+	int rc = G_DuelTutorialLessonRead(db, identity, kind, seen, (int)DUEL_CURRICULUM_COUNT);
 	if (rc != SQLITE_OK)
 		return rc;
-	*count = G_DuelCurriculumBasicBatch(cursor, available,
+	*count = G_DuelCurriculumUnheardBatch(first, end, advanced, seen, available,
 		player->client->ps.fd.forcePowerLevel, inputs, messages, indices,
 		TRACKED_DUEL_TUTORIAL_MAX_MESSAGES);
-	if (*count)
+	return SQLITE_OK;
+}
+
+static int G_TutorialExperience(sqlite3 *db, gentity_t *player, const char *identity,
+	int kind, int *duels, int *wins)
+{
+	sqlite3 *accountDb = NULL;
+	duel_tutorial_session_t *session = &g_tutorialSessions[player->s.number];
+	const char *ratedName;
+	int rc, ratedDuels = 0, ratedWins = 0;
+	int sessionDuels = session->forceDuels + session->saberDuels;
+	int sessionWins = session->forceWins + session->saberWins;
+	rc = G_DuelTutorialStoredDuels(db, identity, kind, duels, wins);
+	if (rc != SQLITE_OK)
+		return rc;
+	if (sessionDuels > *duels)
+		*duels = sessionDuels;
+	if (sessionWins > *wins)
+		*wins = sessionWins;
+	if (*duels >= 10 && *wins >= 3)
 		return SQLITE_OK;
-	return G_DuelTutorialBasicCursor(db, identity, kind,
-		DUEL_CURRICULUM_COUNT, &cursor);
+	ratedName = kind == DUEL_TRACK_ID_LOGIN ? player->client->pers.userName : identity;
+	if (!G_OpenLocalAccountDB(&accountDb))
+	{
+		trap->Print("Tutorial: unable to open rated duel history; advice deferred.\n");
+		return SQLITE_CANTOPEN;
+	}
+	rc = G_DuelTutorialRatedDuels(accountDb, ratedName, &ratedDuels, &ratedWins);
+	if (rc != SQLITE_OK)
+		G_TrackedDBError("read rated tutorial history", accountDb, rc);
+	sqlite3_close(accountDb);
+	if (rc == SQLITE_OK && ratedDuels > *duels)
+		*duels = ratedDuels;
+	if (rc == SQLITE_OK && ratedWins > *wins)
+		*wins = ratedWins;
+	return rc;
+}
+
+static int G_TutorialContinueBasics(sqlite3 *db, const char *identity, int kind, qboolean *preferBasics)
+{
+	unsigned char seen[DUEL_CURRICULUM_COUNT];
+	int rc;
+	if (*preferBasics)
+		return SQLITE_OK;
+	rc = G_DuelTutorialLessonRead(db, identity, kind, seen, (int)DUEL_CURRICULUM_COUNT);
+	if (rc != SQLITE_OK)
+		return rc;
+	if (G_DuelCurriculumStartedBasics(seen))
+		*preferBasics = qtrue;
+	return SQLITE_OK;
+}
+
+static qboolean G_TutorialIsBeginner(gentity_t *player)
+{
+	duel_tutorial_session_t *session = &g_tutorialSessions[player->s.number];
+	sqlite3 *db = NULL;
+	char identity[64], label[MAX_NETNAME];
+	int kind, rc, duels = 0, wins = 0;
+	G_GetDuelTrackingIdentity(player, identity, sizeof(identity), label, sizeof(label), &kind);
+	if (!identity[0] || (kind != DUEL_TRACK_ID_LOGIN && kind != DUEL_TRACK_ID_IP))
+		return qfalse;
+	if (!G_OpenTrackedLocalDB(&db, NULL, 0))
+	{
+		trap->Print("Tutorial: unable to open coaching history; advice deferred.\n");
+		return qfalse;
+	}
+	rc = G_TutorialSyncIdentity(db, session, identity, kind);
+	if (rc == SQLITE_OK)
+		rc = G_TutorialExperience(db, player, identity, kind, &duels, &wins);
+	if (rc != SQLITE_OK)
+		G_TrackedDBError("read tutorial classification", db, rc);
+	sqlite3_close(db);
+	return rc == SQLITE_OK && G_DuelTutorialBeginner(duels, wins, session,
+		player->client->ps.fd.forcePowerLevel[FP_PUSH],
+		player->client->ps.fd.forcePowerLevel[FP_PULL],
+		player->client->ps.fd.forcePowerLevel[FP_LIGHTNING],
+		player->client->ps.fd.forcePowerLevel[FP_TELEPATHY]);
 }
 
 static void G_TutorialQueueBatch(bot_tutorial_queue_t *queue, int botClientNum, int targetClientNum,
@@ -3115,7 +3173,7 @@ static void G_QueueBasicForceTutorial(gentity_t *player, gentity_t *bot)
 	sqlite3 *db = NULL;
 	char identity[64], label[MAX_NETNAME], message[MAX_SAY_TEXT];
 	char batch[TRACKED_DUEL_TUTORIAL_MAX_MESSAGES][MAX_SAY_TEXT];
-	int kind, rc, cursor = 0, batchCount = 0, cursorKind = 1;
+	int kind, rc, storedDuels = 0, storedWins = 0, batchCount = 0, cursorKind = 1;
 	int indices[TRACKED_DUEL_TUTORIAL_MAX_MESSAGES];
 	qboolean preferBasics;
 
@@ -3132,32 +3190,40 @@ static void G_QueueBasicForceTutorial(gentity_t *player, gentity_t *bot)
 		return;
 	}
 	G_TutorialCurriculumInputs(player, &inputs, &available);
-	preferBasics = G_DuelTutorialPreferBasics(session,
+	rc = G_TutorialSyncIdentity(db, session, identity, kind);
+	if (rc == SQLITE_OK)
+		rc = G_TutorialExperience(db, player, identity, kind, &storedDuels, &storedWins);
+	preferBasics = G_DuelTutorialBeginner(storedDuels, storedWins, session,
 		player->client->ps.fd.forcePowerLevel[FP_PUSH],
 		player->client->ps.fd.forcePowerLevel[FP_PULL],
 		player->client->ps.fd.forcePowerLevel[FP_LIGHTNING],
 		player->client->ps.fd.forcePowerLevel[FP_TELEPATHY]) ? qtrue : qfalse;
-	rc = G_DuelTutorialIntroCursor(db, identity, kind, 0, &cursor);
+	if (rc == SQLITE_OK)
+		rc = G_TutorialContinueBasics(db, identity, kind, &preferBasics);
 	message[0] = '\0';
-	if (rc == SQLITE_OK && preferBasics && cursor < DUEL_CURRICULUM_INTRO_COUNT)
+	if (rc == SQLITE_OK && preferBasics)
 	{
-		rc = G_TutorialIntroBatch(db, player, identity, kind, available, &inputs,
-			&cursor, batch, indices, &batchCount);
+		rc = G_TutorialLessonBatch(db, player, identity, kind, available, &inputs,
+			0, DUEL_CURRICULUM_INTRO_COUNT, 0, batch, indices, &batchCount);
 		if (batchCount)
 			Q_strncpyz(message, batch[0], sizeof(message));
 	}
 	if (rc == SQLITE_OK && preferBasics && !message[0])
 	{
 		cursorKind = 2;
-		rc = G_TutorialBasicBatch(db, player, identity, kind, available, &inputs,
-			batch, indices, &batchCount);
+		rc = G_TutorialLessonBatch(db, player, identity, kind, available, &inputs,
+			DUEL_CURRICULUM_INTRO_COUNT, (int)DUEL_CURRICULUM_COUNT, 0, batch, indices, &batchCount);
 		if (batchCount)
 			Q_strncpyz(message, batch[0], sizeof(message));
 	}
 	if (rc == SQLITE_OK && !message[0])
-		G_TutorialCurriculumMessage(player, qtrue,
-			DUEL_CURRICULUM_INTRO_COUNT + 2 * session->forceLosses + 2, qfalse,
-			message, sizeof(message), NULL);
+	{
+		cursorKind = 3;
+		rc = G_TutorialLessonBatch(db, player, identity, kind, available, &inputs,
+			0, (int)DUEL_CURRICULUM_COUNT, 1, batch, indices, &batchCount);
+		if (batchCount)
+			Q_strncpyz(message, batch[0], sizeof(message));
+	}
 	if (rc != SQLITE_OK)
 		G_TrackedDBError("advance beginner tutorial", db, rc);
 	sqlite3_close(db);
@@ -3208,8 +3274,18 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 	char identity[64], label[MAX_NETNAME];
 	char batch[TRACKED_DUEL_TUTORIAL_MAX_MESSAGES][MAX_SAY_TEXT];
 	int indices[TRACKED_DUEL_TUTORIAL_MAX_MESSAGES];
-	int kind, cursor = 0, count = 0, rc;
+	int kind, storedDuels = 0, storedWins = 0, count = 0, rc;
 
+	if (player->client->pers.connected == CON_CONNECTED)
+	{
+		G_GetDuelTrackingIdentity(player, identity, sizeof(identity), label, sizeof(label), &kind);
+		if (kind != session->activeIdentityKind || Q_stricmp(identity, session->activeIdentity))
+		{
+			Q_strncpyz(session->activeIdentity, identity, sizeof(session->activeIdentity));
+			session->activeIdentityKind = kind;
+			session->welcomeComplete = 0;
+		}
+	}
 	if (!bot_tutorial.integer || bot_nochat.integer || level.intermissiontime ||
 		player->client->pers.connected != CON_CONNECTED ||
 		player->client->sess.sessionTeam == TEAM_SPECTATOR ||
@@ -3221,11 +3297,7 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 	speaker = G_FindTutorialSpeaker();
 	if (!speaker)
 		return;
-	if (!session->welcomeComplete && player->health > 0 &&
-		G_DuelTutorialPreferBasics(session, player->client->ps.fd.forcePowerLevel[FP_PUSH],
-			player->client->ps.fd.forcePowerLevel[FP_PULL],
-			player->client->ps.fd.forcePowerLevel[FP_LIGHTNING],
-			player->client->ps.fd.forcePowerLevel[FP_TELEPATHY]))
+	if (!session->welcomeComplete && player->health > 0)
 	{
 		G_GetDuelTrackingIdentity(player, identity, sizeof(identity), label, sizeof(label), &kind);
 		if (!identity[0] || (kind != DUEL_TRACK_ID_LOGIN && kind != DUEL_TRACK_ID_IP))
@@ -3235,30 +3307,32 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 			trap->Print("Tutorial: unable to open coaching history; welcome deferred.\n");
 			return;
 		}
-		rc = G_DuelTutorialIntroCursor(db, identity, kind, 0, &cursor);
-		if (rc == SQLITE_OK && G_DuelTutorialWelcomeEligible(session,
+		rc = G_TutorialSyncIdentity(db, session, identity, kind);
+		if (rc == SQLITE_OK)
+			rc = G_TutorialExperience(db, player, identity, kind, &storedDuels, &storedWins);
+		if (rc == SQLITE_OK && G_DuelTutorialBeginner(storedDuels, storedWins, session,
 			player->client->ps.fd.forcePowerLevel[FP_PUSH],
 			player->client->ps.fd.forcePowerLevel[FP_PULL],
 			player->client->ps.fd.forcePowerLevel[FP_LIGHTNING],
-			player->client->ps.fd.forcePowerLevel[FP_TELEPATHY], cursor))
+			player->client->ps.fd.forcePowerLevel[FP_TELEPATHY]))
 		{
 			G_TutorialCurriculumInputs(player, &inputs, &available);
-			count = G_DuelCurriculumIntroBatch(cursor, available,
-				player->client->ps.fd.forcePowerLevel, &inputs, batch, indices,
-				TRACKED_DUEL_TUTORIAL_MAX_MESSAGES);
+			rc = G_TutorialLessonBatch(db, player, identity, kind, available, &inputs,
+				0, 2, 0, batch, indices, &count);
 		}
 		if (rc != SQLITE_OK)
 			G_TrackedDBError("read tutorial welcome", db, rc);
 		sqlite3_close(db);
 		if (rc != SQLITE_OK)
 			return;
-		if (cursor >= 2)
+		if (!count)
 			session->welcomeComplete = 1;
 		if (count)
 		{
 			queue = &g_botTutorialQueues[speaker->s.number];
 			G_TutorialQueueBatch(queue, speaker->s.number, player->s.number,
 				identity, kind, 1, batch, indices, count);
+			queue->beginnerOnly = qtrue;
 			queue->publicBroadcast = bot_tutorial.integer >= 2 ? qtrue : qfalse;
 			G_SetBotTutorialInitialDelay(queue);
 			return;
@@ -3399,6 +3473,8 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 	int batchIndices[TRACKED_DUEL_TUTORIAL_MAX_MESSAGES];
 	char sequenceDuel[128];
 	int sequenceChoice = -1, introCursor = DUEL_CURRICULUM_INTRO_COUNT, batchCount = 0, batchKind = 1;
+	int storedDuels = 0, storedWins = 0, currentKind;
+	char currentIdentity[64], currentLabel[MAX_NETNAME];
 	duel_curriculum_inputs_t curriculumInputs;
 	unsigned int curriculumAvailable;
 	duel_tutorial_session_t *session;
@@ -3420,11 +3496,6 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 	if (runtime->duelType != 1)
 		return;
 	session = &g_tutorialSessions[player->s.number];
-	preferBasics = G_DuelTutorialPreferBasics(session,
-		player->client->ps.fd.forcePowerLevel[FP_PUSH],
-		player->client->ps.fd.forcePowerLevel[FP_PULL],
-		player->client->ps.fd.forcePowerLevel[FP_LIGHTNING],
-		player->client->ps.fd.forcePowerLevel[FP_TELEPATHY]) ? qtrue : qfalse;
 	duration = runtime->eventCount ? runtime->events[runtime->eventCount - 1].relTime : 0;
 	informative = G_DuelTutorialInformative(runtime->eventCount, duration,
 		G_DuelCaptureCanRankOutcomes(&runtime->capture));
@@ -3548,7 +3619,10 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 			G_DuelSequenceObserve(&sequenceObservation, &sample);
 		}
 	}
-	canCoach = canCoach &&
+	G_GetDuelTrackingIdentity(player, currentIdentity, sizeof(currentIdentity),
+		currentLabel, sizeof(currentLabel), &currentKind);
+	canCoach = canCoach && !humanWon && currentKind == runtime->identityKind &&
+		!Q_stricmp(currentIdentity, runtime->identityKey) &&
 		(opponent->r.svFlags & SVF_BOT) && bot_tutorial.integer && !bot_nochat.integer;
 	if (canCoach)
 	{
@@ -3584,8 +3658,10 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 				(opponent->r.svFlags & SVF_BOT) != 0, sequenceDuel, &chainObservation,
 				history.rotation, humanWon, &chainAdvice);
 	}
-	if (rc == SQLITE_OK && fullForce && canCoach)
-		rc = G_DuelTutorialIntroCursor(db, runtime->identityKey, runtime->identityKind, 0, &introCursor);
+	if (rc == SQLITE_OK && canCoach)
+		rc = G_TutorialSyncIdentity(db, session, currentIdentity, currentKind);
+	if (rc == SQLITE_OK && canCoach)
+		rc = G_TutorialExperience(db, player, currentIdentity, currentKind, &storedDuels, &storedWins);
 	if (rc != SQLITE_OK)
 		G_TrackedDBError("record tutorial history", db, rc);
 	if (rc != SQLITE_OK || !canCoach || !G_DuelTutorialCanTeach(informative, history.modeDuels))
@@ -3595,14 +3671,27 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 			G_QueueBasicForceTutorial(player, opponent);
 		return;
 	}
+	preferBasics = G_DuelTutorialBeginner(storedDuels, storedWins, session,
+		player->client->ps.fd.forcePowerLevel[FP_PUSH],
+		player->client->ps.fd.forcePowerLevel[FP_PULL],
+		player->client->ps.fd.forcePowerLevel[FP_LIGHTNING],
+		player->client->ps.fd.forcePowerLevel[FP_TELEPATHY]) ? qtrue : qfalse;
+	rc = G_TutorialContinueBasics(db, currentIdentity, currentKind, &preferBasics);
+	if (rc != SQLITE_OK)
+	{
+		G_TrackedDBError("read beginner tutorial progress", db, rc);
+		sqlite3_close(db);
+		return;
+	}
 	pattern = G_DuelTutorialSelectPattern(history.modeDuels, history.rotation, &observation, &patterns);
 	if (!G_DuelTutorialPatternAllowedInMode(pattern, fullForce))
 		pattern = -1;
 	message[0] = '\0';
-	if (preferBasics && introCursor < DUEL_CURRICULUM_INTRO_COUNT)
+	if (preferBasics)
 	{
-		rc = G_TutorialIntroBatch(db, player, runtime->identityKey, runtime->identityKind,
-			curriculumAvailable, &curriculumInputs, &introCursor, batch, batchIndices, &batchCount);
+		rc = G_TutorialLessonBatch(db, player, runtime->identityKey, runtime->identityKind,
+			curriculumAvailable, &curriculumInputs, 0, DUEL_CURRICULUM_INTRO_COUNT, 0,
+			batch, batchIndices, &batchCount);
 		if (rc != SQLITE_OK)
 		{
 			G_TrackedDBError("advance tutorial introduction", db, rc);
@@ -3610,13 +3699,17 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 			return;
 		}
 		if (batchCount)
+		{
+			introCursor = 0;
 			Q_strncpyz(message, batch[0], sizeof(message));
+		}
 	}
 	if (preferBasics && !message[0] && introCursor >= DUEL_CURRICULUM_INTRO_COUNT)
 	{
 		batchKind = 2;
-		rc = G_TutorialBasicBatch(db, player, runtime->identityKey, runtime->identityKind,
-			curriculumAvailable, &curriculumInputs, batch, batchIndices, &batchCount);
+		rc = G_TutorialLessonBatch(db, player, runtime->identityKey, runtime->identityKind,
+			curriculumAvailable, &curriculumInputs, DUEL_CURRICULUM_INTRO_COUNT,
+			(int)DUEL_CURRICULUM_COUNT, 0, batch, batchIndices, &batchCount);
 		if (rc != SQLITE_OK)
 		{
 			G_TrackedDBError("advance beginner tutorial", db, rc);
@@ -3723,9 +3816,16 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 		}
 	}
 	else if (fullForce)
-		G_TutorialCurriculumMessage(player, fullForce,
-			DUEL_CURRICULUM_INTRO_COUNT + 2 * history.rotation + 2, qfalse,
-			message, sizeof(message), NULL);
+	{
+		batchKind = 3;
+		rc = G_TutorialLessonBatch(db, player, runtime->identityKey, runtime->identityKind,
+			curriculumAvailable, &curriculumInputs, 0, (int)DUEL_CURRICULUM_COUNT, 1,
+			batch, batchIndices, &batchCount);
+		if (rc != SQLITE_OK)
+			G_TrackedDBError("read advanced tutorial", db, rc);
+		else if (batchCount)
+			Q_strncpyz(message, batch[0], sizeof(message));
+	}
 	sqlite3_close(db);
 	if (message[0])
 	{
@@ -3733,7 +3833,11 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 			G_TutorialQueueBatch(queue, opponent->s.number, player->s.number,
 				runtime->identityKey, runtime->identityKind, batchKind, batch, batchIndices, batchCount);
 		else
+		{
 			G_QueueBotTutorialMessage(opponent->s.number, player->s.number, message);
+			Q_strncpyz(queue->lessonIdentity, runtime->identityKey, sizeof(queue->lessonIdentity));
+			queue->lessonIdentityKind = runtime->identityKind;
+		}
 	}
 	if (queue->queuedCount > queue->nextMessageIndex)
 	{
@@ -3748,6 +3852,9 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 {
 	bot_tutorial_queue_t *queue;
 	gentity_t *target;
+	duel_tutorial_session_t *session;
+	char identity[64] = "", label[MAX_NETNAME];
+	int kind = 0;
 	int cooldown;
 	int sayMode;
 
@@ -3778,23 +3885,50 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 		G_ClearBotTutorialQueue(ent->s.number);
 		return;
 	}
+	session = &g_tutorialSessions[queue->targetClientNum];
+	if (queue->lessonIdentity[0])
+	{
+		G_GetDuelTrackingIdentity(target, identity, sizeof(identity), label, sizeof(label), &kind);
+		if (kind != queue->lessonIdentityKind || Q_stricmp(identity, queue->lessonIdentity))
+		{
+			session->welcomeComplete = 0;
+			G_ClearBotTutorialQueue(ent->s.number);
+			return;
+		}
+	}
+	if (queue->beginnerOnly && !G_TutorialIsBeginner(target))
+	{
+		if (queue->saberReminder)
+			session->saberReminderSent = 0;
+		G_ClearBotTutorialQueue(ent->s.number);
+		return;
+	}
+	if (target->client->sess.ignore == 0xffffffffu ||
+		(ent->s.number < 32 && (target->client->sess.ignore & (1u << ent->s.number))) ||
+		(level.gametype == GT_SIEGE &&
+		 (ent->client->tempSpectate >= level.time || ent->client->sess.sessionTeam == TEAM_SPECTATOR) &&
+		 target->client->sess.sessionTeam != TEAM_SPECTATOR && target->client->tempSpectate < level.time))
+	{
+		queue->nextSendTime = level.time + TRACKED_DUEL_TUTORIAL_COOLDOWN_MS;
+		return;
+	}
 
 	if (queue->lessonCursorKind && queue->lessonCursor[queue->nextMessageIndex])
 	{
 		sqlite3 *db = NULL;
-		int cursor = 0, rc;
+		unsigned char seen[DUEL_CURRICULUM_COUNT];
+		int lesson = queue->lessonCursor[queue->nextMessageIndex] - 1, rc;
 		if (!G_OpenTrackedLocalDB(&db, NULL, 0))
 		{
 			trap->Print("Tutorial: unable to open coaching history; message deferred.\n");
 			queue->nextSendTime = level.time + TRACKED_DUEL_TUTORIAL_COOLDOWN_MS;
 			return;
 		}
-		if (queue->lessonCursorKind == 1)
-			rc = G_DuelTutorialIntroCursor(db, queue->lessonIdentity, queue->lessonIdentityKind,
-				queue->lessonCursor[queue->nextMessageIndex], &cursor);
-		else
-			rc = G_DuelTutorialBasicCursor(db, queue->lessonIdentity, queue->lessonIdentityKind,
-				queue->lessonCursor[queue->nextMessageIndex], &cursor);
+		rc = G_TutorialSyncIdentity(db, session, identity, kind);
+		if (rc == SQLITE_OK)
+			rc = G_DuelTutorialLessonRead(db, identity, kind, seen, (int)DUEL_CURRICULUM_COUNT);
+		if (rc == SQLITE_OK && !seen[lesson])
+			rc = G_DuelTutorialLessonMark(db, identity, kind, lesson);
 		if (rc != SQLITE_OK)
 			G_TrackedDBError("advance delivered tutorial lesson", db, rc);
 		sqlite3_close(db);
@@ -3802,6 +3936,25 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 		{
 			queue->nextSendTime = level.time + TRACKED_DUEL_TUTORIAL_COOLDOWN_MS;
 			return;
+		}
+		if (seen[lesson])
+		{
+			queue->nextMessageIndex++;
+			if (queue->nextMessageIndex >= queue->queuedCount)
+				G_ClearBotTutorialQueue(ent->s.number);
+			else
+				queue->nextSendTime = level.time;
+			return;
+		}
+		if (kind == DUEL_TRACK_ID_IP)
+		{
+			if (Q_stricmp(session->guestIdentity, identity))
+			{
+				memset(session->guestLessons, 0, sizeof(session->guestLessons));
+				Q_strncpyz(session->guestIdentity, identity, sizeof(session->guestIdentity));
+			}
+			session->guestLessons[lesson] = 1;
+			session->syncedAccount[0] = '\0';
 		}
 	}
 	sayMode = queue->publicBroadcast && bot_tutorial.integer >= 2 ? SAY_ALL : SAY_TELL;
@@ -5260,6 +5413,19 @@ void G_TrackedPersistShutdown(void)
 	int start = trap->Milliseconds();
 	const int pending = g_trackedPersistCount;
 
+	if (G_BotCounterHasPending())
+	{
+		sqlite3 *counterDb = NULL;
+		if (!G_OpenTrackedLocalDB(&counterDb, NULL, 0))
+			trap->Print("Counter learning: unable to open database at shutdown; pending evidence was not saved.\n");
+		else
+		{
+			if (!G_BotCounterFlush(counterDb))
+				trap->Print("Counter learning: shutdown save failed; pending evidence was not saved.\n");
+			sqlite3_close(counterDb);
+		}
+	}
+
 	while (g_trackedPersistCount > 0)
 	{
 		const int remaining = TRACKED_PERSIST_SHUTDOWN_BUDGET_MS - (trap->Milliseconds() - start);
@@ -5989,6 +6155,20 @@ void G_FinishTrackedDuel(gentity_t *winner, gentity_t *loser, int duelType, qboo
 		loser->s.number < 0 || loser->s.number >= MAX_CLIENTS)
 		return;
 
+	G_BotCounterFinishDuel(winner->s.number, loser->s.number);
+	if (G_BotCounterHasPending())
+	{
+		sqlite3 *counterDb = NULL;
+		if (G_OpenTrackedLocalDB(&counterDb, NULL, 0))
+		{
+			if (!G_BotCounterFlush(counterDb))
+				trap->Print("Counter learning: failed to save evidence; pending evidence retained.\n");
+			sqlite3_close(counterDb);
+		}
+		else
+			trap->Print("Counter learning: unable to open database; pending evidence retained.\n");
+	}
+
 	if (g_tutorialSessions[winner->s.number].opponent == loser->s.number &&
 		g_tutorialSessions[loser->s.number].opponent == winner->s.number)
 	{
@@ -6008,7 +6188,8 @@ void G_FinishTrackedDuel(gentity_t *winner, gentity_t *loser, int duelType, qboo
 				continue;
 			if (G_DuelTutorialSessionFinish(session, duelType, i == 0, draw))
 			{
-				if ((opponent->r.svFlags & SVF_BOT) && bot_tutorial.integer && !bot_nochat.integer)
+				if ((opponent->r.svFlags & SVF_BOT) && bot_tutorial.integer && !bot_nochat.integer &&
+					G_TutorialIsBeginner(player))
 				{
 					bot_tutorial_queue_t *queue = &g_botTutorialQueues[opponent->s.number];
 					if (queue->queuedCount <= queue->nextMessageIndex &&
@@ -6019,6 +6200,8 @@ void G_FinishTrackedDuel(gentity_t *winner, gentity_t *loser, int duelType, qboo
 						if (queue->queuedCount > queue->nextMessageIndex)
 						{
 							session->saberReminderSent = 1;
+							queue->beginnerOnly = qtrue;
+							queue->saberReminder = qtrue;
 							queue->publicBroadcast = bot_tutorial.integer >= 2 ? qtrue : qfalse;
 							G_SetBotTutorialInitialDelay(queue);
 						}
@@ -6063,18 +6246,6 @@ void G_FinishTrackedDuel(gentity_t *winner, gentity_t *loser, int duelType, qboo
 	G_DuelCaptureMoveRuntime(&winnerRuntime, winnerSlot, sizeof(winnerRuntime));
 	G_DuelCaptureMoveRuntime(&loserRuntime, loserSlot, sizeof(loserRuntime));
 
-	G_BotCounterFinishDuel(winner->s.number, loser->s.number);
-	{
-		sqlite3 *counterDb = NULL;
-		if (G_OpenTrackedLocalDB(&counterDb, NULL, 0))
-		{
-			if (!G_BotCounterFlush(counterDb))
-				trap->Print("Counter learning: failed to save evidence; pending evidence retained.\n");
-			sqlite3_close(counterDb);
-		}
-		else
-			trap->Print("Counter learning: unable to open database; pending evidence retained.\n");
-	}
 	G_RecordTutorialOutcome(winner, loser, &winnerRuntime, &loserRuntime, !draw, !draw);
 	G_RecordTutorialOutcome(loser, winner, &loserRuntime, &winnerRuntime, qfalse, !draw);
 	//Queues the database write (spread over later frames); takes ownership of the events.
@@ -11970,11 +12141,15 @@ void Svcmd_ResetLearningTrack_f(void)
 	result = G_ResetTrackingTables(db, 1, &rows);
 	if (result == SQLITE_OK)
 	{
-		int counterResult = sqlite3_exec(db, "DELETE FROM LocalBotCounterV1", NULL, NULL, NULL);
+		int counterResult = sqlite3_exec(db, "BEGIN; DELETE FROM LocalBotCounterV1;"
+			"DELETE FROM LocalBotCounterV2; COMMIT;", NULL, NULL, NULL);
 		if (counterResult == SQLITE_OK)
 			G_BotCounterCacheClear();
 		else
+		{
+			sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
 			G_TrackedDBError("reset counter learning evidence (other learning was already reset)", db, counterResult);
+		}
 		G_BotLearnSaberReset();
 		G_BotLearnLoadCache(db);
 		g_learningCacheDirty = qfalse;
@@ -11987,6 +12162,42 @@ void Svcmd_ResetLearningTrack_f(void)
 		G_TrackedDBError("resetlearningtrack transaction", db, result);
 		trap->Print("resetlearningtrack failed: learning tables and runtime cache were not reset.\n");
 	}
+	sqlite3_close(db);
+}
+
+void Svcmd_ResetSaberSoakLearning_f(void)
+{
+	sqlite3 *db = NULL;
+	char effectiveDbPath[MAX_OSPATH];
+	int result;
+
+	if (trap->Argc() != 1)
+	{
+		trap->Print("Usage: resetSaberSoakLearning\n");
+		return;
+	}
+	if (G_BotLearnDuelActive())
+	{
+		trap->Print("resetSaberSoakLearning refused: wait until no duel is in progress.\n");
+		return;
+	}
+	if (!LOCAL_DUELTRACK_DB_PATH[0] ||
+		!G_OpenTrackedLocalDB(&db, effectiveDbPath, sizeof(effectiveDbPath)))
+	{
+		trap->Print("resetSaberSoakLearning failed: unable to open the duel tracking database.\n");
+		return;
+	}
+	G_EnsureLocalDuelTrackingSchema(db);
+	result = BotCounter_DeleteSoak(db);
+	if (result == SQLITE_OK)
+	{
+		int rows = sqlite3_changes(db);
+		G_BotCounterClearSoak();
+		trap->Print("resetSaberSoakLearning: cleared %i soak evidence rows in \"%s\"; human evidence was preserved.\n",
+			rows, effectiveDbPath);
+	}
+	else
+		G_TrackedDBError("reset saber soak learning (cache unchanged)", db, result);
 	sqlite3_close(db);
 }
 

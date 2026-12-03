@@ -2,8 +2,10 @@
 #define G_DUEL_TUTORIAL_H
 
 #include <stddef.h>
+#include <string.h>
 #include "sqlite3.h"
 #include "g_duel_tutorial_sequences.h"
+#include "g_duel_tutorial_lessons.h"
 
 typedef struct
 {
@@ -16,11 +18,18 @@ typedef struct
 typedef struct
 {
 	int forceDuels, forceWins, forceLosses;
-	int saberDuels, saberReminderSent;
+	int saberDuels, saberWins, saberReminderSent;
 	int flipkick;
 	int opponent;
 	int pendingForceLoss, welcomeComplete, nextWelcomeCheck;
+	char guestIdentity[64], syncedAccount[64], activeIdentity[64];
+	int activeIdentityKind;
+	unsigned char guestLessons[DUEL_CURRICULUM_COUNT];
 } duel_tutorial_session_t;
+
+/* A substantial stored duel history is stronger than session-only signals. */
+static inline int G_DuelTutorialBeginner(int storedDuels, int storedWins,
+	const duel_tutorial_session_t *session, int push, int pull, int lightning, int mindtrick);
 
 static inline int G_DuelTutorialPreferBasics(const duel_tutorial_session_t *session,
 	int push, int pull, int lightning, int mindtrick)
@@ -34,6 +43,108 @@ static inline int G_DuelTutorialPreferBasics(const duel_tutorial_session_t *sess
 	return signals > 0;
 }
 
+static inline int G_DuelTutorialBeginner(int storedDuels, int storedWins,
+	const duel_tutorial_session_t *session, int push, int pull, int lightning, int mindtrick)
+{
+	return (storedDuels < 10 || storedWins < 3) &&
+		G_DuelTutorialPreferBasics(session, push, pull, lightning, mindtrick);
+}
+
+/* New per-lesson records do not infer delivery from legacy cursors, which also
+ * advanced past unavailable lessons. */
+static inline int G_DuelTutorialLessonsInit(sqlite3 *db)
+{
+	return sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS LocalBotTutorialLessonV2("
+		"identity TEXT NOT NULL,kind INTEGER NOT NULL,lesson INTEGER NOT NULL,"
+		"PRIMARY KEY(identity,kind,lesson))", NULL, NULL, NULL);
+}
+
+static inline int G_DuelTutorialLessonMark(sqlite3 *db, const char *identity, int kind, int lesson)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc = G_DuelTutorialLessonsInit(db);
+	if (rc == SQLITE_OK)
+		rc = sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO LocalBotTutorialLessonV2 VALUES(?,?,?)", -1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, identity, -1, SQLITE_TRANSIENT);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, kind);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, lesson);
+	if (rc == SQLITE_OK)
+	{
+		rc = sqlite3_step(stmt);
+		if (rc == SQLITE_DONE) rc = SQLITE_OK;
+	}
+	sqlite3_finalize(stmt);
+	return rc;
+}
+
+static inline int G_DuelTutorialLessonRead(sqlite3 *db, const char *identity, int kind,
+	unsigned char *seen, int count)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc, lesson;
+	memset(seen, 0, count);
+	rc = G_DuelTutorialLessonsInit(db);
+	if (rc == SQLITE_OK)
+		rc = sqlite3_prepare_v2(db, "SELECT lesson FROM LocalBotTutorialLessonV2 WHERE identity=? AND kind=?", -1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, identity, -1, SQLITE_TRANSIENT);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, kind);
+	if (rc == SQLITE_OK)
+	{
+		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
+		{
+			lesson = sqlite3_column_int(stmt, 0);
+			if (lesson >= 0 && lesson < count) seen[lesson] = 1;
+		}
+		if (rc == SQLITE_DONE) rc = SQLITE_OK;
+	}
+	sqlite3_finalize(stmt);
+	return rc;
+}
+
+static inline int G_DuelTutorialMergeSessionLessons(sqlite3 *db, const char *identity,
+	int kind, const unsigned char *seen, int count)
+{
+	int i, rc = sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL);
+	if (rc != SQLITE_OK) return rc;
+	for (i = 0; i < count && rc == SQLITE_OK; ++i)
+		if (seen[i]) rc = G_DuelTutorialLessonMark(db, identity, kind, i);
+	if (rc == SQLITE_OK) rc = sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
+	if (rc != SQLITE_OK) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+	return rc;
+}
+
+static inline int G_DuelTutorialStoredDuels(sqlite3 *db, const char *identity, int kind, int *duels, int *wins)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc = sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS LocalBotTutorialV1("
+		"identity TEXT NOT NULL,kind INTEGER NOT NULL,mode INTEGER NOT NULL,"
+		"duels INTEGER NOT NULL DEFAULT 0,recovery_duels INTEGER NOT NULL DEFAULT 0,"
+		"rotation INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(identity,kind,mode))", NULL, NULL, NULL);
+	if (rc == SQLITE_OK)
+		rc = sqlite3_prepare_v2(db, "SELECT MAX("
+			"COALESCE((SELECT SUM(duels) FROM LocalBotTutorialV1 WHERE identity=?1 AND kind=?2 AND mode IN (0,1)),0),"
+			"(SELECT COUNT(*) FROM (SELECT 1 FROM LocalDuelTrackSummary WHERE type IN (0,1) "
+			"AND source_context='duel' AND COALESCE(result,'') IN ('','duel_complete','draw') "
+			"AND ((winner_key=?1 AND winner_kind=?2) OR (loser_key=?1 AND loser_kind=?2)) LIMIT 10))),"
+			"(SELECT COUNT(*) FROM (SELECT 1 FROM LocalDuelTrackSummary WHERE type IN (0,1) "
+			"AND source_context='duel' AND COALESCE(result,'') IN ('','duel_complete') "
+			"AND COALESCE(draw,0)=0 AND winner_key=?1 AND winner_kind=?2 LIMIT 3))",
+			-1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, identity, -1, SQLITE_TRANSIENT);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, kind);
+	if (rc == SQLITE_OK)
+	{
+		rc = sqlite3_step(stmt);
+		if (rc == SQLITE_ROW)
+		{
+			*duels = sqlite3_column_int(stmt, 0);
+			*wins = sqlite3_column_int(stmt, 1);
+			rc = SQLITE_OK;
+		}
+	}
+	sqlite3_finalize(stmt);
+	return rc;
+}
 static inline int G_DuelTutorialWelcomeEligible(const duel_tutorial_session_t *session,
 	int push, int pull, int lightning, int mindtrick, int introCursor)
 {
@@ -61,6 +172,8 @@ static inline int G_DuelTutorialSessionFinish(duel_tutorial_session_t *session,
 	else if (duelType == 0)
 	{
 		session->saberDuels++;
+		if (won && !draw)
+			session->saberWins++;
 		return session->saberDuels >= 10 && !session->saberReminderSent;
 	}
 	return 0;
@@ -298,6 +411,29 @@ static inline int G_DuelTutorialRecordPatterns(sqlite3 *db, const char *identity
 		rc = sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
 	if (rc != SQLITE_OK)
 		sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+	return rc;
+}
+
+static inline int G_DuelTutorialRatedDuels(sqlite3 *db, const char *name, int *duels, int *wins)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc = sqlite3_prepare_v2(db, "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM LocalDuel "
+		"WHERE type IN (0,1) AND ((winner=?1 COLLATE NOCASE AND winner_elo>-998) "
+		"OR (loser=?1 COLLATE NOCASE AND loser_elo>-998)) LIMIT 10)),"
+		"(SELECT COUNT(*) FROM (SELECT 1 FROM LocalDuel WHERE type IN (0,1) "
+		"AND winner=?1 COLLATE NOCASE AND winner_elo>-998 LIMIT 3))", -1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
+	if (rc == SQLITE_OK)
+	{
+		rc = sqlite3_step(stmt);
+		if (rc == SQLITE_ROW)
+		{
+			*duels = sqlite3_column_int(stmt, 0);
+			*wins = sqlite3_column_int(stmt, 1);
+			rc = SQLITE_OK;
+		}
+	}
+	sqlite3_finalize(stmt);
 	return rc;
 }
 
