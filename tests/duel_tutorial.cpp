@@ -52,6 +52,105 @@ BOOST_AUTO_TEST_CASE(first_force_loss_requests_advice_but_other_outcomes_do_not)
 	BOOST_CHECK_EQUAL(session.forceLosses, 1);
 }
 
+BOOST_AUTO_TEST_CASE(stored_experience_survives_session_reset)
+{
+	sqlite3 *db = NULL;
+	duel_tutorial_session_t session = {};
+	duel_tutorial_history_t history = {};
+	int duels = -1, wins = -1;
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "CREATE TABLE LocalDuelTrackSummary("
+		"type INTEGER,source_context TEXT,result TEXT,winner_key TEXT,winner_kind INTEGER,"
+		"loser_key TEXT,loser_kind INTEGER,draw INTEGER)", NULL, NULL, NULL), SQLITE_OK);
+	for (int i = 0; i < 10; ++i)
+		BOOST_REQUIRE_EQUAL(G_DuelTutorialRecord(db, "account", 1, 1, 0, 0, &history), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialStoredDuels(db, "account", 1, &duels, &wins), SQLITE_OK);
+	BOOST_CHECK_EQUAL(duels, 10);
+	BOOST_CHECK(G_DuelTutorialBeginner(duels, wins, &session, 2, 2, 3, 2));
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"INSERT INTO LocalDuelTrackSummary VALUES"
+		"(0,'duel','','account',1,'other',1,0),"
+		"(1,'duel','duel_complete','account',1,'other',1,0),"
+		"(1,'duel','duel_complete','account',1,'other',1,0),"
+		"(1,'duel','draw','old',1,'other',1,1)",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialStoredDuels(db, "account", 1, &duels, &wins), SQLITE_OK);
+	BOOST_CHECK_EQUAL(duels, 10);
+	BOOST_CHECK_EQUAL(wins, 3);
+	BOOST_CHECK(!G_DuelTutorialBeginner(duels, wins, &session, 2, 2, 3, 2));
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialStoredDuels(db, "old", 1, &duels, &wins), SQLITE_OK);
+	BOOST_CHECK_EQUAL(duels, 1);
+	BOOST_CHECK_EQUAL(wins, 0);
+	BOOST_CHECK(G_DuelTutorialBeginner(duels, wins, &session, 2, 2, 3, 2));
+	BOOST_CHECK_EQUAL(G_DuelTutorialStoredDuels(db, "old", 2, &duels, &wins), SQLITE_OK);
+	BOOST_CHECK_EQUAL(duels, 0);
+	for (int i = 0; i < 10; ++i)
+		BOOST_REQUIRE_EQUAL(sqlite3_exec(db, i < 3 ?
+			"INSERT INTO LocalDuelTrackSummary VALUES(0,'duel','','veteran',1,'other',1,0)" :
+			"INSERT INTO LocalDuelTrackSummary VALUES(0,'duel','','other',1,'veteran',1,0)",
+			NULL, NULL, NULL), SQLITE_OK);
+	duel_tutorial_session_t reconnected = {};
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialStoredDuels(db, "veteran", 1, &duels, &wins), SQLITE_OK);
+	BOOST_CHECK_EQUAL(duels, 10);
+	BOOST_CHECK_EQUAL(wins, 3);
+	BOOST_CHECK(!G_DuelTutorialBeginner(duels, wins, &reconnected, 2, 2, 3, 2));
+	BOOST_CHECK(G_DuelTutorialBeginner(duels, 2, &reconnected, 2, 2, 3, 2));
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "DROP TABLE LocalDuelTrackSummary", NULL, NULL, NULL), SQLITE_OK);
+	BOOST_CHECK_NE(G_DuelTutorialStoredDuels(db, "old", 1, &duels, &wins), SQLITE_OK);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
+BOOST_AUTO_TEST_CASE(rated_history_counts_both_modes_but_not_unrated_duels)
+{
+	sqlite3 *db = NULL;
+	int duels = 0, wins = 0;
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "CREATE TABLE LocalDuel("
+		"type INTEGER,winner TEXT,loser TEXT,winner_elo REAL,loser_elo REAL);"
+		"INSERT INTO LocalDuel VALUES"
+		"(0,'Player','x',1100,1000),(1,'player','x',1100,1000),"
+		"(1,'x','PLAYER',1000,1000),(1,'player','x',-999,-999),"
+		"(2,'player','x',1100,1000)", NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialRatedDuels(db, "player", &duels, &wins), SQLITE_OK);
+	BOOST_CHECK_EQUAL(duels, 3);
+	BOOST_CHECK_EQUAL(wins, 2);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "DROP TABLE LocalDuel", NULL, NULL, NULL), SQLITE_OK);
+	BOOST_CHECK_NE(G_DuelTutorialRatedDuels(db, "player", &duels, &wins), SQLITE_OK);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
+BOOST_AUTO_TEST_CASE(only_connection_deliveries_merge_into_account)
+{
+	sqlite3 *db = NULL;
+	unsigned char session[DUEL_CURRICULUM_COUNT] = {}, seen[DUEL_CURRICULUM_COUNT] = {};
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonMark(db, "guest", 2, 3), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonMark(db, "guest", 2, 11), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonMark(db, "account", 1, 20), SQLITE_OK);
+	session[11] = 1;
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialMergeSessionLessons(db, "account", 1, session, DUEL_CURRICULUM_COUNT), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialMergeSessionLessons(db, "account", 1, session, DUEL_CURRICULUM_COUNT), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonRead(db, "account", 1, seen, DUEL_CURRICULUM_COUNT), SQLITE_OK);
+	BOOST_CHECK(!seen[3]);
+	BOOST_CHECK(seen[11]);
+	BOOST_CHECK(seen[20]);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonRead(db, "other-account", 1, seen, DUEL_CURRICULUM_COUNT), SQLITE_OK);
+	BOOST_CHECK(!seen[11]);
+	session[3] = 1;
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "CREATE TRIGGER reject_lesson BEFORE INSERT ON LocalBotTutorialLessonV2 "
+		"WHEN NEW.lesson=11 BEGIN SELECT RAISE(ABORT,'test failure'); END", NULL, NULL, NULL), SQLITE_OK);
+	BOOST_CHECK_NE(G_DuelTutorialMergeSessionLessons(db, "other-account", 1, session, DUEL_CURRICULUM_COUNT), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonRead(db, "other-account", 1, seen, DUEL_CURRICULUM_COUNT), SQLITE_OK);
+	BOOST_CHECK(!seen[3]);
+	BOOST_CHECK(!seen[11]);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "DROP TRIGGER reject_lesson", NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "DROP TABLE LocalBotTutorialLessonV2;"
+		"CREATE VIEW LocalBotTutorialLessonV2 AS SELECT 1 AS identity,1 AS kind,1 AS lesson",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_CHECK_NE(G_DuelTutorialMergeSessionLessons(db, "account", 1, session, DUEL_CURRICULUM_COUNT), SQLITE_OK);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
 BOOST_AUTO_TEST_CASE(beginner_cursor_persists_per_identity)
 {
 	sqlite3 *db = NULL;

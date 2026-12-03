@@ -28,7 +28,7 @@ BOOST_AUTO_TEST_CASE(throw_progress_is_bounded_and_advantage_relative)
 
 BOOST_AUTO_TEST_CASE(counter_keys_timings_and_evidence)
 {
-	int samples[] = {4, 4, 4}, net[] = {-40, 80, -20};
+	int samples[] = {4, 4, 4, 0}, net[] = {-40, 80, -20, 0};
 	const int left = BotLearn_CounterKey(1, 2, 3, 2, 70, 30);
 	const int right = BotLearn_CounterKey(4, 2, 3, 2, 70, 30);
 	BOOST_CHECK_NE(left, right);
@@ -38,9 +38,19 @@ BOOST_AUTO_TEST_CASE(counter_keys_timings_and_evidence)
 	BOOST_CHECK_EQUAL(BotLearn_CounterSelect(samples, net, 5), 0);
 	BOOST_CHECK_EQUAL(BotLearn_CounterSelect(samples, net, 15), 1);
 	BOOST_CHECK_EQUAL(BotLearn_CounterSelect(samples, net, 25), 2);
+	BOOST_CHECK_EQUAL(BotLearn_CounterSelect(samples, net, 35), BOTLEARN_COUNTER_ESCAPE);
 	BOOST_CHECK_EQUAL(BotLearn_CounterSelect(samples, net, 50), 1);
 	samples[1] = 3;
 	BOOST_CHECK_EQUAL(BotLearn_CounterSelect(samples, net, 50), 2);
+	samples[3] = 4;
+	net[3] = 40;
+	BOOST_CHECK_EQUAL(BotLearn_CounterSelect(samples, net, 50), BOTLEARN_COUNTER_ESCAPE);
+	BOOST_CHECK_EQUAL(BotLearn_CounterPhaseDelay(BOTLEARN_COUNTER_ESCAPE, 900, 2), 0);
+	BOOST_CHECK(BotLearn_CounterEscapeMovement(0.0f, 1));
+	BOOST_CHECK(BotLearn_CounterEscapeMovement(-0.8f, 1));
+	BOOST_CHECK(!BotLearn_CounterEscapeMovement(0.2f, 1));
+	BOOST_CHECK(!BotLearn_CounterEscapeMovement(0.0f, 0));
+	BOOST_CHECK(!BotLearn_CounterEscapeMovement(std::numeric_limits<float>::quiet_NaN(), 1));
 	BOOST_CHECK(!BotLearn_CounterWindow(74, 1));
 	BOOST_CHECK(BotLearn_CounterWindow(75, 1));
 	BOOST_CHECK(BotLearn_CounterWindow(175, 1));
@@ -60,12 +70,16 @@ BOOST_AUTO_TEST_CASE(counter_keys_timings_and_evidence)
 	BOOST_CHECK_EQUAL(BotLearn_CounterKey(1, 2, 3, 2, 70,
 		std::numeric_limits<float>::infinity()), -1);
 	{
-		int motorSamples[] = {4, 4};
-		int motorNet[] = {-40, -80};
+		int motorSamples[] = {4, 4, 0, 0};
+		int motorNet[] = {-40, -80, 0, 0};
 		BOOST_CHECK_EQUAL(BotLearn_CounterMotorSelect(motorSamples, motorNet, 50), 0);
-		BOOST_CHECK_EQUAL(BotLearn_CounterMotorSelect(motorSamples, motorNet, 15), 1);
+		BOOST_CHECK_EQUAL(BotLearn_CounterMotorSelect(motorSamples, motorNet, 15), 3);
 		motorSamples[0] = motorSamples[1] = 0;
 		BOOST_CHECK_EQUAL(BotLearn_CounterMotorSelect(motorSamples, motorNet, 50), 1);
+		BOOST_CHECK_EQUAL(BotLearn_CounterFootingForward(2, 60.0f, 1), 0);
+		BOOST_CHECK_EQUAL(BotLearn_CounterFootingForward(1, 60.0f, 1), 1);
+		BOOST_CHECK_EQUAL(BotLearn_CounterFootingForward(2, 80.0f, 1), 1);
+		BOOST_CHECK_EQUAL(BotLearn_CounterFootingForward(2, 60.0f, -1), -1);
 		BOOST_CHECK_NE(BotLearn_CounterComboChoice(1, 0, 0),
 			BotLearn_CounterComboChoice(2, 0, 0));
 		BOOST_CHECK_NE(BotLearn_CounterComboChoice(1, 0, 0),
@@ -161,6 +175,60 @@ BOOST_AUTO_TEST_CASE(counter_full_cache_reports_failure)
 	sqlite3_finalize(stmt);
 	BOOST_CHECK(!BotCounter_Load(&cache, &staging, db));
 	BOOST_CHECK_EQUAL(BotCounter_Find(&cache, first, 0, 0)->pendingSamples, 2);
+	sqlite3_close(db);
+}
+
+BOOST_AUTO_TEST_CASE(counter_human_results_outweigh_unbounded_soak)
+{
+	int samples, net;
+	BOOST_CHECK_EQUAL(BotLearn_CounterSource(1, 1, 0, 0, -1), 0);
+	BOOST_CHECK_EQUAL(BotLearn_CounterSource(1, 1, 1, 1, -5), BOTLEARN_COUNTER_SOAK_KEY);
+	BOOST_CHECK_EQUAL(BotLearn_CounterSource(1, 1, 1, 0, -5), -1);
+	BOOST_CHECK_EQUAL(BotLearn_CounterSource(1, 1, 1, 1, -4), -1);
+	BOOST_CHECK_EQUAL(BotLearn_CounterSource(0, 1, 0, 1, -5), -1);
+	BOOST_CHECK_EQUAL(BotLearn_CounterSource(1, 0, 0, 1, -5), -1);
+	BotLearn_CounterMerge(0, 0, 1000000, 100000000, &samples, &net);
+	BOOST_CHECK_EQUAL(samples, 4);
+	BOOST_CHECK_EQUAL(net, 400);
+	BotLearn_CounterMerge(4, -160, 1000000, 100000000, &samples, &net);
+	BOOST_CHECK_EQUAL(samples, 20);
+	BOOST_CHECK_EQUAL(net, -240);
+	BOOST_CHECK_LT(BotLearn_CounterRecipeBonus(samples, net), 0);
+	BotLearn_CounterMerge(4, 160, 1000000, -100000000, &samples, &net);
+	BOOST_CHECK_GT(BotLearn_CounterRecipeBonus(samples, net), 0);
+}
+
+BOOST_AUTO_TEST_CASE(counter_soak_reset_preserves_human_and_pending_evidence)
+{
+	sqlite3 *db = NULL;
+	sqlite3_stmt *stmt = NULL;
+	botlearn_counter_cache_t cache = {}, staging = {}, loaded = {};
+	const int key = BotLearn_CounterKeyV3(1, 2, 3, 2, 70, 30, 600, 2);
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "CREATE TABLE LocalBotCounterV2("
+		"key INTEGER,choice INTEGER,samples INTEGER,net INTEGER,PRIMARY KEY(key,choice))",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE(BotCounter_Record(&cache, key, 1, 20));
+	BOOST_REQUIRE(BotCounter_Record(&cache, key | BOTLEARN_COUNTER_SOAK_KEY, 1, 30));
+	BOOST_REQUIRE(BotCounter_FlushTable(&cache, db, 1));
+	BOOST_REQUIRE(BotCounter_Record(&cache, key, 1, -10));
+	BOOST_REQUIRE(BotCounter_Record(&cache, key | BOTLEARN_COUNTER_SOAK_KEY, 1, 40));
+	BOOST_REQUIRE_EQUAL(BotCounter_DeleteSoak(db), SQLITE_OK);
+	BotCounter_ClearSoak(&cache, &staging);
+	BOOST_CHECK(!BotCounter_Find(&cache, key | BOTLEARN_COUNTER_SOAK_KEY, 1, 0));
+	BOOST_REQUIRE(BotCounter_Find(&cache, key, 1, 0));
+	BOOST_CHECK_EQUAL(BotCounter_Find(&cache, key, 1, 0)->pendingSamples, 1);
+	BOOST_REQUIRE(BotCounter_FlushTable(&cache, db, 1));
+	BOOST_REQUIRE(BotCounter_LoadTable(&loaded, &staging, db, 1));
+	BOOST_REQUIRE(BotCounter_Find(&loaded, key, 1, 0));
+	BOOST_CHECK_EQUAL(BotCounter_Find(&loaded, key, 1, 0)->samples, 2);
+	BOOST_CHECK_EQUAL(BotCounter_Find(&loaded, key, 1, 0)->net, 10);
+	BOOST_CHECK(!BotCounter_Find(&loaded, key | BOTLEARN_COUNTER_SOAK_KEY, 1, 0));
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db, "SELECT count(*) FROM LocalBotCounterV2",
+		-1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 1);
+	sqlite3_finalize(stmt);
 	sqlite3_close(db);
 }
 

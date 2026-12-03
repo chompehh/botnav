@@ -2,23 +2,35 @@
 
 The catalog contains 150 beginner and 150 advanced original messages, plus
 100 evidence-selected, personalized long-chain messages in **Group C** below. The
-Force duels alone activate coaching. Losing more than winning prioritizes the
-introduction and remaining eligible beginner lessons; low Push or Pull, level 3
+Force duels activate loss coaching. Players with at least ten saber or Force
+duels and three wins, evidenced by stored tracked summaries, rated duel history
+or the current session, are treated as experienced. Tutorial-history duel
+counts can contribute to the total but do not by themselves prove wins.
+Otherwise losing more than winning, low Push or Pull, level 3
 Lightning, level 2+ Mind Trick, and no observed flipkick are beginner signals.
-A winning record offsets one such signal. Winners without strong beginner signals
-can receive evidence-based advice without completing the introduction first.
-Unavailable or unrenderable lessons are skipped without moving backward, and
-introduction and beginner cursors persist per account or guest identity.
+A winning session record offsets one such signal. Advanced and personalized
+advice is only offered after a Force-duel loss, not a win or draw. A player
+who has started beginner lessons can finish eligible beginner lessons after
+losses even if later classified as experienced.
+The catalog is scanned in order and each delivered lesson is recorded per
+account or guest identity. Unavailable or unrenderable lessons remain unheard
+and may be offered later if they become eligible; the catalog does not wrap.
+On login, only lessons actually delivered to the guest during that connection
+are merged into the account. Other guest history is not linked to the account,
+and accounts sharing an IP are not linked to each other.
+Old cursor-only progress cannot distinguish delivered from skipped lessons,
+so it is not imported; some lessons from before this change may be repeated.
 Related introduction and adjacent same-power beginner lessons can be queued
 in batches of up to five. Messages are separated by seven seconds plus 30 ms
 per character of the longer adjacent message; personalized advice is individual.
-Session results and flipkick evidence reset when the player disconnects.
+Session results and flipkick evidence reset when the player disconnects;
+stored duel experience does not.
 When coaching is enabled, a bot automatically sends the first two unheard
 introductory messages to an active player with beginner signals, without
 requiring a duel. After the first human loss in a Force duel, a bot can send
 stock advice even if the opponent was human or the capture was incomplete.
 Personalized advice requires three informative tracked Force duels. After ten
-saber duels in a session, a bot may suggest a Force duel once.
+saber duels in a session, a bot may suggest a Force duel once to a beginner.
 Arcade and saber duels do not otherwise produce tutorial advice.
 In-game lesson text highlights Force points in cyan (`^5`), health and
 damage in red (`^1`), and concepts such as PK, GK and drainlock in yellow
@@ -198,7 +210,7 @@ pushing an opponent into the blade: its longer counter stun is the opening.
 | 26 | B | force | Heal@1 | cost HEAL; value HEAL_GAIN | Heal spends %d FP for up to %d HP at your level, capped by missing HP. |
 | 27 | B | force | Heal@1 | literal | If you have 40 HP and the opponent has 80, create space and Heal rather than charging into another exchange. |
 | 28 | B | force | none | literal | If you have 80 HP and the opponent has 40, press the advantage, but leave enough FP to answer a counter. |
-| 29 | B | force | Grip@1 | value GRIP_START_COST; value GRIP_HOLD_COST | Grip spends %d FP after acquiring a target, then %d FP per hold tick. |
+| 29 | B | force | Grip@1 | threshold GRIP; cost GRIP | Grip requires %d FP to start, then takes %d FP on acquisition plus 1 FP per hold tick. |
 | 30 | B | force | Drain@1 | value DRAIN_SHOT_MS; value DRAIN_SHOT_COST | Drain fires at a nominal %d ms cadence and costs %d FP per processed shot; line misses can skip the cost. |
 | 31 | B | force | Lightning@1 | value LIGHTNING_SHOT_COST; value LIGHTNING_SHOT_MS | Lightning's ongoing ticks cost %d FP each at a nominal %d ms cadence. |
 | 32 | B | force | Heal@1 | literal | Level 1 Heal restores up to 5 HP per activation, limited by your maximum health. |
@@ -325,7 +337,7 @@ pushing an opponent into the blade: its longer counter stun is the opening.
 | 153 | A | force | Pull@1, Throw@1 | cost PULL; cost THROW; sum; value THROW_BASE_DAMAGE | Pull %d plus throw %d costs %d FP; a clean throw has %d base damage before reductions. |
 | 154 | A | force | Speed@1, Absorb@1 | cost ABSORB; cost SPEED; sum | Absorb and Speed cost %d and %d FP, totaling %d FP before Absorb's ongoing drain. |
 | 155 | A | force | Pull@1, Protect@1 | cost PROTECT; cost PULL; sum | Protect and Pull cost %d and %d FP, totaling %d FP before Protect's ongoing drain. |
-| 156 | A | force | Grip@1 | value GRIP_START_COST; value GRIP_HOLD_COST | Grip spends %d FP on acquisition and %d per hold tick; its starting threshold is a separate check. |
+| 156 | A | force | Grip@1 | threshold GRIP; cost GRIP | Keep %d FP before Grip; the grab takes %d FP, then each hold tick takes 1 FP more. |
 | 157 | A | force | Drain@1 | literal | After Drain, both players have a recovery delay; repeated clean hits can keep the target's delay refreshed. |
 | 158 | A | force | Lightning@1 | literal | Lightning can interrupt an opponent's approach; combine it with movement to control the distance. |
 | 159 | A | force | Throw@1 | cost THROW | Throw spends %d FP on launch; normal FP regeneration is suppressed while the blade is in flight. |
@@ -374,7 +386,7 @@ pushing an opponent into the blade: its longer counter stun is the opening.
 | 202 | A | force | Grip@1 | literal | A gripped opponent close enough to kick may punish the hold. Control separation during acquisition. |
 | 203 | A | force | Grip@1 | literal | Grip followed by a saber approach requires releasing the hold and tracking the target's new location. |
 | 204 | A | force | Grip@1 | literal | An opponent's Absorb can reduce or prevent Grip effects; watch the result before closing. |
-| 205 | A | force | Grip@1 | value GRIP_START_COST; value GRIP_HOLD_COST | Grip requires a separate threshold, then spends %d FP on acquisition and %d FP per hold tick. |
+| 205 | A | force | Grip@1 | threshold GRIP; cost GRIP | Grip can't start below %d FP; once it grabs, it takes %d FP plus 1 FP per hold tick. |
 | 206 | A | force | Grip@1 | literal | Choose the Grip line before starting: terrain can obstruct the target or your own retreat. |
 | 207 | A | force | Grip@1 | literal | A failed Grip leaves a committed attacker; strafe out of the opponent's counterattack line. |
 | 208 | A | force | Grip@1 | literal | If a Grip ends without moving the opponent as expected, do not swing at their assumed landing spot. |
@@ -454,7 +466,7 @@ pushing an opponent into the blade: its longer counter stun is the opening.
 | 282 | A | force | Drain@1 | literal | Short Drain taps after successful attacks can keep pressure on a low-FP opponent while recovering HP. |
 | 283 | A | force | Speed@1 | cost SPEED | Speed spends %d FP; close and stop at saber range rather than running past the target. |
 | 284 | A | force | Pull@1 | cost PULL | Pull spends %d FP; confirm displacement before committing to a close kick. |
-| 285 | A | force | Grip@1 | value GRIP_START_COST | Grip spends %d FP on acquisition, plus hold ticks; release and track the target before swinging. |
+| 285 | A | force | Grip@1 | threshold GRIP; cost GRIP | Grip needs %d FP, takes %d on the grab plus hold ticks; release and track the target before swinging. |
 | 286 | A | force | Push@1, Lightning@1 | cost PUSH | Push spends %d FP; keep that reserve after Lightning if you plan to Push away. |
 | 287 | A | force | Pull@1, Throw@1 | literal | After a saber hit, PTK adds a throw and kick threat while the opponent recovers. |
 | 288 | A | force | Absorb@1 | literal | Absorb, close distance, then use the saber: active defense does not guarantee the opponent cannot counter. |
