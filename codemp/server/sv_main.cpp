@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "server.h"
+#include "qcommon/vstr_shortcut.h"
 
 #include "ghoul2/ghoul2_shared.h"
 #include "sv_gameapi.h"
@@ -651,7 +652,19 @@ void SVC_RemoteCommand( const netadr_t *from, msg_t *msg ) {
 
 		Q_strcat( remaining, sizeof(remaining), cmd_aux);
 
-		Cmd_ExecuteString (remaining);
+		if (Cmd_Argc() == 3 && VstrShortcut_ListContains(
+			Cvar_VariableString("g_vstrShortcuts"), Cmd_Argv(2)) &&
+			!Cmd_Exists(Cmd_Argv(2)) &&
+			(Cvar_Flags(Cmd_Argv(2)) & CVAR_USER_CREATED) &&
+			Cvar_Flags(Cmd_Argv(2)) != CVAR_NONEXISTENT &&
+			Cvar_VariableString(Cmd_Argv(2))[0])
+		{
+			char shortcut[MAX_TOKEN_CHARS];
+			Q_strncpyz(shortcut, Cmd_Argv(2), sizeof(shortcut));
+			Cmd_ExecuteString(va("vstr %s", shortcut));
+		}
+		else
+			Cmd_ExecuteString (remaining);
 	}
 
 	Com_EndRedirect ();

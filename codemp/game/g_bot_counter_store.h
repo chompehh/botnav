@@ -20,7 +20,7 @@ static inline botlearn_counter_entry_t *BotCounter_Find(botlearn_counter_cache_t
 {
 	unsigned int slot;
 	int i;
-	if (key < 0 || key >= 2097152 || choice < 0 ||
+	if (key < 0 || key >= (1 << 23) || choice < 0 ||
 		choice >= BOTLEARN_COUNTER_STORE_CHOICES)
 		return NULL;
 	slot = ((unsigned int)key * 2654435761u + choice * 131u) & (BOTLEARN_COUNTER_CACHE_SIZE - 1);
@@ -82,7 +82,8 @@ static inline int BotCounter_LoadTable(botlearn_counter_cache_t *cache,
 		e->samples = e->pendingSamples = old->pendingSamples;
 		e->net = e->pendingNet = old->pendingNet;
 	}
-	rc = sqlite3_prepare_v2(db, separated ?
+	rc = sqlite3_prepare_v2(db, separated == 2 ?
+		"SELECT key,choice,samples,net FROM LocalBotCounterSkillV1" : separated ?
 		"SELECT key,choice,samples,net FROM LocalBotCounterV2" :
 		"SELECT key,choice,samples,net FROM LocalBotCounterV1", -1, &stmt, NULL);
 	if (rc == SQLITE_OK)
@@ -110,12 +111,14 @@ static inline int BotCounter_FlushTable(botlearn_counter_cache_t *cache, sqlite3
 	int i, rc;
 	if (!db || sqlite3_exec(db, "BEGIN", NULL, NULL, NULL) != SQLITE_OK)
 		return 0;
-	rc = sqlite3_prepare_v2(db, separated ?
+	rc = sqlite3_prepare_v2(db, separated == 2 ?
+		"INSERT OR IGNORE INTO LocalBotCounterSkillV1(key,choice,samples,net) VALUES(?,?,0,0)" : separated ?
 		"INSERT OR IGNORE INTO LocalBotCounterV2(key,choice,samples,net) VALUES(?,?,0,0)" :
 		"INSERT OR IGNORE INTO LocalBotCounterV1(key,choice,samples,net) VALUES(?,?,0,0)",
 		-1, &insert, NULL);
 	if (rc == SQLITE_OK)
-		rc = sqlite3_prepare_v2(db, separated ?
+		rc = sqlite3_prepare_v2(db, separated == 2 ?
+			"UPDATE LocalBotCounterSkillV1 SET samples=samples+?,net=net+? WHERE key=? AND choice=?" : separated ?
 			"UPDATE LocalBotCounterV2 SET samples=samples+?,net=net+? WHERE key=? AND choice=?" :
 			"UPDATE LocalBotCounterV1 SET samples=samples+?,net=net+? WHERE key=? AND choice=?",
 			-1, &update, NULL);

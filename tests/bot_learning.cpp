@@ -766,6 +766,37 @@ BOOST_AUTO_TEST_CASE( extracts_response_followups_and_outcome )
 	BOOST_CHECK_EQUAL( out[0].won, 1 );
 }
 
+BOOST_AUTO_TEST_CASE( learns_only_observed_ppk_and_pptk_with_a_kick )
+{
+	botlearn_event_t events[] = {
+		MakeEvent(1000, 0, BOTLEARN_TOK_PUSH),
+		MakeEvent(1500, 1, BOTLEARN_TOK_DRAIN),
+		MakeEvent(2100, 0, BOTLEARN_TOK_PULL),
+		MakeEvent(2200, 0, BOTLEARN_TOK_JUMP),
+		MakeEvent(2300, 0, BOTLEARN_TOK_THROW),
+		MakeEvent(2700, 0, BOTLEARN_TOK_KICK),
+		MakeEvent(2800, 0, BOTLEARN_TOK_NONE, 30),
+		MakeEvent(5000, 0, BOTLEARN_TOK_PULL),
+		MakeEvent(5600, 0, BOTLEARN_TOK_PULL),
+		MakeEvent(6000, 0, BOTLEARN_TOK_KICK),
+		MakeEvent(8000, 0, BOTLEARN_TOK_PULL),
+		MakeEvent(8600, 0, BOTLEARN_TOK_PULL),
+		MakeEvent(8800, 0, BOTLEARN_TOK_THROW),
+	};
+	botlearn_sequence_t out[4] = {};
+	for (auto &event : events) event.mode = 1;
+	const int n = BotLearn_ExtractPPK(events, 13, 1, out, 4);
+	BOOST_REQUIRE_EQUAL(n, 2);
+	BOOST_CHECK_EQUAL(out[0].response, BOTLEARN_TOK_PUSH);
+	BOOST_CHECK_EQUAL(out[0].follow2, BOTLEARN_TOK_THROW);
+	BOOST_CHECK_EQUAL(out[0].responseDelayMs, 1100);
+	BOOST_CHECK_EQUAL(out[0].netDamage, 30);
+	BOOST_CHECK_EQUAL(out[1].response, BOTLEARN_TOK_PULL);
+	BOOST_CHECK_EQUAL(out[1].follow2, BOTLEARN_TOK_KICK);
+	events[2].time = 1300;
+	BOOST_CHECK_EQUAL(BotLearn_ExtractPPK(events, 7, 1, out, 4), 0);
+}
+
 BOOST_AUTO_TEST_CASE( own_initiative_is_idle_stimulus )
 {
 	botlearn_event_t events[] = {

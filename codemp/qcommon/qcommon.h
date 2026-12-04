@@ -460,6 +460,7 @@ typedef void ( *callbackFunc_t )( const char *s );
 void	Cmd_Init (void);
 
 void	Cmd_AddCommand( const char *cmd_name, xcommand_t function, const char *cmd_desc=NULL );
+qboolean Cmd_Exists( const char *cmd_name );
 // called by the init functions of other parts of the program to
 // register commands and functions to call for them.
 // The cmd_name is referenced later, so it should not be in temp memory

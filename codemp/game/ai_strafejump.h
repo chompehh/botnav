@@ -3617,6 +3617,20 @@ static inline float BotSFJ_SelectionScore(float score, int trial, int carrying, 
 	return score;
 }
 
+static inline float BotSFJ_ContextSelectionScore(float score, int trial, int carrying,
+	int trialClass, float rate, int resolved, float startDistance, int deaths,
+	int soak, int humanConnected)
+{
+	const int explore = trial && soak && !humanConnected && !carrying;
+	float selected = BotSFJ_SelectionScore(score, trial && !humanConnected, carrying,
+		trialClass, rate, resolved, startDistance);
+	if (explore && score > 0.0f && deaths == 0 && resolved < 8 &&
+		startDistance <= BOT_SFJ_TRIAL_RADIUS &&
+		(trialClass == BOT_SFJ_TRIAL_UNTRIED || trialClass == BOT_SFJ_TRIAL_FAILING))
+		selected += score * 1.5f + 256.0f;
+	return selected;
+}
+
 /*
  * Explore destination families, not duplicate recordings of the same line.
  * A start cluster's alternatives each get a few tries even with

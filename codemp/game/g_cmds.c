@@ -26,6 +26,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "g_duel_capture.h"
 #include "g_spawnpoint.h"
 #include "bg_saga.h"
+#include "../qcommon/vstr_shortcut.h"
 
 #include "ui/menudef.h"			// for the voice chats
 
@@ -3549,6 +3550,25 @@ void Cmd_CallVote_f( gentity_t *ent ) {
 	if ( i == validVoteStringsSize ) {
 		char buf[1024] = {0};
 		int toggle = 0;
+		int vstrIndex = -1;
+		qboolean reserved = qfalse;
+
+		for (i = 0; i < validVoteStringsSize; i++) {
+			if (!Q_stricmp(validVoteStrings[i].string, "vstr"))
+				vstrIndex = i;
+			if (!Q_stricmp(arg1, validVoteStrings[i].string) ||
+				VstrShortcut_ListContains(validVoteStrings[i].aliases, arg1))
+				reserved = qtrue;
+		}
+		if (!reserved && numArgs == 2 && strlen(arg1) < MAX_QPATH && vstrIndex >= 0 &&
+			(g_allowVote.integer & (1 << vstrIndex)) &&
+			VstrShortcut_ListContains(g_vstrShortcuts.string, arg1)) {
+			Q_strncpyz(arg2, arg1, sizeof(arg2));
+			Q_strncpyz(arg1, "vstr", sizeof(arg1));
+			numArgs = 3;
+			i = vstrIndex;
+			goto validVote;
+		}
 		trap->SendServerCommand( ent-g_entities, "print \"Invalid vote string.\n\"" );
 		trap->SendServerCommand( ent-g_entities, "print \"Allowed vote strings are: \"" );
 		for ( i=0; i<validVoteStringsSize; i++ ) {
@@ -4507,7 +4527,8 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 	if (!g_privateDuel.integer)
 		return;
 
-	if (level.gametype == GT_DUEL || level.gametype == GT_POWERDUEL || BG_IsTeamGame(level.gametype))
+	if (level.gametype == GT_DUEL || level.gametype == GT_POWERDUEL ||
+		(BG_IsTeamGame(level.gametype) && !(g_ctfduels.integer && JVM_IsCTFMode(level.gametype))))
 	{ //rather pointless in this mode..
 		if (dueltype == 0 || dueltype == 1)
 			trap->SendServerCommand( ent-g_entities, va("print \"%s\n\"", G_GetStringEdString("MP_SVGAME", "NODUEL_GAMETYPE")) );
@@ -4523,7 +4544,7 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 		return;
 
 	if ((dueltype == 0 || dueltype == 1) && ent->client->ps.weapon != WP_SABER &&
-		!(level.gametype == GT_JOM && dueltype == 1 &&
+		!(JVM_DuelAllowsGuns(level.gametype, dueltype) &&
 		 JVM_ReplicatedClass(ent->client->ps.stats[STAT_RESTRICTIONS]) == JVM_MERC))
 		return;
 
@@ -4540,6 +4561,9 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 		return;
 
 	if (ent->client->ps.powerups[PW_NEUTRALFLAG])
+		return;
+	if (JVM_IsCTFMode(level.gametype) &&
+		(ent->client->ps.powerups[PW_REDFLAG] || ent->client->ps.powerups[PW_BLUEFLAG]))
 		return;
 
 	if (ent->client->ps.duelInProgress)
@@ -4569,7 +4593,7 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 			challenged->health < 1 || challenged->client->ps.stats[STAT_HEALTH] < 1 ||
 			(level.gametype == GT_JOM && challenged->client->sess.sessionTeam == TEAM_SPECTATOR) ||
 			(challenged->client->ps.weapon != WP_SABER && (dueltype == 0 || dueltype == 1) &&
-			 !(level.gametype == GT_JOM && dueltype == 1 &&
+			 !(JVM_DuelAllowsGuns(level.gametype, dueltype) &&
 			   JVM_ReplicatedClass(challenged->client->ps.stats[STAT_RESTRICTIONS]) == JVM_MERC)) || challenged->client->ps.duelInProgress ||
 			challenged->client->ps.saberInFlight)
 		{
@@ -4580,6 +4604,11 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 		{
 			return;
 		}
+		if (JVM_IsCTFMode(level.gametype) &&
+			(challenged->client->ps.powerups[PW_REDFLAG] ||
+			 challenged->client->ps.powerups[PW_BLUEFLAG] ||
+			 challenged->client->ps.powerups[PW_NEUTRALFLAG]))
+			return;
 
 		ent->client->ps.forceHandExtend = HANDEXTEND_DUELCHALLENGE;
 		ent->client->ps.forceHandExtendTime = level.time + 1000; //Moved this up here

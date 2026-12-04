@@ -11,12 +11,84 @@
 #include "g_spawnpoint.h"
 #include "ai_strafejump.h"
 #include "ai_traversal.h"
+#include "../codemp/qcommon/vstr_shortcut.h"
 
 #include <boost/test/unit_test.hpp>
 
 BOOST_AUTO_TEST_SUITE( bot_ai )
 
 BOOST_AUTO_TEST_SUITE( tuning )
+
+BOOST_AUTO_TEST_CASE( vstr_shortcut_list_requires_exact_safe_names )
+{
+	BOOST_CHECK(VstrShortcut_ListContains("ffa +lvl10 duelmode", "FFA"));
+	BOOST_CHECK(VstrShortcut_ListContains("ffa +lvl10 duelmode", "+lvl10"));
+	BOOST_CHECK(!VstrShortcut_ListContains("ffa +lvl10 duelmode", "lvl10"));
+	BOOST_CHECK(!VstrShortcut_ListContains("ffa +lvl10 duelmode", "ffa;quit"));
+	BOOST_CHECK(!VstrShortcut_ListContains("ffa +lvl10 duelmode", "ffa extra"));
+	BOOST_CHECK(!VstrShortcut_ListContains(NULL, "ffa"));
+}
+
+BOOST_AUTO_TEST_CASE( soak_prioritizes_untested_and_recent_nonlethal_failures )
+{
+	const float normal = BotSFJ_ContextSelectionScore(100.0f, 1, 0,
+		BOT_SFJ_TRIAL_UNTRIED, 0.5f, 0, 100.0f, 0, 0, 0);
+	const float soak = BotSFJ_ContextSelectionScore(100.0f, 1, 0,
+		BOT_SFJ_TRIAL_UNTRIED, 0.5f, 0, 100.0f, 0, 1, 0);
+	BOOST_CHECK_GT(soak, normal);
+	BOOST_CHECK_LT(BotSFJ_ContextSelectionScore(100.0f, 1, 0,
+		BOT_SFJ_TRIAL_UNTRIED, 0.5f, 0, 100.0f, 0, 1, 1), soak);
+	BOOST_CHECK_GT(BotSFJ_ContextSelectionScore(100.0f, 1, 0,
+		BOT_SFJ_TRIAL_FAILING, 0.1f, 3, 100.0f, 0, 1, 0),
+		BotSFJ_ContextSelectionScore(100.0f, 1, 0,
+			BOT_SFJ_TRIAL_FAILING, 0.1f, 3, 100.0f, 1, 1, 0));
+	BOOST_CHECK_EQUAL(BotSFJ_ContextSelectionScore(100.0f, 1, 1,
+		BOT_SFJ_TRIAL_UNTRIED, 0.5f, 0, 100.0f, 0, 1, 0),
+		BotSFJ_ContextSelectionScore(100.0f, 1, 1,
+			BOT_SFJ_TRIAL_UNTRIED, 0.5f, 0, 100.0f, 0, 0, 0));
+}
+
+BOOST_AUTO_TEST_CASE( human_duel_crowding_counts_only_recent_matching_attempts )
+{
+	BOOST_CHECK(NewBotAI_RecentDuelAttempt(1, 1, 3000, 0));
+	BOOST_CHECK(!NewBotAI_RecentDuelAttempt(1, 1, 3001, 0));
+	BOOST_CHECK(!NewBotAI_RecentDuelAttempt(1, 2, 3000, 0));
+	BOOST_CHECK(!NewBotAI_RecentDuelAttempt(0, 0, 1, 0));
+	BOOST_CHECK(!NewBotAI_RecentDuelAttempt(1, 1, 10, 11));
+}
+
+BOOST_AUTO_TEST_CASE( mutual_duel_offers_release_only_the_matching_own_offer )
+{
+	BOOST_CHECK(NewBotAI_MutualOfferBlocksAcceptance(3, 3, 1000, 1000));
+	BOOST_CHECK(!NewBotAI_MutualOfferBlocksAcceptance(3, 2, 1000, 1000));
+	BOOST_CHECK(!NewBotAI_MutualOfferBlocksAcceptance(3, 3, 999, 1000));
+}
+
+BOOST_AUTO_TEST_CASE( ppk_requires_confirmed_casts_and_weights_context )
+{
+	BOOST_CHECK(!NewBotAI_PPKCastConfirmed(1000, 1000, 1000, 1));
+	BOOST_CHECK(!NewBotAI_PPKCastConfirmed(1000, 1600, 0, 1));
+	BOOST_CHECK(NewBotAI_PPKCastConfirmed(1000, 1600, 1600, 1));
+	BOOST_CHECK(NewBotAI_PPKCastConfirmed(1000, 2100, 0, 0));
+	BOOST_CHECK(!NewBotAI_PPKCastConfirmed(1000, 2100, 1600, 0));
+	BOOST_CHECK(NewBotAI_PPKThrownKickAllowed(5, 1, 2000, 2000));
+	BOOST_CHECK(!NewBotAI_PPKThrownKickAllowed(4, 1, 2000, 1000));
+	BOOST_CHECK(!NewBotAI_PPKThrownKickAllowed(5, 0, 2000, 1000));
+	BOOST_CHECK(!NewBotAI_PPKThrownKickAllowed(5, 1, 1999, 2000));
+	BOOST_CHECK_GT(NewBotAI_PPKChance(0.5f, 0, 0, 0, 0),
+		NewBotAI_PPKChance(0, 0, 0, 0, 0));
+	BOOST_CHECK_GT(NewBotAI_PPKChance(0, 50, 50, 60, 1),
+		NewBotAI_PPKChance(0, 0, 0, 0, 0));
+	BOOST_CHECK_EQUAL(NewBotAI_PPKChance(1, 100, 100, 100, 1), 75);
+}
+
+BOOST_AUTO_TEST_CASE( duel_opening_randomness_tracks_aggression )
+{
+	BOOST_CHECK_EQUAL(NewBotAI_DuelOpeningChoice(15, 1.0f), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_DuelOpeningChoice(15, -1.0f), 1);
+	BOOST_CHECK_EQUAL(NewBotAI_DuelOpeningChoice(70, 0.0f), 2);
+	BOOST_CHECK_EQUAL(NewBotAI_DuelOpeningChoice(95, 0.0f), 3);
+}
 
 BOOST_AUTO_TEST_CASE( carrying_a_flag_replaces_aggression_base_but_preserves_modifiers )
 {
@@ -89,11 +161,12 @@ BOOST_AUTO_TEST_CASE( passive_duel_mode_walks_near_target_and_mirrors_meditation
 	BOOST_CHECK_EQUAL(NewBotAI_WalkMove(127), 64);
 	BOOST_CHECK_EQUAL(NewBotAI_WalkMove(-127), -64);
 	BOOST_CHECK_EQUAL(NewBotAI_WalkMove(32), 32);
-	BOOST_CHECK(NewBotAI_PassiveWalk(1, 1, 300.0f, 0));
-	BOOST_CHECK(!NewBotAI_PassiveWalk(1, 1, 600.0f, 0));
-	BOOST_CHECK(!NewBotAI_PassiveWalk(0, 1, 300.0f, 0));
-	BOOST_CHECK(!NewBotAI_PassiveWalk(1, 0, 300.0f, 0));
-	BOOST_CHECK(!NewBotAI_PassiveWalk(1, 1, 300.0f, 1));
+	BOOST_CHECK(NewBotAI_PassiveWalk(1, 1, 500.0f, 0, 1, 550.0f));
+	BOOST_CHECK(!NewBotAI_PassiveWalk(1, 1, 600.0f, 0, 1, 550.0f));
+	BOOST_CHECK(!NewBotAI_PassiveWalk(1, 1, 300.0f, 0, 0, 550.0f));
+	BOOST_CHECK(!NewBotAI_PassiveWalk(0, 1, 300.0f, 0, 1, 550.0f));
+	BOOST_CHECK(!NewBotAI_PassiveWalk(1, 0, 300.0f, 0, 1, 550.0f));
+	BOOST_CHECK(!NewBotAI_PassiveWalk(1, 1, 300.0f, 1, 1, 550.0f));
 
 	BOOST_CHECK_EQUAL(NewBotAI_PassiveMeditateAction(1, 1, 200.0f, 0, 0, 0), NEWBOTAI_MEDITATE_START);
 	BOOST_CHECK_EQUAL(NewBotAI_PassiveMeditateAction(1, 1, 200.0f, 1, 1, 0), NEWBOTAI_MEDITATE_HOLD);
@@ -3501,7 +3574,8 @@ BOOST_AUTO_TEST_CASE( fan_counter_can_complete_four_links_but_never_broken_defen
 BOOST_AUTO_TEST_CASE( parry_counter_waits_for_engine_readiness_and_keeps_top_vertical_ban )
 {
 	BOOST_CHECK( NewBotAI_SaberParryCounterReady( 0, 0, 10, 100, 1, 0 ) );
-	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 1, 100, 10, 0, 100, 0 ) );
+	BOOST_CHECK( NewBotAI_SaberParryCounterReady( 200, 100, 10, 0, 100, 0 ) );
+	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 201, 100, 10, 0, 100, 0 ) );
 	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 0, 100, 10, 0, 100, 1 ) );
 	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 0, 10, 5, 0, 100, 0 ) );
 	BOOST_CHECK( NewBotAI_SaberParryCounterReady( 0, 40, 5, 0, 100, 0 ) );

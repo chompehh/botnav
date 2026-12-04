@@ -93,7 +93,7 @@ typedef struct
 {
 	int active, complete, sequence, stage, enemyNum, contextKey;
 	int startedAt, outcomeAt, netDamage, selfSpawn, enemySpawn, stance, enemyStance;
-	int counterKey, counterTiming, counterMotor, counterSource;
+	int counterKey, counterTiming, counterMotor, counterSource, counterSkill;
 } botlearn_saber_attempt_t;
 
 static botlearn_saber_entry_t g_botLearnSaberCache[BOTLEARN_SABER_CACHE_SIZE];
@@ -101,16 +101,24 @@ static botlearn_saber_attempt_t g_botLearnSaberAttempts[MAX_CLIENTS];
 
 typedef struct
 {
-	int active, accepted, enemy, key, choice, family, motor, source, started, end, net, selfSpawn, enemySpawn;
+	int active, accepted, enemy, key, choice, family, motor, source, skill, started, end, net, selfSpawn, enemySpawn;
 } botlearn_counter_trial_t;
 static botlearn_counter_cache_t g_counterCache;
+static botlearn_counter_cache_t g_counterSkillCache;
 static botlearn_counter_trial_t g_counterTrials[MAX_CLIENTS];
+typedef struct
+{
+	int valid, enemy, selfSpawn, enemySpawn, enemyConnect, band;
+} botlearn_counter_skill_t;
+static botlearn_counter_skill_t g_counterSkill[MAX_CLIENTS];
 static void G_BotLearnSaberOutcome(gentity_t *self);
 
 void G_BotCounterCacheClear(void)
 {
 	memset(&g_counterCache, 0, sizeof(g_counterCache));
+	memset(&g_counterSkillCache, 0, sizeof(g_counterSkillCache));
 	memset(g_counterTrials, 0, sizeof(g_counterTrials));
+	memset(g_counterSkill, 0, sizeof(g_counterSkill));
 }
 
 void G_BotCounterClearSoak(void)
@@ -132,7 +140,33 @@ void G_BotCounterClearSoak(void)
 int G_BotCounterLoad(sqlite3 *db)
 {
 	static botlearn_counter_cache_t staging;
-	return BotCounter_LoadTable(&g_counterCache, &staging, db, 1);
+	if (!BotCounter_LoadTable(&g_counterCache, &staging, db, 1))
+		return 0;
+	return BotCounter_LoadTable(&g_counterSkillCache, &staging, db, 2);
+}
+
+static int G_BotCounterSkillBand(gentity_t *self, gentity_t *enemy)
+{
+	botlearn_counter_skill_t *cached;
+	if (!self || !self->client || !enemy || !enemy->client ||
+		self->s.number < 0 || self->s.number >= MAX_CLIENTS ||
+		(enemy->r.svFlags & SVF_BOT) || !self->client->ps.duelInProgress ||
+		self->client->ps.duelIndex != enemy->s.number)
+		return -1;
+	cached = &g_counterSkill[self->s.number];
+	if (!cached->valid || cached->enemy != enemy->s.number ||
+		cached->selfSpawn != self->client->ps.persistant[PERS_SPAWN_COUNT] ||
+		cached->enemySpawn != enemy->client->ps.persistant[PERS_SPAWN_COUNT] ||
+		cached->enemyConnect != enemy->client->pers.connectTime)
+	{
+		cached->valid = 1;
+		cached->enemy = enemy->s.number;
+		cached->selfSpawn = self->client->ps.persistant[PERS_SPAWN_COUNT];
+		cached->enemySpawn = enemy->client->ps.persistant[PERS_SPAWN_COUNT];
+		cached->enemyConnect = enemy->client->pers.connectTime;
+		cached->band = G_GetBotCounterOpponentSkill(self, enemy);
+	}
+	return cached->band;
 }
 
 static int G_BotCounterSource(gentity_t *self, gentity_t *enemy)
@@ -151,12 +185,16 @@ int G_BotCounterCanPractice(gentity_t *self, gentity_t *enemy)
 		bot_learninghumansonly.integer) && G_BotCounterSource(self, enemy) >= 0;
 }
 
-static void G_BotCounterRecord(int key, int source, int choice, int net)
+static void G_BotCounterRecord(int key, int source, int choice, int net, int skill)
 {
 	static int lastWarning;
 	static qboolean warned;
 	if (source >= 0 && BotCounter_Record(&g_counterCache, key | source, choice, net))
-		return;
+	{
+		if (source != 0 || skill < 0 ||
+			BotCounter_Record(&g_counterSkillCache, key | ((skill + 1) << BOTLEARN_COUNTER_SKILL_SHIFT), choice, net))
+			return;
+	}
 	if (!warned || level.time < lastWarning || level.time - lastWarning >= 5000)
 	{
 		trap->Print("Counter learning: failed to record trial (cache full or invalid key); evidence dropped.\n");
@@ -175,64 +213,87 @@ static void G_BotCounterAddEvidence(int key, int choice, int *humanSamples,
 	if (soak) { *soakSamples += soak->samples; *soakNet += soak->net; }
 }
 
-static void G_BotCounterEvidence(int key, int choice, int *samples, int *net)
+static void G_BotCounterEvidence(int key, int choice, int skill, int *samples, int *net)
 {
 	int hs = 0, hn = 0, ss = 0, sn = 0;
+	botlearn_counter_entry_t *relevant = NULL;
 	G_BotCounterAddEvidence(key, choice, &hs, &hn, &ss, &sn);
-	BotLearn_CounterMerge(hs, hn, ss, sn, samples, net);
+	if (skill >= 0)
+		relevant = BotCounter_Find(&g_counterSkillCache,
+			key | ((skill + 1) << BOTLEARN_COUNTER_SKILL_SHIFT), choice, 0);
+	BotLearn_CounterMergeRelevant(hs, hn, relevant ? relevant->samples : 0,
+		relevant ? relevant->net : 0, ss, sn, samples, net);
 }
 
-int G_BotCounterChoice(int key, int roll)
+int G_BotCounterChoice(gentity_t *self, gentity_t *enemy, int key, int roll)
 {
 	int i, samples[BOTLEARN_COUNTER_CHOICES], net[BOTLEARN_COUNTER_CHOICES];
+	const int skill = G_BotCounterSkillBand(self, enemy);
 	for (i = 0; i < BOTLEARN_COUNTER_CHOICES; i++)
 	{
-		G_BotCounterEvidence(key, i, &samples[i], &net[i]);
+		G_BotCounterEvidence(key, i, skill, &samples[i], &net[i]);
 	}
+	if (enemy && !(enemy->r.svFlags & SVF_BOT))
+		roll = roll < 20 ? roll * 2 : 40 + (roll - 20) * 60 / 80;
 	return BotLearn_CounterSelect(samples, net, roll);
 }
 
-int G_BotCounterRecipeBonus(int key, int timing, int sequence)
+int G_BotCounterRecipeBonus(gentity_t *self, gentity_t *enemy, int key, int timing, int sequence)
 {
 	int motor, hs = 0, hn = 0, ss = 0, sn = 0, fhs = 0, fhn = 0, fss = 0, fsn = 0;
-	int samples, net, familySamples, familyNet, bonus;
+	int samples, net, familySamples, familyNet, bonus, rs = 0, rn = 0, frs = 0, frn = 0;
+	int skill = G_BotCounterSkillBand(self, enemy);
 	if (sequence < 0 || sequence >= BOTLEARN_SABER_SEQUENCE_COUNT)
 		return 0;
 	for (motor = 0; motor < BOTLEARN_COUNTER_MOTORS; motor++)
 	{
+		botlearn_counter_entry_t *entry;
 		G_BotCounterAddEvidence(key, BotLearn_CounterComboChoice(timing, sequence, motor),
 			&hs, &hn, &ss, &sn);
 		G_BotCounterAddEvidence(key, BotLearn_CounterFamilyChoice(timing, 6 + sequence, motor),
 			&fhs, &fhn, &fss, &fsn);
+		if (skill >= 0)
+		{
+			int skillKey = key | ((skill + 1) << BOTLEARN_COUNTER_SKILL_SHIFT);
+			entry = BotCounter_Find(&g_counterSkillCache, skillKey,
+				BotLearn_CounterComboChoice(timing, sequence, motor), 0);
+			if (entry) { rs += entry->samples; rn += entry->net; }
+			entry = BotCounter_Find(&g_counterSkillCache, skillKey,
+				BotLearn_CounterFamilyChoice(timing, 6 + sequence, motor), 0);
+			if (entry) { frs += entry->samples; frn += entry->net; }
+		}
 	}
-	BotLearn_CounterMerge(hs, hn, ss, sn, &samples, &net);
-	BotLearn_CounterMerge(fhs, fhn, fss, fsn, &familySamples, &familyNet);
+	BotLearn_CounterMergeRelevant(hs, hn, rs, rn, ss, sn, &samples, &net);
+	BotLearn_CounterMergeRelevant(fhs, fhn, frs, frn, fss, fsn, &familySamples, &familyNet);
 	bonus = BotLearn_CounterRecipeBonus(samples, net) +
 		BotLearn_CounterRecipeBonus(familySamples, familyNet);
 	return Com_Clampi(-15, 15, bonus);
 }
 
-int G_BotCounterMotorChoice(int key, int timing, int family, int roll)
+int G_BotCounterMotorChoice(gentity_t *self, gentity_t *enemy, int key, int timing, int family, int roll)
 {
 	int i, samples[BOTLEARN_COUNTER_MOTORS], net[BOTLEARN_COUNTER_MOTORS];
+	const int skill = G_BotCounterSkillBand(self, enemy);
 	for (i = 0; i < BOTLEARN_COUNTER_MOTORS; i++)
 	{
 		G_BotCounterEvidence(key, BotLearn_CounterFamilyChoice(timing, family, i),
-			&samples[i], &net[i]);
+			skill, &samples[i], &net[i]);
 	}
 	return BotLearn_CounterMotorSelect(samples, net, roll);
 }
 
 int G_BotCounterFlush(sqlite3 *db)
 {
-	return BotCounter_FlushTable(&g_counterCache, db, 1);
+	if (!BotCounter_FlushTable(&g_counterCache, db, 1))
+		return 0;
+	return BotCounter_FlushTable(&g_counterSkillCache, db, 2);
 }
 
 int G_BotCounterHasPending(void)
 {
 	int i;
 	for (i = 0; i < BOTLEARN_COUNTER_CACHE_SIZE; i++)
-		if (g_counterCache.entries[i].pendingSamples)
+		if (g_counterCache.entries[i].pendingSamples || g_counterSkillCache.entries[i].pendingSamples)
 			return 1;
 	return 0;
 }
@@ -259,10 +320,10 @@ static void G_BotCounterOutcome(gentity_t *self)
 	}
 	if (level.time < t->end && self->health > 0 && enemy->health > 0) return;
 	net = t->accepted ? Com_Clampi(-100, 100, t->net) : -10;
-	G_BotCounterRecord(t->key, t->source, t->choice, net);
+	G_BotCounterRecord(t->key, t->source, t->choice, net, t->skill);
 	if (t->choice != BOTLEARN_COUNTER_ESCAPE)
 		G_BotCounterRecord(t->key, t->source,
-			BotLearn_CounterFamilyChoice(t->choice, t->family, t->motor), net);
+			BotLearn_CounterFamilyChoice(t->choice, t->family, t->motor), net, t->skill);
 	if (bot_learning_debug.integer)
 		trap->Print(va("Saber counter: %s vs %s source=%s swing=%d phase=%d range=%d closing=%d timing=%d family=%d motor=%d accepted=%d net=%d\n",
 			self->client->pers.netname, enemy->client->pers.netname,
@@ -292,6 +353,8 @@ void G_BotCounterFinishDuel(int clientA, int clientB)
 			g_botLearnSaberAttempts[client].outcomeAt = level.time;
 			G_BotLearnSaberOutcome(&g_entities[client]);
 		}
+		if (client >= 0 && client < MAX_CLIENTS)
+			g_counterSkill[client].valid = 0;
 	}
 }
 
@@ -318,6 +381,7 @@ int G_BotCounterBegin(gentity_t *self, gentity_t *enemy, int key, int choice, in
 	memset(t, 0, sizeof(*t));
 	t->active = 1; t->enemy = enemy->s.number; t->key = key; t->choice = choice;
 	t->family = family; t->motor = motor; t->source = source;
+	t->skill = source == 0 ? G_BotCounterSkillBand(self, enemy) : -1;
 	t->started = level.time;
 	t->accepted = choice == BOTLEARN_COUNTER_ESCAPE;
 	t->end = level.time + (t->accepted ? BOTLEARN_OUTCOME_WINDOW_MS : 400);
@@ -530,7 +594,7 @@ static void G_BotLearnSaberOutcome(gentity_t *self)
 	if (attempt->counterKey >= 0)
 		G_BotCounterRecord(attempt->counterKey, attempt->counterSource,
 			BotLearn_CounterComboChoice(attempt->counterTiming, attempt->sequence,
-				attempt->counterMotor), attempt->netDamage);
+				attempt->counterMotor), attempt->netDamage, attempt->counterSkill);
 	attempt->active = 0;
 }
 
@@ -585,6 +649,7 @@ void G_BotLearnSaberAccepted(gentity_t *self, gentity_t *enemy,
 			attempt->counterTiming = g_counterTrials[self->s.number].choice;
 			attempt->counterMotor = g_counterTrials[self->s.number].motor;
 			attempt->counterSource = g_counterTrials[self->s.number].source;
+			attempt->counterSkill = g_counterTrials[self->s.number].skill;
 		}
 	}
 	if (!attempt->active)
@@ -786,6 +851,7 @@ int G_BotLearnLatestToken(int clientNum, int maxAgeMs)
 
 #define BOTLEARN_CACHE_SIZE 32768	// power of two
 #define BOTLEARN_FOLLOW_ANY BOTLEARN_TOK_COUNT
+#define BOTLEARN_PPK_STIMULUS (BOTLEARN_TOK_COUNT + 1)
 
 typedef struct
 {
@@ -898,6 +964,18 @@ void G_BotLearnCacheAdd(int sourceKind, int contextKey, int stimulus, int respon
 		samples, excessWins, netDamage);
 }
 
+void G_BotLearnCacheAddPPK(int sourceKind, int contextKey, int first, int withThrow,
+	float samples, float excessWins, float netDamage)
+{
+	if (samples <= 0.0f || (first != BOTLEARN_TOK_PULL && first != BOTLEARN_TOK_PUSH) ||
+		(withThrow != 0 && withThrow != 1))
+		return;
+	G_BotLearnCacheAccumulate(sourceKind, contextKey, BOTLEARN_PPK_STIMULUS, first,
+		withThrow, samples, excessWins, netDamage);
+	G_BotLearnCacheAccumulate(sourceKind, BotLearn_CoarseKey(contextKey), BOTLEARN_PPK_STIMULUS,
+		first, withThrow, samples, excessWins, netDamage);
+}
+
 static int G_BotLearnMinSamples(void)
 {
 	return (bot_learningminsamples.integer > 0) ? bot_learningminsamples.integer : BOTLEARN_DEFAULT_MIN_SAMPLES;
@@ -1003,6 +1081,24 @@ static const botlearn_cache_entry_t *G_BotLearnFindBonusEntry(int contextKey, in
 		entry = G_BotLearnCacheFind(BotLearn_CoarseKey(contextKey), stimulus, response,
 			followKey, qfalse);
 	return entry && entry->samples >= minSamples ? entry : NULL;
+}
+
+int G_BotLearnPPKBonus(gentity_t *self, gentity_t *enemy, int first, int withThrow, float skill)
+{
+	botlearn_cache_entry_t pooled;
+	const botlearn_cache_entry_t *entry;
+	int key;
+	if (!bot_learning.integer || bot_learningstrength.value <= 0.0f || !self || !enemy)
+		return 0;
+	key = G_BotLearnLiveContextKey(self, enemy);
+	if (key < 0 || ((key >> 16) & 3) != 1)
+		return 0;
+	entry = G_BotLearnFindBonusEntry(key, BOTLEARN_PPK_STIMULUS, first, withThrow,
+		G_BotLearnMinSamples(), qtrue, &pooled);
+	if (!entry)
+		return 0;
+	return BotLearn_WeightBonus(BotLearn_ScoreRelative(entry->samples, entry->excessWins,
+		entry->netDamage), entry->samples, G_BotLearnMinSamples(), bot_learningstrength.value, skill);
 }
 
 // Additive learned weight for choosing `response` (and optionally `follow1`, or

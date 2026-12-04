@@ -4464,7 +4464,7 @@ void ClientThink_real( gentity_t *ent ) {
 				ucmd->forwardmove = 0;
 				ucmd->rightmove = 0;
 				ucmd->upmove = 0;
-				if (level.gametype == GT_JOM)
+				if (level.gametype == GT_JOM || JVM_IsCTFMode(level.gametype))
 					ucmd->buttons &= ~(BUTTON_ATTACK | BUTTON_ALT_ATTACK | BUTTON_FORCEPOWER);
 			}
 		}

@@ -262,6 +262,8 @@ BOOST_AUTO_TEST_CASE(duels_preserve_only_owned_permitted_weapons)
 	const int rocket = 1 << WP_ROCKET_LAUNCHER;
 	const int owned = melee | saber | pistol;
 	BOOST_CHECK(JVM_DuelAllowsGuns(GT_JOM, 1));
+	BOOST_CHECK(JVM_DuelAllowsGuns(GT_CTFC, 1));
+	BOOST_CHECK(!JVM_DuelAllowsGuns(GT_CTFC, 0));
 	BOOST_CHECK(!JVM_DuelAllowsGuns(GT_JOM, 0));
 	BOOST_CHECK(!JVM_DuelAllowsGuns(GT_JVM, 1));
 	BOOST_CHECK(!JVM_DuelAllowsGuns(GT_FFA, 1));
