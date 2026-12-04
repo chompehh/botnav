@@ -18,6 +18,10 @@ and may be offered later if they become eligible; the catalog does not wrap.
 On login, only lessons actually delivered to the guest during that connection
 are merged into the account. Other guest history is not linked to the account,
 and accounts sharing an IP are not linked to each other.
+Before a guest's first tutorial message, the bot explains that `/register` and
+`/login` save progress. After ten tutorial messages in a connection, it explains
+personalized advice at the end of the current message series. These reminders
+do not advance lesson progress.
 Old cursor-only progress cannot distinguish delivered from skipped lessons,
 so it is not imported; some lessons from before this change may be repeated.
 Related introduction and adjacent same-power beginner lessons can be queued
@@ -31,6 +35,8 @@ requiring a duel. After the first human loss in a Force duel, a bot can send
 stock advice even if the opponent was human or the capture was incomplete.
 Personalized advice requires three informative tracked Force duels. After ten
 saber duels in a session, a bot may suggest a Force duel once to a beginner.
+The follow-up explains `/bind key engage_fullforceduel` (with the desired key
+in place of `key`) and the Force-duel binding in the TaystJK controls menu.
 Arcade and saber duels do not otherwise produce tutorial advice.
 In-game lesson text highlights Force points in cyan (`^5`), health and
 damage in red (`^1`), and concepts such as PK, GK and drainlock in yellow

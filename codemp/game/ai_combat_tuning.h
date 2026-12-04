@@ -326,8 +326,8 @@ typedef enum
 // direction (which the engine reads from the movement keys) is not corrupted.
 #define NEWBOTAI_SABER_ADVANCE_RELINK_MS 150
 #define NEWBOTAI_SABER_ADVANCE_WINDUP_MIN_RANGE 40.0f
-#define NEWBOTAI_SABER_ADVANCE_APEX_MIN_RANGE 60.0f
-#define NEWBOTAI_SABER_ADVANCE_COOLDOWN_MIN_RANGE 48.0f
+#define NEWBOTAI_SABER_ADVANCE_APEX_MIN_RANGE 25.0f
+#define NEWBOTAI_SABER_ADVANCE_COOLDOWN_MIN_RANGE 25.0f
 #define NEWBOTAI_SABER_ADVANCE_IDLE_MIN_RANGE 70.0f
 #define NEWBOTAI_SABER_ADVANCE_MAX_RANGE 400.0f
 
@@ -464,10 +464,12 @@ typedef struct
 	int enemyTotalHealth;
 	int recentlyHurt;	// we took damage within NEWBOTAI_SABER_COUNTER_WINDOW_MS
 	int enemyAttacking;
+	int enemyKicking;
 	int enemyVulnerable;
 	int selfAttacking;
 	int chainLength;
 	int landedHit;		// we damaged the enemy within the last ~700ms
+	int productivePressure;
 	float enemyDistance;
 	int enemyRecovering;
 	int selfBlocked;
@@ -583,6 +585,13 @@ static inline int NewBotAI_SaberMayFinishFanCounter(newbotai_saber_tactic_contex
 
 static inline int NewBotAI_SaberNeedsSafetyExit(newbotai_saber_tactic_context_t context)
 {
+	if (context.productivePressure && context.selfAttacking && !context.selfBlocked)
+		return 0;
+	if (context.enemyKicking && context.selfAttacking && !context.selfBlocked &&
+		!context.recentlyHurt &&
+		(context.closingKnown ? context.currentDistance : context.enemyDistance) >
+			NEWBOTAI_SABER_SWING_START_MAX_RANGE)
+		return 0;
 	// Saber-only: health does not change play; exit only from a live enemy chain.
 	if (context.saberOnlyDuel)
 		return context.selfBlocked || (!context.enemyVulnerable && context.enemyAttacking &&
@@ -593,6 +602,18 @@ static inline int NewBotAI_SaberNeedsSafetyExit(newbotai_saber_tactic_context_t 
 		  (context.recentlyHurt || context.enemyAttacking)) ||
 		 (context.enemyAttacking && (context.chainLength >= 2 ||
 		  (context.recentlyHurt && context.ourTotalHealth < context.enemyTotalHealth)))));
+}
+
+static inline int NewBotAI_ProductiveSaberPressure(int dealt, int taken, int elapsed)
+{
+	return dealt > 30 && taken < 60 && elapsed >= 0 && elapsed <= 1800;
+}
+
+static inline int NewBotAI_ShouldStepIntoKick(int kicking, int defense, int blocked,
+	int safetyExit, float range)
+{
+	return kicking && !defense && !blocked && !safetyExit &&
+		range > NEWBOTAI_SABER_SWING_START_MAX_RANGE;
 }
 
 // A landed hit is not permission to trade indefinitely (BK duel563); exits are
@@ -1113,9 +1134,9 @@ static inline int NewBotAI_SaberOrdinaryAttackSafe(int ducked, int rising, int r
 	return !ducked && !rising && !redDfaBoundary;
 }
 
-static inline int NewBotAI_ShouldAnticipateSaberThrow(int saberOnlyDuel, int saberInFlight, int basicSwing)
+static inline int NewBotAI_ShouldAnticipateSaberThrow(int saberOnlyDuel, int saberInFlight, int otherSaberAction)
 {
-	return !saberOnlyDuel && !saberInFlight && !basicSwing;
+	return !saberOnlyDuel && !saberInFlight && !otherSaberAction;
 }
 
 static inline newbotai_saber_family_t NewBotAI_SelectSaberFamily(
@@ -1244,6 +1265,18 @@ static inline int NewBotAI_FanStartDirection(int roll)
 	const int r2lPercent = (NEWBOTAI_JUNDON_R2L_SWINGS * 100) /
 		(NEWBOTAI_JUNDON_R2L_SWINGS + NEWBOTAI_JUNDON_L2R_SWINGS);
 	return roll <= r2lPercent ? -1 : 1;
+}
+
+static inline int NewBotAI_RedOpeningDirection(int roll)
+{
+	return roll <= 14 ? -1 : 1;
+}
+
+static inline int NewBotAI_RedOpeningWeight(int weight, int red, int opening, int attack)
+{
+	if (weight > 0 && red && opening && attack == 4)
+		return (weight + 3) / 4;
+	return weight;
 }
 
 // Chance (percent) to link the next opposite horizontal when the chain is not landing hits,
@@ -1403,12 +1436,14 @@ static inline void NewBotAI_SaberHorizontalPressureFooting(int stance, int direc
 }
 
 static inline int NewBotAI_SaberParryCounterReady(int weaponTime, int elapsed,
-	int skill, int mistakeBias, int roll, int forbiddenTop)
+	int skill, int chance, int roll, int forbiddenTop)
 {
 	if (skill < 1) skill = 1;
 	if (skill > 10) skill = 10;
+	if (chance < 0) chance = 0;
+	if (chance > 100) chance = 100;
 	return !forbiddenTop && weaponTime <= 200 && elapsed >= (10 - skill) * 8 &&
-		roll > NewBotAI_GetSaberTacticMistakeChance(skill, mistakeBias);
+		roll > 0 && roll <= chance;
 }
 
 // Remove the component of (x, y) that points away from the enemy (enemy direction
@@ -2745,6 +2780,11 @@ static inline int NewBotAI_MutualOfferBlocksAcceptance(int ownTarget, int challe
 	int ownUntil, int now)
 {
 	return ownTarget == challenger && ownUntil >= now;
+}
+
+static inline int NewBotAI_DuelPreparationReady(int elapsed, float yawError, float pitchError)
+{
+	return elapsed >= 250 && fabsf(yawError) < 5.0f && fabsf(pitchError) < 5.0f;
 }
 
 static inline int NewBotAI_PPKChance(float aggression, float pkBias, float ptkBias,

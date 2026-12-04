@@ -485,6 +485,10 @@ typedef struct bot_state_s
 	int					saberTacticEnemyHealth; // enemy HP+armor last frame, to detect landed hits
 	int					saberTacticEnemyNum; // entity number the cached enemy health belongs to
 	int					saberTacticLastHitTime;
+	int					saberPressureTarget;
+	int					saberPressureLastHit;
+	int					saberPressureDealt;
+	int					saberPressureTaken;
 	int					saberTacticStrafeDir; // next horizontal input, derived from the accepted swing
 	int					saberStrafeFlipTime; // next A/D switch while circling without swinging
 	int					circleEscapeStart; // circle-jump escape start time, 0 when idle
@@ -507,6 +511,7 @@ typedef struct bot_state_s
 	int					saberParryMove;
 	int					saberParrySeenTime;
 	int					saberParryCounterRoll;
+	int					saberParryCounterUntil;
 	int					passiveWalkTarget;
 	int					passiveWalkRange;
 	int					passiveWalkHolsterAt;
@@ -564,6 +569,13 @@ typedef struct bot_state_s
 	int					duelOfferHoldUntil; // -3/-4/-5: stay passive while a bot-issued duel offer is pending
 	int					duelOfferTargetNum; // client the pending offer was made to
 	int					duelOfferHoldHealth; // health when the offer was made (heavy damage cancels the hold)
+	int					duelPrepareTarget;
+	int					duelPrepareSince;
+	int					duelPrepareUntil;
+	int					duelPrepareHealth;
+	int					duelPrepareBlockedUntil;
+	vec3_t				duelPrepareStartAngles;
+	vec3_t				duelPrepareAimAngles;
 	int					humanDuelTypePref; // last duel type a human offered this bot: 0 none, 1 saber, 2 force
 	int					duelStalemateOtherNum; // -4: bot we are idling next to without a duel
 	int					duelStalemateSince; // level.time the stalemate started

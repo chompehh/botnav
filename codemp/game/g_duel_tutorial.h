@@ -22,10 +22,18 @@ typedef struct
 	int flipkick;
 	int opponent;
 	int pendingForceLoss, welcomeComplete, nextWelcomeCheck;
+	int messagesDelivered, registerReminderSent, personalAdviceReminderSent;
 	char guestIdentity[64], syncedAccount[64], activeIdentity[64];
 	int activeIdentityKind;
 	unsigned char guestLessons[DUEL_CURRICULUM_COUNT];
 } duel_tutorial_session_t;
+
+static inline int G_DuelTutorialPersonalAdviceDue(const duel_tutorial_session_t *session,
+	int seriesFinished)
+{
+	return seriesFinished && session->messagesDelivered >= 10 &&
+		!session->personalAdviceReminderSent;
+}
 
 /* A substantial stored duel history is stronger than session-only signals. */
 static inline int G_DuelTutorialBeginner(int storedDuels, int storedWins,

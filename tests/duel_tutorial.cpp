@@ -7,6 +7,18 @@
 
 BOOST_AUTO_TEST_SUITE(duel_tutorial)
 
+BOOST_AUTO_TEST_CASE(personal_advice_reminder_waits_for_ten_messages_and_series_end)
+{
+	duel_tutorial_session_t session = {};
+	session.messagesDelivered = 9;
+	BOOST_CHECK(!G_DuelTutorialPersonalAdviceDue(&session, 1));
+	session.messagesDelivered = 10;
+	BOOST_CHECK(!G_DuelTutorialPersonalAdviceDue(&session, 0));
+	BOOST_CHECK(G_DuelTutorialPersonalAdviceDue(&session, 1));
+	session.personalAdviceReminderSent = 1;
+	BOOST_CHECK(!G_DuelTutorialPersonalAdviceDue(&session, 1));
+}
+
 BOOST_AUTO_TEST_CASE(skill_signals_and_results_choose_beginner_advice)
 {
 	duel_tutorial_session_t session = {};

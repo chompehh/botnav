@@ -421,6 +421,9 @@ typedef struct
 	char messages[TRACKED_DUEL_TUTORIAL_MAX_MESSAGES][MAX_SAY_TEXT];
 } bot_tutorial_queue_t;
 
+#define TUTORIAL_REGISTER_REMINDER "Register with /register and /login to save your tutorial progress."
+#define TUTORIAL_PERSONAL_ADVICE_REMINDER "Keep playing and I can offer personal advice once I recognize recurring mistakes."
+
 typedef enum
 {
 	DUEL_TRACK_ISSUE_LOW_FORCE = 0,
@@ -3878,6 +3881,22 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 	}
 }
 
+static void G_FinishBotTutorialQueue(gentity_t *ent, gentity_t *target,
+	bot_tutorial_queue_t *queue, duel_tutorial_session_t *session)
+{
+	if (G_DuelTutorialPersonalAdviceDue(session, 1))
+	{
+		int delay = queue->cooldownMs > 0 ? queue->cooldownMs : TRACKED_DUEL_TUTORIAL_COOLDOWN_MS;
+		qboolean broadcast = queue->publicBroadcast;
+		G_ClearBotTutorialQueue(ent->s.number);
+		G_QueueBotTutorialMessage(ent->s.number, target->s.number, TUTORIAL_PERSONAL_ADVICE_REMINDER);
+		queue->publicBroadcast = broadcast;
+		queue->nextSendTime = level.time + delay;
+	}
+	else
+		G_ClearBotTutorialQueue(ent->s.number);
+}
+
 void G_ProcessBotTutorialQueue(gentity_t *ent)
 {
 	bot_tutorial_queue_t *queue;
@@ -3943,6 +3962,17 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 		return;
 	}
 
+	if (!target->client->pers.userName[0] && !session->registerReminderSent)
+	{
+		sayMode = queue->publicBroadcast && bot_tutorial.integer >= 2 ? SAY_ALL : SAY_TELL;
+		G_Say(ent, (sayMode == SAY_ALL) ? NULL : target, sayMode, TUTORIAL_REGISTER_REMINDER);
+		session->registerReminderSent = 1;
+		cooldown = queue->cooldownMs > 0 ? queue->cooldownMs : TRACKED_DUEL_TUTORIAL_COOLDOWN_MS;
+		queue->nextSendTime = level.time + G_DuelTutorialMessageDelay(cooldown,
+			strlen(TUTORIAL_REGISTER_REMINDER), strlen(queue->messages[queue->nextMessageIndex]));
+		return;
+	}
+
 	if (queue->lessonCursorKind && queue->lessonCursor[queue->nextMessageIndex])
 	{
 		sqlite3 *db = NULL;
@@ -3971,7 +4001,7 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 		{
 			queue->nextMessageIndex++;
 			if (queue->nextMessageIndex >= queue->queuedCount)
-				G_ClearBotTutorialQueue(ent->s.number);
+				G_FinishBotTutorialQueue(ent, target, queue, session);
 			else
 				queue->nextSendTime = level.time;
 			return;
@@ -3989,6 +4019,10 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 	}
 	sayMode = queue->publicBroadcast && bot_tutorial.integer >= 2 ? SAY_ALL : SAY_TELL;
 	G_Say(ent, (sayMode == SAY_ALL) ? NULL : target, sayMode, queue->messages[queue->nextMessageIndex]);
+	if (!Q_stricmp(queue->messages[queue->nextMessageIndex], TUTORIAL_PERSONAL_ADVICE_REMINDER))
+		session->personalAdviceReminderSent = 1;
+	else
+		session->messagesDelivered++;
 	if (queue->clearsPendingLoss)
 	{
 		g_tutorialSessions[queue->targetClientNum].pendingForceLoss = 0;
@@ -3996,10 +4030,7 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 	}
 	queue->nextMessageIndex++;
 	if (queue->nextMessageIndex >= queue->queuedCount)
-	{
-		queue->publicBroadcast = qfalse;
-		G_ClearBotTutorialQueue(ent->s.number);
-	}
+		G_FinishBotTutorialQueue(ent, target, queue, session);
 	else
 	{
 		cooldown = queue->cooldownMs > 0 ? queue->cooldownMs : TRACKED_DUEL_TUTORIAL_COOLDOWN_MS;
@@ -6309,6 +6340,8 @@ void G_FinishTrackedDuel(gentity_t *winner, gentity_t *loser, int duelType, qboo
 					{
 						G_QueueBotTutorialMessage(opponent->s.number, player->s.number,
 							"Try a Force duel to activate the full Force tutorial.");
+						G_QueueBotTutorialMessage(opponent->s.number, player->s.number,
+							"Use /bind key engage_fullforceduel (replace key with your key), or bind Force duel in the TaystJK client controls menu.");
 						if (queue->queuedCount > queue->nextMessageIndex)
 						{
 							session->saberReminderSent = 1;

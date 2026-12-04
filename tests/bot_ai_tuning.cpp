@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ai_combat_tuning.h"
+#include "bg_backstab.h"
 #include "g_hit_detection.h"
 #include "g_spawnpoint.h"
 #include "ai_strafejump.h"
@@ -16,6 +17,67 @@
 #include <boost/test/unit_test.hpp>
 
 BOOST_AUTO_TEST_SUITE( bot_ai )
+
+BOOST_AUTO_TEST_CASE(backstab_requires_a_target_behind_and_in_range)
+{
+	BOOST_CHECK(BG_BackstabTargetBehind(-50, 0, 0, 1, 0, 128));
+	BOOST_CHECK(!BG_BackstabTargetBehind(10, 0, 0, 1, 0, 128));
+	BOOST_CHECK(!BG_BackstabTargetBehind(0, 50, 0, 1, 0, 128));
+	BOOST_CHECK(!BG_BackstabTargetBehind(-129, 0, 0, 1, 0, 128));
+	BOOST_CHECK(!BG_BackstabTargetBehind(-40, 0, 33, 1, 0, 128));
+}
+
+BOOST_AUTO_TEST_CASE(productive_saber_pressure_requires_damage_without_catastrophic_return)
+{
+	newbotai_saber_tactic_context_t context = {};
+	BOOST_CHECK(!NewBotAI_ProductiveSaberPressure(30, 0, 100));
+	BOOST_CHECK(NewBotAI_ProductiveSaberPressure(31, 59, 1800));
+	BOOST_CHECK(!NewBotAI_ProductiveSaberPressure(31, 60, 100));
+	BOOST_CHECK(!NewBotAI_ProductiveSaberPressure(31, 0, 1801));
+	context.saberOnlyDuel = 1;
+	context.selfAttacking = 1;
+	context.enemyAttacking = 1;
+	context.chainLength = 2;
+	context.productivePressure = 1;
+	BOOST_CHECK(!NewBotAI_SaberNeedsSafetyExit(context));
+	context.selfBlocked = 1;
+	BOOST_CHECK(NewBotAI_SaberNeedsSafetyExit(context));
+	context.selfBlocked = 0;
+	context.productivePressure = 0;
+	BOOST_CHECK(NewBotAI_SaberNeedsSafetyExit(context));
+}
+
+BOOST_AUTO_TEST_CASE(duel_preparation_waits_until_aim_is_settled)
+{
+	BOOST_CHECK(!NewBotAI_DuelPreparationReady(249, 0.0f, 0.0f));
+	BOOST_CHECK(!NewBotAI_DuelPreparationReady(250, 5.0f, 0.0f));
+	BOOST_CHECK(!NewBotAI_DuelPreparationReady(250, 0.0f, -5.0f));
+	BOOST_CHECK(NewBotAI_DuelPreparationReady(250, -4.9f, 4.9f));
+}
+
+BOOST_AUTO_TEST_CASE(approach_kicks_without_overriding_defense)
+{
+	newbotai_saber_tactic_context_t context = {};
+	BOOST_CHECK(NewBotAI_ShouldStepIntoKick(1, 0, 0, 0, 86.0f));
+	BOOST_CHECK(!NewBotAI_ShouldStepIntoKick(1, 0, 0, 0, 85.0f));
+	BOOST_CHECK(!NewBotAI_ShouldStepIntoKick(1, 1, 0, 0, 100.0f));
+	BOOST_CHECK(!NewBotAI_ShouldStepIntoKick(1, 0, 1, 0, 100.0f));
+	BOOST_CHECK(!NewBotAI_ShouldStepIntoKick(1, 0, 0, 1, 100.0f));
+	context.saberOnlyDuel = context.selfAttacking = context.enemyAttacking = context.enemyKicking = 1;
+	context.chainLength = 2;
+	context.enemyDistance = 100.0f;
+	BOOST_CHECK(!NewBotAI_SaberNeedsSafetyExit(context));
+	context.recentlyHurt = 1;
+	BOOST_CHECK(NewBotAI_SaberNeedsSafetyExit(context));
+}
+
+BOOST_AUTO_TEST_CASE(red_left_opener_is_deweighted_without_changing_combo_links)
+{
+	BOOST_CHECK_EQUAL(NewBotAI_RedOpeningWeight(100, 1, 1, 4), 25);
+	BOOST_CHECK_EQUAL(NewBotAI_RedOpeningWeight(100, 1, 0, 4), 100);
+	BOOST_CHECK_EQUAL(NewBotAI_RedOpeningWeight(100, 1, 1, 1), 100);
+	BOOST_CHECK_EQUAL(NewBotAI_RedOpeningWeight(100, 0, 1, 4), 100);
+}
 
 BOOST_AUTO_TEST_SUITE( tuning )
 
@@ -2557,7 +2619,7 @@ BOOST_AUTO_TEST_CASE( saber_advance_through_swing_phases )
 	BOOST_CHECK_EQUAL( NewBotAI_SaberAdvanceForward( NEWBOTAI_SABER_PHASE_APEX, 80.0f, -1, 0, 200, 0, 0, 0 ), 1 );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberAdvanceForward( NEWBOTAI_SABER_PHASE_COOLDOWN, 75.0f, 0, 0, 200, 0, 0, 0 ), 1 );
 	// Already on top of the target: keep the planned input.
-	BOOST_CHECK_EQUAL( NewBotAI_SaberAdvanceForward( NEWBOTAI_SABER_PHASE_APEX, 44.0f, 0, 0, 200, 0, 0, 0 ), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberAdvanceForward( NEWBOTAI_SABER_PHASE_APEX, 44.0f, 0, 0, 200, 0, 0, 0 ), 1 );
 	// Hand the stick back before the chained swing direction is read.
 	BOOST_CHECK_EQUAL( NewBotAI_SaberAdvanceForward( NEWBOTAI_SABER_PHASE_COOLDOWN, 90.0f, 0, 1, NEWBOTAI_SABER_ADVANCE_RELINK_MS, 0, 0, 0 ), 0 );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberAdvanceForward( NEWBOTAI_SABER_PHASE_COOLDOWN, 90.0f, 0, 1, NEWBOTAI_SABER_ADVANCE_RELINK_MS + 1, 0, 0, 0 ), 1 );
@@ -3574,11 +3636,13 @@ BOOST_AUTO_TEST_CASE( fan_counter_can_complete_four_links_but_never_broken_defen
 BOOST_AUTO_TEST_CASE( parry_counter_waits_for_engine_readiness_and_keeps_top_vertical_ban )
 {
 	BOOST_CHECK( NewBotAI_SaberParryCounterReady( 0, 0, 10, 100, 1, 0 ) );
-	BOOST_CHECK( NewBotAI_SaberParryCounterReady( 200, 100, 10, 0, 100, 0 ) );
-	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 201, 100, 10, 0, 100, 0 ) );
-	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 0, 100, 10, 0, 100, 1 ) );
-	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 0, 10, 5, 0, 100, 0 ) );
-	BOOST_CHECK( NewBotAI_SaberParryCounterReady( 0, 40, 5, 0, 100, 0 ) );
+	BOOST_CHECK( NewBotAI_SaberParryCounterReady( 200, 100, 10, 65, 65, 0 ) );
+	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 0, 100, 10, 65, 66, 0 ) );
+	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 0, 100, 10, 0, 1, 0 ) );
+	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 201, 100, 10, 100, 100, 0 ) );
+	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 0, 100, 10, 100, 100, 1 ) );
+	BOOST_CHECK( !NewBotAI_SaberParryCounterReady( 0, 10, 5, 100, 100, 0 ) );
+	BOOST_CHECK( NewBotAI_SaberParryCounterReady( 0, 40, 5, 100, 100, 0 ) );
 }
 
 BOOST_AUTO_TEST_CASE( contextual_throw_never_overrides_hard_recalls )
