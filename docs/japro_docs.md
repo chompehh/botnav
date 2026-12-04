@@ -230,7 +230,7 @@ only allowlisted user-created cvars are expanded. Explicit `vstr` remains availa
 	Allow roll cancel for saber swings	//5
 	Removec hainable swings from red stance	//6
 	Fixed saber switch	//7
-	No aim backslash	//8
+	No aim backslash	//8 (backslashes still require an unobstructed target behind the player)
 	JK2 red DFA	//9
 	Fix yellow DFA	//10
 	Spin red DFA	//11
