@@ -1355,6 +1355,9 @@ int Pickup_Team( gentity_t *ent, gentity_t *other ) {
 	int team;
 	gclient_t *cl = other->client;
 
+	if (JVM_IsCTFMode(level.gametype) && cl->ps.duelInProgress)
+		return 0;
+
 	// figure out what team this flag is
 	if( strcmp(ent->classname, "team_CTF_redflag") == 0 ) {
 		team = TEAM_RED;

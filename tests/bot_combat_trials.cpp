@@ -198,6 +198,42 @@ BOOST_AUTO_TEST_CASE(counter_human_results_outweigh_unbounded_soak)
 	BOOST_CHECK_GT(BotLearn_CounterRecipeBonus(samples, net), 0);
 }
 
+BOOST_AUTO_TEST_CASE(counter_skill_relevance_is_bounded_and_survives_reload)
+{
+	int samples, net, priorSamples, priorNet;
+	sqlite3 *db = NULL;
+	static botlearn_counter_cache_t cache, loaded, staging;
+	const int base = BotLearn_CounterKeyV3(1, 2, 3, 2, 70, 30, 600, 2);
+	const int key = base | (2 << BOTLEARN_COUNTER_SKILL_SHIFT);
+	BOOST_CHECK_EQUAL(BotLearn_CounterSkillBand(0, 1000, 3, 3), -1);
+	BOOST_CHECK_EQUAL(BotLearn_CounterSkillBand(1, 850, 0, 0), 0);
+	BOOST_CHECK_EQUAL(BotLearn_CounterSkillBand(1, 1000, 4, 4), 2);
+	BOOST_CHECK_EQUAL(BotLearn_CounterSkillBand(1, 1150, 4, 0), 1);
+	BotLearn_CounterMerge(100, -5000, 1000000, 100000000, &priorSamples, &priorNet);
+	BotLearn_CounterMergeRelevant(100, -5000, 1, 100, 1000000, 100000000, &samples, &net);
+	BOOST_CHECK_EQUAL(samples, priorSamples);
+	BOOST_CHECK_EQUAL(net, priorNet);
+	BotLearn_CounterMergeRelevant(100, -5000, 12, 1200, 1000000, 100000000, &samples, &net);
+	BOOST_CHECK_GT(net, 0);
+	BOOST_CHECK_EQUAL(samples, 132);
+
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "CREATE TABLE LocalBotCounterSkillV1("
+		"key INTEGER,choice INTEGER,samples INTEGER,net INTEGER,PRIMARY KEY(key,choice))",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE(BotCounter_Record(&cache, key, 1, 40));
+	BOOST_REQUIRE(BotCounter_FlushTable(&cache, db, 2));
+	BOOST_REQUIRE(BotCounter_Record(&cache, key, 1, -10));
+	BOOST_REQUIRE(BotCounter_LoadTable(&loaded, &staging, db, 2));
+	BOOST_REQUIRE(BotCounter_Find(&loaded, key, 1, 0));
+	BOOST_CHECK_EQUAL(BotCounter_Find(&loaded, key, 1, 0)->samples, 1);
+	BOOST_CHECK_EQUAL(BotCounter_Find(&loaded, key, 1, 0)->net, 40);
+	BOOST_REQUIRE(BotCounter_LoadTable(&cache, &staging, db, 2));
+	BOOST_CHECK_EQUAL(BotCounter_Find(&cache, key, 1, 0)->samples, 2);
+	BOOST_CHECK_EQUAL(BotCounter_Find(&cache, key, 1, 0)->net, 30);
+	sqlite3_close(db);
+}
+
 BOOST_AUTO_TEST_CASE(counter_soak_reset_preserves_human_and_pending_evidence)
 {
 	sqlite3 *db = NULL;

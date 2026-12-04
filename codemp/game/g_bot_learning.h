@@ -75,6 +75,7 @@ typedef enum
 #define BOTLEARN_COUNTER_CHOICES 4
 #define BOTLEARN_COUNTER_ESCAPE 3
 #define BOTLEARN_COUNTER_SOAK_KEY (1 << 20)
+#define BOTLEARN_COUNTER_SKILL_SHIFT 21
 #define BOTLEARN_COUNTER_RECIPE_BASE BOTLEARN_COUNTER_CHOICES
 #define BOTLEARN_COUNTER_FAMILIES (6 + BOTLEARN_SABER_SEQUENCE_COUNT)
 #define BOTLEARN_COUNTER_MOTORS 4
@@ -103,6 +104,40 @@ static inline void BotLearn_CounterMerge(int humanSamples, int humanNet,
 	*net = humanNet * 4;
 	if (soakSamples > 0)
 		*net += (int)((double)soakNet * soakWeight / soakSamples);
+}
+
+static inline int BotLearn_CounterSkillBand(int rated, float elo, int sessionDuels, int sessionWins)
+{
+	int band;
+	if (!rated && sessionDuels < 4)
+		return -1;
+	band = rated ? (elo < 900.0f ? 0 : elo >= 1100.0f ? 2 : 1) : 1;
+	if (sessionDuels >= 4)
+	{
+		if (sessionWins * 100 >= sessionDuels * 70) band++;
+		else if (sessionWins * 100 <= sessionDuels * 30) band--;
+	}
+	if (band < 0) band = 0;
+	if (band > 2) band = 2;
+	return band;
+}
+
+static inline void BotLearn_CounterMergeRelevant(int humanSamples, int humanNet,
+	int skillSamples, int skillNet, int soakSamples, int soakNet, int *samples, int *net)
+{
+	int prior, relevant;
+	if (skillSamples < 2)
+	{
+		BotLearn_CounterMerge(humanSamples, humanNet, soakSamples, soakNet, samples, net);
+		return;
+	}
+	prior = humanSamples < 8 ? humanSamples : 8;
+	relevant = skillSamples < 12 ? skillSamples : 12;
+	*samples = (prior + relevant * 2) * 4 + (soakSamples < 4 ? soakSamples : 4);
+	*net = 0;
+	if (humanSamples > 0) *net += (int)((double)humanNet * prior * 4 / humanSamples);
+	*net += (int)((double)skillNet * relevant * 8 / skillSamples);
+	if (soakSamples > 0) *net += (int)((double)soakNet * (soakSamples < 4 ? soakSamples : 4) / soakSamples);
 }
 static inline int BotLearn_CounterKey(int move, int stance, int enemyStance,
 	int chain, float distance, float closing)
@@ -253,9 +288,9 @@ int G_BotCounterLoad(struct sqlite3 *db);
 int G_BotCounterFlush(struct sqlite3 *db);
 int G_BotCounterHasPending(void);
 void G_BotCounterFinishDuel(int clientA, int clientB);
-int G_BotCounterChoice(int key, int roll);
-int G_BotCounterRecipeBonus(int key, int timing, int sequence);
-int G_BotCounterMotorChoice(int key, int timing, int family, int roll);
+int G_BotCounterChoice(struct gentity_s *self, struct gentity_s *enemy, int key, int roll);
+int G_BotCounterRecipeBonus(struct gentity_s *self, struct gentity_s *enemy, int key, int timing, int sequence);
+int G_BotCounterMotorChoice(struct gentity_s *self, struct gentity_s *enemy, int key, int timing, int family, int roll);
 int G_BotCounterCanPractice(struct gentity_s *self, struct gentity_s *enemy);
 int G_BotCounterBegin(struct gentity_s *self, struct gentity_s *enemy,
 	int key, int choice, int family, int motor);
@@ -795,6 +830,67 @@ static inline int BotLearn_ExtractSequences(const botlearn_event_t *events, int 
 
 		seq.netDamage = BotLearn_NetDamage(events, count, resp->time, BOTLEARN_OUTCOME_WINDOW_MS);
 		out[produced++] = seq;
+	}
+	return produced;
+}
+
+/* A kick is required; jump preparation and opponent reactions do not end the
+ * sequence. A throw between the second pull and the kick marks PPTK. */
+static inline int BotLearn_ExtractPPK(const botlearn_event_t *events, int count, int won,
+	botlearn_sequence_t *out, int maxOut)
+{
+	int i, produced = 0;
+	for (i = 0; i < count && produced < maxOut; i++)
+	{
+		const botlearn_event_t *first = &events[i];
+		int j, second = -1, throwing = 0, kick = -1;
+		botlearn_sequence_t seq;
+		if (first->actor || first->mode != 1 ||
+			(first->token != BOTLEARN_TOK_PULL && first->token != BOTLEARN_TOK_PUSH))
+			continue;
+		for (j = i + 1; j < count; j++)
+		{
+			const botlearn_event_t *event = &events[j];
+			if (event->time - first->time > 1500) break;
+			if (event->actor || event->token == BOTLEARN_TOK_NONE) continue;
+			if (event->token == BOTLEARN_TOK_JUMP) continue;
+			if (event->token == BOTLEARN_TOK_PULL && event->time - first->time >= 400)
+				second = j;
+			break;
+		}
+		if (second < 0) continue;
+		for (j = second + 1; j < count; j++)
+		{
+			const botlearn_event_t *event = &events[j];
+			if (event->time - events[second].time > 1700) break;
+			if (event->actor || event->token == BOTLEARN_TOK_NONE) continue;
+			if (event->token == BOTLEARN_TOK_JUMP) continue;
+			if (event->token == BOTLEARN_TOK_THROW && !throwing) { throwing = 1; continue; }
+			if (event->token == BOTLEARN_TOK_KICK) kick = j;
+			break;
+		}
+		if (kick < 0) continue;
+		seq.contextKey = BotLearn_ContextFooting(BotLearn_ContextSafety(
+			BotLearn_ContextKey(first->selfHealthArmor, first->enemyHealthArmor,
+				first->selfForce, first->enemyForce, first->rangeBucket,
+				first->selfStance, first->enemyStance),
+			first->mode, first->selfDefense, first->enemyDefense,
+			first->selfRecovery, first->enemyRecovery, first->selfAir, first->enemyAir),
+			first->selfFooting);
+		if (seq.contextKey < 0) continue;
+		seq.startTime = first->time;
+		seq.endTime = events[kick].time + 1200;
+		seq.actionIndex = first->actionIndex;
+		seq.stimulus = BOTLEARN_TOK_IDLE;
+		seq.response = first->token;
+		seq.follow1 = BOTLEARN_TOK_PULL;
+		seq.follow2 = throwing ? BOTLEARN_TOK_THROW : BOTLEARN_TOK_KICK;
+		seq.responseDelayMs = events[second].time - first->time;
+		seq.won = won ? 1 : 0;
+		seq.selfFooting = first->selfFooting;
+		seq.netDamage = BotLearn_NetDamage(events, count, first->time, seq.endTime - first->time);
+		out[produced++] = seq;
+		i = second;
 	}
 	return produced;
 }

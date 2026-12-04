@@ -80,6 +80,7 @@ and aim without sending chat messages. Disable it after investigation.
 	g_hookFloodProtect		600//Milliseconds between hook shots
 
 #### Dueling 
+	g_ctfduels					0	//Allow private duels between opposing teams in CTF and CTF+Classes when g_privateDuel is enabled. Flag carriers cannot challenge or be challenged, and duelists cannot pick up flags.
 	g_duelStartHealth			0	
 	g_duelStartArmor			0	
 	g_duelDistanceLimit			0	
@@ -129,6 +130,7 @@ and aim without sending chat messages. Disable it after investigation.
 	g_allowSamePlayerNames		0	
 	sv_maxTeamSize				0	
 	g_tweakVote					0	//Configured with /tweakVote command.
+	g_vstrShortcuts				""	//Space-separated allowlist of cvar names, e.g. "ffa +lvl10 duelmode".
 	g_allowSpotting				0	
 	g_allowTargetLaser			0	//Target laser used with +button14
 	g_voteTimeout				180	//Time in seconds to lockout callvote aftera failed vote.
@@ -137,6 +139,12 @@ and aim without sending chat messages. Disable it after investigation.
 	g_unpauseTime				5	
 	restricts					0	
 	g_mercyRule					0	//If the score difference isgreater than X percent of the fraglimit, end the match.
+
+With `g_vstrShortcuts "ffa +lvl10 duelmode"`, players can use `/callvote ffa`
+instead of `/callvote vstr ffa` when vstr voting is enabled. Built-in vote names
+and aliases remain reserved even if their vote is disabled. Authenticated rcon may
+use `/rcon ffa`; registered commands and built-in cvars retain precedence, and
+only allowlisted user-created cvars are expanded. Explicit `vstr` remains available.
 
 #### Race/Accounts 
 	g_raceMode					0	//0=Noracemode, 1=forcedracemode, 2=player can toggle race mode with /racecommand.

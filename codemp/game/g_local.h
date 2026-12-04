@@ -1962,6 +1962,8 @@ qboolean G_BotLearnMotorProfile(gentity_t *self, gentity_t *enemy, int kind,
 	float skill, botlearn_motor_profile_t *profile);
 int G_BotLearnCacheCount(void);
 void G_BotLearnCacheAdd(int sourceKind, int contextKey, int stimulus, int response, int follow1, float samples, float excessWins, float netDamage);
+void G_BotLearnCacheAddPPK(int sourceKind, int contextKey, int first, int withThrow, float samples, float excessWins, float netDamage);
+int G_BotLearnPPKBonus(gentity_t *self, gentity_t *enemy, int first, int withThrow, float skill);
 int G_BotLearnLiveContextKey(gentity_t *self, gentity_t *enemy);
 int G_BotLearnBonus(gentity_t *self, gentity_t *enemy, int stimulus, int response, int follow1, float skill);
 void G_BotLearnBonusSources(gentity_t *self, gentity_t *enemy, int stimulus, int response, int follow1,
@@ -2012,6 +2014,7 @@ qboolean G_GetDuelParticipantName(gentity_t *ent, char *name, int nameSize);
 qboolean G_GetRatedDuelParticipantNames(gentity_t *ent, gentity_t *opponent, char *entName, int entNameSize, char *opponentName, int opponentNameSize);
 int G_GetDuelBotSkillLevel(gentity_t *ent);
 float G_GetSeedEloForDuelName(const char *username);
+int G_GetBotCounterOpponentSkill(gentity_t *bot, gentity_t *human);
 int G_ArcadeCountIngameHumans(void);
 int G_ArcadeCountReservedClientSlots(void);
 int G_ArcadeCountActiveNonSpectatorClients(void);

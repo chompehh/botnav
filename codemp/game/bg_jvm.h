@@ -156,7 +156,7 @@ static inline int JVM_ForceRegenInterval(int gametype, int playerClass,
 }
 
 static inline int JVM_DuelAllowsGuns(int gametype, int duelType) {
-	return gametype == 12 && duelType == 1;
+	return (gametype == 12 || gametype == 13) && duelType == 1;
 }
 
 static inline int JVM_AllowedWeapons(int playerClass, int owned, int disabled,

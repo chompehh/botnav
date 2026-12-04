@@ -1407,7 +1407,7 @@ static inline int NewBotAI_SaberParryCounterReady(int weaponTime, int elapsed,
 {
 	if (skill < 1) skill = 1;
 	if (skill > 10) skill = 10;
-	return !forbiddenTop && weaponTime <= 0 && elapsed >= (10 - skill) * 8 &&
+	return !forbiddenTop && weaponTime <= 200 && elapsed >= (10 - skill) * 8 &&
 		roll > NewBotAI_GetSaberTacticMistakeChance(skill, mistakeBias);
 }
 
@@ -2735,6 +2735,50 @@ static inline int NewBotAI_DuelBlacklistBlocks(int blacklistActive,
 	return blacklistActive && !(unattendedSaberSoak && targetIsBot);
 }
 
+static inline int NewBotAI_RecentDuelAttempt(int target, int attemptTarget, int now, int attemptTime)
+{
+	return target > 0 && target == attemptTarget && now >= attemptTime &&
+		now - attemptTime <= 3000;
+}
+
+static inline int NewBotAI_MutualOfferBlocksAcceptance(int ownTarget, int challenger,
+	int ownUntil, int now)
+{
+	return ownTarget == challenger && ownUntil >= now;
+}
+
+static inline int NewBotAI_PPKChance(float aggression, float pkBias, float ptkBias,
+	int antiDrain, int finisher)
+{
+	int chance = 5 + (int)(aggression * 12.0f) + (int)(pkBias * 0.3f) +
+		(int)(ptkBias * 0.15f) + antiDrain / 4 + (finisher ? 20 : 0);
+	if (chance < 0) return 0;
+	if (chance > 75) return 75;
+	return chance;
+}
+
+static inline int NewBotAI_PPKCastConfirmed(int oldCooldown, int cooldown,
+	int pullCooldown, int pull)
+{
+	return cooldown > oldCooldown && (pull ? pullCooldown == cooldown : pullCooldown == 0);
+}
+
+static inline int NewBotAI_PPKThrownKickAllowed(int stage, int targetMatches, int deadline, int now)
+{
+	return stage == 5 && targetMatches && deadline >= now;
+}
+
+static inline int NewBotAI_DuelOpeningChoice(int roll, float aggression)
+{
+	int attack = 25 + (int)(aggression * 15.0f);
+	if (attack < 10) attack = 10;
+	if (attack > 40) attack = 40;
+	if (roll < attack) return 0;
+	if (roll < attack + 25) return 1;
+	if (roll < attack + 55) return 2;
+	return 3;
+}
+
 static inline int NewBotAI_PassiveDuelMode(int mode, int duelInProgress)
 {
 	return NewBotAI_TargetModeDuelOnly(mode) && !duelInProgress;
@@ -2752,7 +2796,6 @@ static inline int NewBotAI_DuelOnlyInputFlags(int flags, int attackMask, int for
 }
 
 /* Passive -4/-5 etiquette: walk near the target and answer meditation in kind. */
-#define NEWBOTAI_PASSIVE_WALK_RANGE 384.0f
 #define NEWBOTAI_PASSIVE_MEDITATE_RANGE 512.0f
 #define NEWBOTAI_PASSIVE_MEDITATE_REACTION_MIN_MS 1200
 #define NEWBOTAI_PASSIVE_MEDITATE_REACTION_MAX_MS 3300
@@ -2794,10 +2837,10 @@ enum
 };
 
 static inline int NewBotAI_PassiveWalk(int passive, int grounded, float targetDistance,
-	int recentlyHurt)
+	int recentlyHurt, int human, float walkRange)
 {
-	return passive && grounded && !recentlyHurt && targetDistance >= 0.0f &&
-		targetDistance <= NEWBOTAI_PASSIVE_WALK_RANGE;
+	return passive && human && grounded && !recentlyHurt && targetDistance >= 0.0f &&
+		targetDistance <= walkRange;
 }
 
 /* Meditate while a nearby target meditates, linger briefly after it stops, and

@@ -51,6 +51,7 @@ static char LOCAL_DUELTRACK_DB_PATH[MAX_OSPATH];
 #define TRACKED_FORCE_NOTE_SELECTED_FALLBACK "selected_fallback"
 #define TRACKED_AIR_NOTE_JUMP "jump"
 #define TRACKED_DECISION_NOTE_WALL_ESCAPE "wallescape"
+#define TRACKED_DECISION_NOTE_FLIPKICK "flipkick"
 #define TRACKED_DUEL_MAX_EVENTS 8192
 #define TRACKED_DUEL_TUTORIAL_MAX_MESSAGES 5
 #define TRACKED_DUEL_TUTORIAL_COOLDOWN_MS 7000
@@ -850,6 +851,18 @@ static void G_EnsureLocalDuelTrackingSchema(sqlite3 *db)
 		"net INTEGER NOT NULL,PRIMARY KEY(key,choice))", NULL, NULL, NULL);
 	if (s != SQLITE_OK)
 		G_TrackedDBError("create separated counter learning evidence", db, s);
+	s = sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS LocalBotCounterSkillV1("
+		"key INTEGER NOT NULL,choice INTEGER NOT NULL,samples INTEGER NOT NULL,"
+		"net INTEGER NOT NULL,PRIMARY KEY(key,choice))", NULL, NULL, NULL);
+	if (s != SQLITE_OK)
+		G_TrackedDBError("create skill counter learning evidence", db, s);
+	s = sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS LocalBotPPKSequence("
+		"source_kind INTEGER NOT NULL,ctx_key INTEGER NOT NULL,first_power INTEGER NOT NULL,"
+		"with_throw INTEGER NOT NULL,samples INTEGER NOT NULL,wins INTEGER NOT NULL,"
+		"net_damage INTEGER NOT NULL,PRIMARY KEY(source_kind,ctx_key,first_power,with_throw))",
+		NULL, NULL, NULL);
+	if (s != SQLITE_OK)
+		G_TrackedDBError("create PPK learning evidence", db, s);
 
 	sql = "CREATE TABLE IF NOT EXISTS LocalDuelTrackSummary("
 		"id INTEGER PRIMARY KEY, start_time UNSIGNED INTEGER, end_time UNSIGNED INTEGER, duration UNSIGNED INTEGER, "
@@ -3351,9 +3364,26 @@ void G_RecordTutorialHeal(gentity_t *self)
 
 void G_RecordTutorialFlipKick(gentity_t *self)
 {
+	tracked_duel_runtime_t *runtime;
+	gentity_t *opponent;
+	int target;
+
 	if (self && self->client && !(self->r.svFlags & SVF_BOT) &&
 		self->s.number >= 0 && self->s.number < MAX_CLIENTS)
 		g_tutorialSessions[self->s.number].flipkick = 1;
+	if (!G_IsTrackedDuelCollectionEnabled() || !self || !self->client ||
+		self->s.number < 0 || self->s.number >= MAX_CLIENTS)
+		return;
+	target = self->client->ps.forceKickFlip - 1;
+	runtime = &g_trackedDuels[self->s.number];
+	if (!runtime->active || runtime->hasDeathSnapshot ||
+		target < 0 || target >= MAX_CLIENTS || runtime->opponentClientNum != target)
+		return;
+	opponent = &g_entities[target];
+	G_TouchTrackedDuelSequence(runtime);
+	G_AddTrackedDuelEvent(runtime, DUEL_TRACK_EVENT_DECISION, level.time - runtime->duelStartTime,
+		0, DUEL_TRACK_POWER_UNKNOWN, G_InferTrackedForceState(self, opponent),
+		G_GetTrackedRangeBucket(self, opponent), TRACKED_DECISION_NOTE_FLIPKICK, self, opponent);
 }
 
 static int G_TutorialChainPowerAction(const tracked_duel_event_t *event,
@@ -4584,6 +4614,8 @@ static int G_BotLearnTokenForTrackedEvent(const tracked_duel_event_t *event)
 	case DUEL_TRACK_EVENT_KNOCKDOWN:
 		return BOTLEARN_TOK_KNOCKDOWN;
 	case DUEL_TRACK_EVENT_DECISION:
+		if (!Q_stricmp(event->note, TRACKED_DECISION_NOTE_FLIPKICK))
+			return BOTLEARN_TOK_KICK;
 		//Wall-escape choices (wallrun / roll / hop) have no engine event of their own, so
 		//the recorded decision stands in for the action in learned sequences.
 		if (!Q_stricmp(event->note, TRACKED_DECISION_NOTE_WALL_ESCAPE) &&
@@ -4666,19 +4698,62 @@ static int G_BotLearnSkillBand(const tracked_duel_runtime_t *runtime)
 	return BotLearn_SkillBand(1, skill);
 }
 
+static qboolean G_BotLearnRecordPPK(sqlite3 *db, const botlearn_sequence_t *sequences,
+	int count, int source)
+{
+	sqlite3_stmt *insert = NULL, *update = NULL;
+	int i, rc = SQLITE_OK;
+	if (!count) return qtrue;
+	rc = sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO LocalBotPPKSequence "
+		"(source_kind,ctx_key,first_power,with_throw,samples,wins,net_damage) VALUES(?,?,?,?,0,0,0)",
+		-1, &insert, NULL);
+	if (rc == SQLITE_OK)
+		rc = sqlite3_prepare_v2(db, "UPDATE LocalBotPPKSequence SET samples=samples+1,"
+			"wins=wins+?,net_damage=net_damage+? WHERE source_kind=? AND ctx_key=? "
+			"AND first_power=? AND with_throw=?", -1, &update, NULL);
+	for (i = 0; rc == SQLITE_OK && i < count; i++)
+	{
+		const botlearn_sequence_t *seq = &sequences[i];
+		const int throwing = seq->follow2 == BOTLEARN_TOK_THROW;
+		sqlite3_bind_int(insert, 1, source);
+		sqlite3_bind_int(insert, 2, seq->contextKey);
+		sqlite3_bind_int(insert, 3, seq->response);
+		sqlite3_bind_int(insert, 4, throwing);
+		rc = sqlite3_step(insert) == SQLITE_DONE ? SQLITE_OK : sqlite3_errcode(db);
+		sqlite3_reset(insert);
+		sqlite3_clear_bindings(insert);
+		if (rc != SQLITE_OK) break;
+		sqlite3_bind_int(update, 1, seq->won);
+		sqlite3_bind_int(update, 2, seq->netDamage);
+		sqlite3_bind_int(update, 3, source);
+		sqlite3_bind_int(update, 4, seq->contextKey);
+		sqlite3_bind_int(update, 5, seq->response);
+		sqlite3_bind_int(update, 6, throwing);
+		rc = sqlite3_step(update) == SQLITE_DONE ? SQLITE_OK : sqlite3_errcode(db);
+		sqlite3_reset(update);
+		sqlite3_clear_bindings(update);
+	}
+	if (rc != SQLITE_OK)
+		G_TrackedDBError("record PPK learning evidence", db, rc);
+	sqlite3_finalize(insert);
+	sqlite3_finalize(update);
+	return rc == SQLITE_OK ? qtrue : qfalse;
+}
+
 static qboolean G_BotLearnRecordPerspective(sqlite3 *db, sqlite3_int64 summaryId, const tracked_duel_runtime_t *self,
 	const tracked_duel_runtime_t *opponent, qboolean won)
 {
 	botlearn_merge_row_t *rows;
 	botlearn_event_t *events;
 	botlearn_sequence_t *sequences;
+	botlearn_sequence_t *ppkSequences;
 	sqlite3_stmt *insertStmt = NULL;
 	sqlite3_stmt *updateStmt = NULL;
 	sqlite3_stmt *evidenceStmt = NULL;
 	const int maxRows = self->eventCount + opponent->eventCount;
 	const int sourceKind = (self->identityKind == DUEL_TRACK_ID_BOT) ? BOTLEARN_SOURCE_BOT : BOTLEARN_SOURCE_HUMAN;
 	const int skillBand = G_BotLearnSkillBand(self);
-	int count = 0, sequenceCount, i, rawCount;
+	int count = 0, sequenceCount, ppkCount, i, rawCount;
 	botlearn_event_t *rawEvents;
 	qboolean ok = qtrue;
 
@@ -4690,12 +4765,15 @@ static qboolean G_BotLearnRecordPerspective(sqlite3 *db, sqlite3_int64 summaryId
 	rows = (botlearn_merge_row_t *)malloc(sizeof(*rows) * maxRows);
 	events = (botlearn_event_t *)malloc(sizeof(*events) * maxRows);
 	sequences = (botlearn_sequence_t *)malloc(sizeof(*sequences) * BOTLEARN_MAX_DUEL_SEQUENCES);
-	if (!rows || !events || !sequences)
+	ppkSequences = (botlearn_sequence_t *)malloc(sizeof(*ppkSequences) * BOTLEARN_MAX_DUEL_SEQUENCES);
+	if (!rows || !events || !sequences || !ppkSequences)
 	{
 		free(rows);
 		free(events);
 		free(sequences);
-		return qtrue;
+		free(ppkSequences);
+		trap->Print("Bot learning: unable to allocate duel sequence evidence.\n");
+		return qfalse;
 	}
 
 	count = G_BotLearnAppendRows(rows, count, maxRows, self, 0);
@@ -4711,10 +4789,15 @@ static qboolean G_BotLearnRecordPerspective(sqlite3 *db, sqlite3_int64 summaryId
 		memcpy(rawEvents, events, sizeof(*rawEvents) * rawCount);
 	count = BotLearn_CollapseRepeats(events, count);
 	sequenceCount = BotLearn_ExtractSequences(events, count, won ? 1 : 0, sequences, BOTLEARN_MAX_DUEL_SEQUENCES);
+	ppkCount = BotLearn_ExtractPPK(events, count, won ? 1 : 0, ppkSequences, BOTLEARN_MAX_DUEL_SEQUENCES);
 	if (rawEvents)
 	{
 		BotLearn_ApplyResourceOutcome(sequences, sequenceCount, rawEvents, rawCount,
 			self->duelType == 1 ? 1 : 0);
+		for (i = 0; i < ppkCount; i++)
+			ppkSequences[i].netDamage = BotLearn_ResourceOutcome(rawEvents, rawCount,
+				ppkSequences[i].startTime, ppkSequences[i].endTime - ppkSequences[i].startTime,
+				ppkSequences[i].netDamage, 1);
 		free(rawEvents);
 		rawEvents = NULL;
 	}
@@ -4807,9 +4890,12 @@ static qboolean G_BotLearnRecordPerspective(sqlite3 *db, sqlite3_int64 summaryId
 	sqlite3_finalize(insertStmt);
 	sqlite3_finalize(updateStmt);
 	sqlite3_finalize(evidenceStmt);
+	if (ok && !G_BotLearnRecordPPK(db, ppkSequences, ppkCount, sourceKind))
+		ok = qfalse;
 	free(rows);
 	free(events);
 	free(sequences);
+	free(ppkSequences);
 	return ok;
 }
 
@@ -4908,6 +4994,32 @@ static void G_BotLearnLoadCache(sqlite3 *db)
 			(float)sqlite3_column_double(stmt, 7) * weight);
 		rows++;
 	}
+	sqlite3_finalize(stmt);
+	stmt = NULL;
+	sql = bot_learninghumansonly.integer ?
+		"SELECT source_kind,ctx_key,first_power,with_throw,samples,wins,net_damage "
+		"FROM LocalBotPPKSequence WHERE source_kind=0" :
+		"SELECT source_kind,ctx_key,first_power,with_throw,samples,wins,net_damage "
+		"FROM LocalBotPPKSequence";
+	if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		int rc;
+		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
+		{
+			const int source = sqlite3_column_int(stmt, 0) == BOTLEARN_SOURCE_BOT ?
+				BOTLEARN_SOURCE_BOT : BOTLEARN_SOURCE_HUMAN;
+			const float weight = BotLearn_SourceWeight(source);
+			const float samples = (float)sqlite3_column_double(stmt, 4);
+			G_BotLearnCacheAddPPK(source, sqlite3_column_int(stmt, 1), sqlite3_column_int(stmt, 2),
+				sqlite3_column_int(stmt, 3), samples * weight,
+				BotLearn_ExcessWins(samples, (float)sqlite3_column_double(stmt, 5), baseline[source]) * weight,
+				(float)sqlite3_column_double(stmt, 6) * weight);
+		}
+		if (rc != SQLITE_DONE)
+			G_TrackedDBError("load PPK learning evidence", db, rc);
+	}
+	else
+		G_TrackedDBError("prepare PPK learning evidence", db, sqlite3_errcode(db));
 	sqlite3_finalize(stmt);
 	G_BotLearnLoadMotorCache(db, qfalse);
 	trap->Print("Bot learning: loaded %i learned sequence groups (%i cache entries)%s baseline win human %.2f bot %.2f\n",
@@ -7317,6 +7429,57 @@ qboolean G_GetRatedDuelParticipantNames(gentity_t *ent, gentity_t *opponent, cha
 	}
 
 	return (entHasKey && opponentHasKey && entName[0] && opponentName[0]) ? qtrue : qfalse;
+}
+
+int G_GetBotCounterOpponentSkill(gentity_t *bot, gentity_t *human)
+{
+	duel_tutorial_session_t *session;
+	sqlite3 *db = NULL;
+	sqlite3_stmt *stmt = NULL;
+	char botName[64], humanName[64];
+	float elo = 1000.0f;
+	int rc, count = 0, rated = 0;
+	const char *sql =
+		"SELECT elo FROM (SELECT winner_elo AS elo,end_time FROM LocalDuel "
+		"WHERE type=0 AND winner=? AND winner_elo > -998 "
+		"UNION ALL SELECT loser_elo AS elo,end_time FROM LocalDuel "
+		"WHERE type=0 AND loser=? AND loser_elo > -998) "
+		"ORDER BY end_time DESC LIMIT 3";
+
+	if (!bot || !human || !human->client || human->s.number < 0 ||
+		human->s.number >= MAX_CLIENTS || (human->r.svFlags & SVF_BOT))
+		return -1;
+	session = &g_tutorialSessions[human->s.number];
+	if (g_eloRanking.integer &&
+		G_GetRatedDuelParticipantNames(bot, human, botName, sizeof(botName),
+			humanName, sizeof(humanName)))
+	{
+		if (!G_OpenLocalAccountDB(&db))
+			trap->Print("Counter learning: unable to open rated duel history; using session evidence.\n");
+		else
+		{
+			rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+			if (rc == SQLITE_OK)
+				rc = sqlite3_bind_text(stmt, 1, humanName, -1, SQLITE_TRANSIENT);
+			if (rc == SQLITE_OK)
+				rc = sqlite3_bind_text(stmt, 2, humanName, -1, SQLITE_TRANSIENT);
+			if (rc == SQLITE_OK)
+			{
+				while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
+				{
+					if (!count) elo = (float)sqlite3_column_double(stmt, 0);
+					count++;
+				}
+			}
+			if (rc != SQLITE_DONE)
+				G_TrackedDBError("read counter opponent rating", db, rc);
+			else
+				rated = count >= 3;
+			sqlite3_finalize(stmt);
+			sqlite3_close(db);
+		}
+	}
+	return BotLearn_CounterSkillBand(rated, elo, session->saberDuels, session->saberWins);
 }
 
 //Earlier builds rated each bot separately per level ("Kyle [bot L5]", "mediumds [bot L5]"),
@@ -12142,7 +12305,8 @@ void Svcmd_ResetLearningTrack_f(void)
 	if (result == SQLITE_OK)
 	{
 		int counterResult = sqlite3_exec(db, "BEGIN; DELETE FROM LocalBotCounterV1;"
-			"DELETE FROM LocalBotCounterV2; COMMIT;", NULL, NULL, NULL);
+			"DELETE FROM LocalBotCounterV2; DELETE FROM LocalBotCounterSkillV1;"
+			"DELETE FROM LocalBotPPKSequence; COMMIT;", NULL, NULL, NULL);
 		if (counterResult == SQLITE_OK)
 			G_BotCounterCacheClear();
 		else
