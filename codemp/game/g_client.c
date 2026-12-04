@@ -4072,6 +4072,35 @@ void G_JVMApplyClass(gentity_t *ent, qboolean loadout) {
 	}
 }
 
+static qboolean G_DuelRespawnLocationClear(gentity_t *ent, vec3_t origin)
+{
+	vec3_t mins = {-15.0f, -15.0f, DEFAULT_MINS_2};
+	vec3_t maxs = {15.0f, 15.0f, DEFAULT_MAXS_2};
+	vec3_t start, end, feet, head;
+	trace_t tr;
+
+	if (!ent || !ent->client || SpotWouldTelefrag3(origin))
+		return qfalse;
+	VectorCopy(origin, start);
+	start[2] += 1.0f;
+	VectorCopy(start, end);
+	end[2] += 1.0f;
+	trap->Trace(&tr, start, mins, maxs, end, ENTITYNUM_NONE,
+		MASK_PLAYERSOLID, qfalse, 0, 0);
+	if (tr.startsolid || tr.allsolid || tr.fraction < 1.0f)
+		return qfalse;
+	VectorCopy(origin, feet);
+	feet[2] += 1.0f;
+	VectorCopy(origin, head);
+	head[2] += maxs[2] - 1.0f;
+	if ((trap->PointContents(feet, ENTITYNUM_NONE) &
+			(CONTENTS_LAVA | CONTENTS_SLIME | CONTENTS_NODROP)) ||
+		(trap->PointContents(head, ENTITYNUM_NONE) &
+			(CONTENTS_LAVA | CONTENTS_SLIME | CONTENTS_NODROP)))
+		return qfalse;
+	return qtrue;
+}
+
 void ClientSpawn(gentity_t *ent) {
 	int					i = 0, index = 0, saveSaberNum = ENTITYNUM_NONE, wDisable = 0, savedSiegeIndex = 0, maxHealth = 100;
 	vec3_t				spawn_origin, spawn_angles;
@@ -4227,10 +4256,19 @@ void ClientSpawn(gentity_t *ent) {
 					client->ps.origin,
 					spawn_origin, spawn_angles, client->sess.sessionTeam, !!(ent->r.svFlags & SVF_BOT) );
 
-				if (g_duelRespawn.integer && level.gametype == GT_FFA && VectorLength(client->pers.respawnLocation) && !SpotWouldTelefrag3(client->pers.respawnLocation)) {
-					VectorCopy(client->pers.respawnLocation, spawn_origin);
-					spawn_angles[YAW] = client->pers.respawnAngle;
-				}//sad hack
+				if (g_duelRespawn.integer && level.gametype == GT_FFA &&
+					VectorLength(client->pers.respawnLocation))
+				{
+					if (G_DuelRespawnLocationClear(ent, client->pers.respawnLocation))
+					{
+						VectorCopy(client->pers.respawnLocation, spawn_origin);
+						spawn_angles[YAW] = client->pers.respawnAngle;
+					}
+					else
+					{
+						VectorClear(client->pers.respawnLocation);
+					}
+				}
 
 			}
 		}

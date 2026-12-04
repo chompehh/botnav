@@ -1616,6 +1616,7 @@ void Svcmd_ClearIP_f( void );
 void Svcmd_DBInfo_f( void );
 void Svcmd_ExportDuelTrack_f(void);
 void Svcmd_ExportStrafeTrack_f(void);
+void Svcmd_ExportTrackSummary_f(void);
 void Svcmd_StrafeJumpStats_f(void);
 void Svcmd_ResetDuelTrack_f(void);
 void Svcmd_CompactDuelTrack_f(void);
@@ -1693,6 +1694,7 @@ svcmd_t svcmds[] = {
 	{ "exportDuelTrack",			Svcmd_ExportDuelTrack_f,			qfalse },
 	{ "exportDuelTracks",			Svcmd_ExportDuelTrack_f,			qfalse },
 	{ "exportStrafeTrack",			Svcmd_ExportStrafeTrack_f,			qfalse },
+	{ "exportTrackSummary",			Svcmd_ExportTrackSummary_f,			qfalse },
 	{ "flagAccount",				Svcmd_FlagAccount_f,				qfalse },
 	{ "forceteam",					Svcmd_ForceTeam_f,					qfalse },
 	{ "gametype",					Svcmd_ChangeGametype_f,				qfalse },

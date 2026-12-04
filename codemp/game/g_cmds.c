@@ -2493,6 +2493,8 @@ void G_Say( gentity_t *ent, gentity_t *target, int mode, const char *chatText ) 
 	Q_strncpyz( text, chatText, sizeof(text) );
 
 	Q_strstrip( text, "\n\r", "  " );
+	if (mode == SAY_ALL && G_HandleBotPromptReply(ent, text))
+		return;
 	if (G_DuelCapturePublicChat(mode, SAY_ALL, target != NULL))
 		G_RecordPublicLearningChat(ent, text);
 
@@ -2569,6 +2571,9 @@ void G_Say( gentity_t *ent, gentity_t *target, int mode, const char *chatText ) 
 	}
 
 	if ( target ) {
+		if ((ent->r.svFlags & SVF_BOT) &&
+			G_IsBotChatMuted(target->s.number))
+			return;
 		G_SayTo( ent, target, mode, color, name, text, locMsg );
 		return;
 	}
@@ -2581,6 +2586,9 @@ void G_Say( gentity_t *ent, gentity_t *target, int mode, const char *chatText ) 
 	// send it to all the appropriate clients
 	for (j = 0; j < level.maxclients; j++) {
 		other = &g_entities[j];
+		if ((ent->r.svFlags & SVF_BOT) &&
+			G_IsBotChatMuted(other->s.number))
+			continue;
 		G_SayTo( ent, other, mode, color, name, text, locMsg );
 	}
 }
@@ -2605,6 +2613,18 @@ static void Cmd_Say_f( gentity_t *ent ) {
 	}
 
 	G_Say( ent, NULL, SAY_ALL, p );
+}
+
+static void Cmd_BotReply_f(gentity_t *ent) {
+	char reply[16];
+
+	if (trap->Argc() != 2) {
+		trap->SendServerCommand(ent->s.number, "print \"Usage: botreply yes|no\n\"");
+		return;
+	}
+	trap->Argv(1, reply, sizeof(reply));
+	if (!G_HandleBotPromptReply(ent, reply))
+		trap->SendServerCommand(ent->s.number, "print \"No pending bot prompt, or reply with yes/no.\n\"");
 }
 
 static void Cmd_Clansay_f( gentity_t *ent ) {
@@ -9354,6 +9374,7 @@ command_t commands[] = {
 	//{ "best",				Cmd_PersonalBest_f,			CMD_NOINTERMISSION },
 	{ "blink",				Cmd_Blink_f,				CMD_NOINTERMISSION },//change for admin?
 	{ "bnduelhud",			Cmd_BnDuelHud_f,			0 },
+	{ "botreply",			Cmd_BotReply_f,				0 },
 
 	{ "callteamvote",		Cmd_CallTeamVote_f,			CMD_NOINTERMISSION },
 	{ "callvote",			Cmd_CallVote_f,				CMD_NOINTERMISSION },

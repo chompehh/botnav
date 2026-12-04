@@ -2217,6 +2217,8 @@ static qboolean G_CalcDuelNearOpponentRespawn(gentity_t *attacker, vec3_t outOri
 			vec3_t occupancyProbe;
 			vec3_t feetProbe;
 			vec3_t headProbe;
+			vec3_t sightStart;
+			vec3_t sightEnd;
 
 			VectorSet(yawAngles, 0.0f, AngleNormalize360(baseYaw + yawOffsets[j]), 0.0f);
 			AngleVectors(yawAngles, forward, NULL, NULL);
@@ -2254,6 +2256,16 @@ static qboolean G_CalcDuelNearOpponentRespawn(gentity_t *attacker, vec3_t outOri
 				continue;
 			}
 			if (SpotWouldTelefrag3(candidate))
+			{
+				continue;
+			}
+			VectorCopy(candidate, sightStart);
+			sightStart[2] += 32.0f;
+			VectorCopy(baseOrigin, sightEnd);
+			sightEnd[2] += 32.0f;
+			trap->Trace(&tr, sightStart, NULL, NULL, sightEnd, attacker->s.number,
+				MASK_SOLID, qfalse, 0, 0);
+			if (tr.startsolid || tr.allsolid || tr.fraction < 1.0f)
 			{
 				continue;
 			}

@@ -19439,8 +19439,8 @@ static float NewBotAI_GetApproachAimYawOffset(bot_state_t *bs)
 		return 0.0f;
 	VectorSubtract(bs->currentEnemy->client->ps.origin, ps->origin, diff);
 	diff[2] = 0.0f;
-	return NewBotAI_GetApproachAimOffset(bs->settings.skill, VectorLength(diff),
-		bs->saberTacticStrafeDir ? bs->saberTacticStrafeDir : 1);
+	return NewBotAI_GetDuelApproachAimOffset(ps->duelInProgress, bs->settings.skill,
+		VectorLength(diff), bs->saberTacticStrafeDir ? bs->saberTacticStrafeDir : 1);
 }
 
 static void NewBotAI_ApplyHumanSwingAimOffset(bot_state_t *bs)
@@ -23002,6 +23002,49 @@ int NewBotAI_GetCharge(bot_state_t* bs)
 	return 1;
 }
 
+static void NewBotAI_AdjustDuelSaberStyle(bot_state_t *bs)
+{
+	gentity_t *self, *enemy;
+	int currentStyle, targetStyle, previousStyle, initialStyle, i;
+	qboolean enemyComboEnding;
+
+	if (!bs || !bs->currentEnemy || !bs->currentEnemy->client ||
+		bs->client < 0 || bs->client >= MAX_CLIENTS)
+		return;
+	self = &g_entities[bs->client];
+	enemy = bs->currentEnemy;
+	if (!self->client->ps.duelInProgress || dueltypes[bs->client] != 0 ||
+		self->client->ps.weapon != WP_SABER || self->client->ps.saberInFlight ||
+		self->client->ps.saberHolstered || self->client->ps.weaponTime > 0 ||
+		(self->client->saber[1].model[0] && self->client->saber[0].model[0]) ||
+		self->client->saber[0].numBlades > 1 ||
+		(self->client->ps.saberMove != LS_NONE && self->client->ps.saberMove != LS_READY) ||
+		self->client->ps.torsoTimer > 0 || self->client->ps.legsTimer > 0 ||
+		bs->duelSaberStyleChangeTime > level.time)
+		return;
+	currentStyle = self->client->ps.fd.saberAnimLevel;
+	initialStyle = currentStyle;
+	if (currentStyle != SS_FAST && currentStyle != SS_MEDIUM && currentStyle != SS_STRONG)
+		return;
+	enemyComboEnding = (enemy->client->ps.saberMove == LS_NONE ||
+		enemy->client->ps.saberMove == LS_READY || enemy->client->ps.torsoTimer <= 150) ?
+		qtrue : qfalse;
+	targetStyle = NewBotAI_DuelStyleTarget(currentStyle,
+		enemy->client->ps.fd.saberAnimLevel, enemyComboEnding);
+	if (targetStyle == currentStyle)
+		return;
+	for (i = 0; i < 3 && currentStyle != targetStyle; i++)
+	{
+		previousStyle = currentStyle;
+		Cmd_SaberAttackCycle_f(self);
+		currentStyle = self->client->ps.fd.saberAnimLevel;
+		if (currentStyle == previousStyle)
+			break;
+	}
+	if (currentStyle != initialStyle)
+		bs->duelSaberStyleChangeTime = level.time + Q_irand(2500, 4500);
+}
+
 
 void NewBotAI_GetAttack(bot_state_t *bs)
 {
@@ -23017,6 +23060,7 @@ void NewBotAI_GetAttack(bot_state_t *bs)
 
 	if (!g_entities[bs->client].client || !bs->currentEnemy || !bs->currentEnemy->client)
 		return;
+	NewBotAI_AdjustDuelSaberStyle(bs);
 
 	if (hasDroppedOwnSaber)
 		weapon = WP_SABER;
@@ -23073,7 +23117,10 @@ void NewBotAI_GetAttack(bot_state_t *bs)
 			bs->cur_ps.fd.saberAnimLevel != SS_STAFF &&
 			bs->cur_ps.fd.saberAnimLevel != SS_DUAL) ? qtrue : qfalse;
 		if (bs->cur_ps.fd.forceSide == FORCE_LIGHTSIDE || preferDrainlockFan ||
-			g_entities[bs->client].client->ps.fd.saberAnimLevel == SS_STAFF) { //Yellow/staff sweep
+			g_entities[bs->client].client->ps.fd.saberAnimLevel == SS_STAFF ||
+			(bs->cur_ps.duelInProgress &&
+			 (g_entities[bs->client].client->ps.fd.saberAnimLevel == SS_MEDIUM ||
+			  g_entities[bs->client].client->ps.fd.saberAnimLevel == SS_FAST))) { //Yellow/staff sweep
 			if (preferDrainlockFan)
 			{
 				g_entities[bs->client].client->ps.fd.saberAnimLevel = SS_MEDIUM;
@@ -23190,7 +23237,8 @@ void NewBotAI_GetAttack(bot_state_t *bs)
 		}
 #endif
 		else {
-			g_entities[bs->client].client->ps.fd.saberAnimLevel = SS_STRONG;
+			if (!bs->cur_ps.duelInProgress || dueltypes[bs->client] != 0)
+				g_entities[bs->client].client->ps.fd.saberAnimLevel = SS_STRONG;
 
 			if (bs->hitSpotted) //don't start a swing if a saberthrow is near us?
 				return;
@@ -33831,7 +33879,9 @@ int NewBotAI_ScanForEnemies(bot_state_t* bs) {
 	int lowHangingFruitHP;
 	float lowHangingFruitDistance;
 	qboolean unattendedSaberSoak;
-	const float targetDistanceLimit = BotGetTargetDistanceLimit();
+	qboolean expandSearch = qfalse;
+	const float configuredTargetDistanceLimit = BotGetTargetDistanceLimit();
+	float targetDistanceLimit = configuredTargetDistanceLimit;
 	const float targetHealthFloor = 0.25f;
 	const float targetHealthCeil = 1.0f;
 	const float selfLowHealthBiasScale = 0.005f;
@@ -33839,6 +33889,31 @@ int NewBotAI_ScanForEnemies(bot_state_t* bs) {
 
 	targetMode = BotGetNewBotAITargetMode();
 	unattendedSaberSoak = BotUnattendedSaberSoak(targetMode);
+	{
+		qboolean crowdedHuman = qfalse;
+
+		if (BotTargetModeIsDuelOnly(targetMode))
+		{
+			for (i = 0; i < MAX_CLIENTS; i++)
+			{
+				gentity_t *human = &g_entities[i];
+
+				if (human->inuse && human->client &&
+					human->client->pers.connected == CON_CONNECTED &&
+					!(human->r.svFlags & SVF_BOT) &&
+					NewBotAI_HumanDuelCrowded(human))
+				{
+					crowdedHuman = qtrue;
+					break;
+				}
+			}
+		}
+		if (NewBotAI_ExpandDuelTargetSearch(targetMode, crowdedHuman))
+		{
+			expandSearch = qtrue;
+			targetDistanceLimit = 0.0f;
+		}
+	}
 	lowHangingFruitHP = BotGetLowHangingFruitHP();
 	lowHangingFruitDistance = BotGetLowHangingFruitDistance();
 	allowLowHangingFruit = ((level.gametype == GT_FFA || level.gametype == GT_TEAM) &&
@@ -33869,7 +33944,7 @@ int NewBotAI_ScanForEnemies(bot_state_t* bs) {
 					BotMindTricked(bs->client, i))
 					continue;
 				distance = Distance(bs->cur_ps.origin, ent->client->ps.origin);
-				if ((targetDistanceLimit > 0.0f && distance > targetDistanceLimit) ||
+				if ((configuredTargetDistanceLimit > 0.0f && distance > configuredTargetDistanceLimit) ||
 					Distance(ent->client->ps.origin, flag) > BOT_CTF_FLAG_THREAT_RADIUS ||
 					!OrgVisible(bs->eye, ent->client->ps.origin, bs->client))
 					continue;
@@ -33964,7 +34039,9 @@ int NewBotAI_ScanForEnemies(bot_state_t* bs) {
 				continue;
 			}
 
-			if (ent && ent->inuse && PassStandardEnemyChecks(bs, ent) && BotPVSCheck(ent->client->ps.origin, bs->eye) && PassLovedOneCheck(bs, ent)) {
+			if (ent && ent->inuse && PassStandardEnemyChecks(bs, ent) &&
+				(expandSearch || BotPVSCheck(ent->client->ps.origin, bs->eye)) &&
+				PassLovedOneCheck(bs, ent)) {
 				float normalizedHealth = 0.25 + (ent->health - 1) * (1 - 0.25) / (100 - 1); //Range .25 to 1
 				qboolean isLowHangingFruit = qfalse;
 				float enemyDist;
@@ -34667,6 +34744,40 @@ static qboolean NewBotAI_RunDuelOpening(bot_state_t *bs)
 	return qtrue;
 }
 
+static qboolean NewBotAI_CheckStuckRespawn(bot_state_t *bs)
+{
+	gentity_t *ent;
+	vec3_t delta;
+	float distance;
+
+	if (!bs || bs->client < 0 || bs->client >= MAX_CLIENTS)
+		return qfalse;
+	ent = &g_entities[bs->client];
+	if (!ent->inuse || !ent->client ||
+		ent->client->pers.connected != CON_CONNECTED || ent->health <= 0 ||
+		ent->client->sess.sessionTeam == TEAM_SPECTATOR || level.intermissiontime)
+	{
+		bs->stuckCheckSince = 0;
+		return qfalse;
+	}
+	VectorSubtract(ent->client->ps.origin, bs->stuckCheckOrigin, delta);
+	distance = VectorLength(delta);
+	if (bs->stuckCheckSince <= 0 || distance > 32.0f)
+	{
+		bs->stuckCheckSince = level.time;
+		VectorCopy(ent->client->ps.origin, bs->stuckCheckOrigin);
+		return qfalse;
+	}
+	if (!BotNav_StuckBotRecoveryDue(level.time, bs->stuckCheckSince, distance))
+		return qfalse;
+
+	bs->stuckCheckSince = level.time;
+	VectorCopy(ent->client->ps.origin, bs->stuckCheckOrigin);
+	G_Damage(ent, ent, ent, NULL, ent->client->ps.origin, 9999,
+		DAMAGE_NO_PROTECTION, MOD_SUICIDE);
+	return qtrue;
+}
+
 void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 {
 	int closestID = -1;
@@ -34688,6 +34799,8 @@ void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 		trap->EA_Attack(bs->client);
 		return;
 	}
+	if (NewBotAI_CheckStuckRespawn(bs))
+		return;
 
 	if (g_entities[bs->client].client->pers.amfreeze) //No AI if we are frozen
 		return;

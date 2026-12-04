@@ -515,6 +515,19 @@ current map session; they are not saved and disappear on restart/map change.
 
 ### Recorded strafe routes (`bot_strafetrack`, `exportStrafeTrack`)
 
+Use `exportStrafeTrack` with no selector for the complete CSV export and normal
+route-file regeneration. To avoid large raw input exports, select one dataset:
+`exportStrafeTrack routes|nodes|inputs|objectives|sessions|journeys [prefix]`.
+Only the selected CSV is rewritten; a selector does not regenerate or reload
+bot route files. `exportTrackSummary [prefix] [-timestamped|-stable]` writes a
+compact, grouped inventory of duel sessions/participants/events/geometry, strafe
+routes/nodes/inputs, learned sequences and CTF objective events/journeys/sessions
+without exporting raw streams. The single CSV uses `record_type`, `category`,
+`mapname`, `records` and named metric columns; metrics not applicable to a row
+type are zero.
+By default it overwrites the stable summary filename; `-timestamped` preserves
+prior summary files.
+
 #### Editing recordings (server console or rcon only)
 
 Stop active recordings and let queued saves finish before deleting. Database IDs
@@ -1174,8 +1187,11 @@ Notes:
 | Cvar | Default | Description |
 |------|---------|-------------|
 | `sv_dlRate` | `1024` | Dedicated server: per-client UDP download rate in KB/s (requires `sv_allowDownload 1`). Download-only packets are sent every server frame, separate from snapshots, with up to 48 blocks (96 KB) waiting for client acknowledgement. Legacy downloads were limited to `rate`/`sv_maxRate` per snapshot with an 8-block window. Set to `0` for legacy behaviour. Lower it on servers with limited upload bandwidth, because each downloading client can use this much. |
-| `bot_nochat` | `0` | Disable bot chat. |
-| `bot_tutorial` | `0` | Enable Force-duel coaching; `1` private, `2+` public. Only beginners receive automatic introductory lessons or a Force-duel activation reminder; other coaching follows a Force-duel loss, including losses to humans and short or incomplete captures. Guests are reminded that registering and logging in saves progress. After ten delivered tutorial messages, the bot explains personalized advice at the end of the current series. Experience uses stored tracked or rated duel history as well as session signals; personalized advice requires three complete informative tracked Force duels (at least 10 events and 12s). Delivered catalog lessons persist by account or guest identity, and only this connection's delivered guest lessons merge on login. Batches contain up to five messages, at least seven seconds apart. Old cursor-only progress cannot distinguish skipped lessons and is not imported. `bot_nochat` and queue/cooldown apply. See `docs/tutorial-curriculum.md`. |
+| `bot_nochat` | `0` | Disable bot chat globally. A player can also accept a private bot prompt to mute all bot chat for their current connection. |
+| `bot_tutorial` | `0` | Enable Force-duel coaching; `1` private, `2+` public. Beginners are privately asked whether to begin the tutorial and can answer `yes`/`no` in public chat or use `/botreply yes|no`; declining (or not answering for 30 seconds) suppresses tutorial messages for this connection. After opting in, introductory lessons and a Force-duel activation reminder are available; other coaching follows a Force-duel loss, including losses to humans and short or incomplete captures. Guests are reminded that registering and logging in saves progress. After ten delivered tutorial messages, the bot explains personalized advice at the end of the current series. Experience uses stored tracked or rated duel history as well as session signals; personalized advice requires three complete informative tracked Force duels (at least 10 events and 12s). Delivered catalog lessons persist by account or guest identity, and only this connection's delivered guest lessons merge on login. Batches contain up to five messages, at least seven seconds apart. Old cursor-only progress cannot distinguish skipped lessons and is not imported. `bot_nochat` and queue/cooldown apply. See `docs/tutorial-curriculum.md`. |
+| `bot_hints` | `0` | Duel hints from configured `hint1`–`hint20` messages; `1` private, `2+` public. Logged-in accounts receive configured messages in order every `bot_hintfrequency` bot duels, then random hints at 75% of that interval. Guests have session-only progress and a 50% chance of a random hint per interval. Hints share the bot chat queue and respect `bot_nochat`; after the first delivered hint, a bot privately offers a one-time `yes`/`no` choice to mute bot chat for that connection. |
+| `bot_hintfrequency` | `5` | Number of completed bot duels between configured hints; after all 20 logged-in account hints are delivered, repeat hints are random and use 75% of this interval. |
+| `hint1`–`hint20` | empty | Server-configured hint messages, delivered in numeric order to logged-in accounts. Empty messages are skipped; after all 20 slots, a random configured slot is selected. |
 | `bot_learninglog` | `0` | Opt-in recording of accepted public chat in the existing events export, independently of tutorial chat and learned weight consumption. Private tells, team, clan and admin chat are excluded. Human explanations remain untrusted annotations, not automatic behavior rules. |
 | `bot_dueltracking` | `1` | Record duel summaries, per-player force-spend stats, and sequential duel events for eligible human-vs-human and human-vs-bot duels (bot-vs-bot excluded). `0` disables this recording; it does not disable use of already stored learned preferences. |
 | `bot_eloMiningLimit` | `0` | Maximum ranked human-vs-bot duels per human per UTC day, across bot levels and duel types. `0` or less disables the limit. Extra duels are recorded without changing either rating. |
@@ -1183,6 +1199,11 @@ Notes:
 
 | `bot_dueltracking_geometry` | `2` | Optional geometry on tracked duel events. `0` disables geometry; `1` captures it for damage/range/air/knockdown, attack and swing, counter/punish/follow-up, input, throw, dodge, defense, attack-sample and decision events; `2` captures geometry for all tracked non-command-sample events. Geometry is supplementary to duel recording and does not enable tracking by itself. |
 | `bot_yawswitch` | `10` | Legacy/unused cvar; current wall-escape yaw behavior is hardcoded in `ai_main.c`. |
+
+Prompt replies are bound only to the requesting player's tutorial or bot-chat
+preference for the current connection. They do not execute arbitrary console
+commands or change server-wide settings; gametype changes continue through
+existing vote/admin controls.
 | `bot_forcepowers` | `1` | Enable bots using force powers. |
 | `bot_forgimmick` | `0` | Force gimmick mode. |
 | `bot_honorableduelacceptance` | `0` | Accept duel challenges honorably. |
@@ -1676,6 +1697,20 @@ fixed 180-degree spin routine; short lost-sight steering remains a checked,
 bounded fallback. Rejected launches, brush collisions and intentional isolation
 are not identifiable from these exports. New throw geometry and counter
 heuristics still require fresh live-match comparison.
+
+## Tracking export commands
+
+`exportDuelTrack` exports raw duel data as split CSVs. Add `saber` or `force` to
+export only that duel mode, or add `summary` to export grouped per-map counts
+instead of raw streams. Examples: `exportDuelTrack saber`,
+`exportDuelTrack force summary`, and `exportDuelTrack summary`. An optional
+prefix can be supplied; `-timestamped` preserves earlier exports and `-stable`
+uses reusable filenames. Mode-specific exports include matching duel children
+and compatible learned-sequence/evidence rows.
+
+`exportTrackSummary` combines compact duel, strafe, learning and objective
+counts in one CSV. Use it before requesting large raw exports to identify which
+mode, map or dataset needs deeper analysis.
 
 ## Learned Sequences
 

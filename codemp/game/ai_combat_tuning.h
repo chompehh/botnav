@@ -2493,6 +2493,12 @@ static inline float NewBotAI_GetApproachAimOffset(float skill, float enemyDistan
 		(NEWBOTAI_APPROACH_AIM_MAX_OFFSET - NEWBOTAI_APPROACH_AIM_MIN_OFFSET) * skillT);
 }
 
+static inline float NewBotAI_GetDuelApproachAimOffset(int duelInProgress, float skill,
+	float enemyDistance2D, int side)
+{
+	return duelInProgress ? NewBotAI_GetApproachAimOffset(skill, enemyDistance2D, side) : 0.0f;
+}
+
 // Yaw offset from the target: prepare ~20 degrees off on the starting side, then sweep the
 // full 2*amplitude arc across the target during the active part of the swing.
 static inline float NewBotAI_SaberYawOffsetScaled(newbotai_saber_yaw_phase_t phase,
@@ -2751,6 +2757,29 @@ static inline int NewBotAI_TargetModeDuelOnly(int mode)
 		mode == NEWBOTAI_TARGET_PREFER_HUMANS_SABER_DUEL;
 }
 
+static inline int NewBotAI_ExpandDuelTargetSearch(int mode, int crowdedHuman)
+{
+	return NewBotAI_TargetModeDuelOnly(mode) && crowdedHuman;
+}
+
+static inline int NewBotAI_DuelStyleTarget(int currentStyle, int enemyStyle,
+	int enemyComboEnding)
+{
+	/* Base styles are blue=1, yellow=2, red=3. */
+	if (enemyStyle == 2)
+		return enemyComboEnding ? 1 : 3;
+	if (enemyStyle == 3)
+		return enemyComboEnding ? 1 : 2;
+	if (enemyStyle == 1)
+		return 2;
+	return currentStyle;
+}
+
+static inline int BotNav_StuckBotRecoveryDue(int now, int since, float distance)
+{
+	return since > 0 && now >= since && now - since >= 60000 && distance <= 32.0f;
+}
+
 static inline int NewBotAI_UnattendedSaberSoak(int soak, int mode, int humanConnected)
 {
 	return soak && mode == NEWBOTAI_TARGET_PREFER_HUMANS_SABER_DUEL && !humanConnected;
@@ -2773,7 +2802,7 @@ static inline int NewBotAI_DuelBlacklistBlocks(int blacklistActive,
 static inline int NewBotAI_RecentDuelAttempt(int target, int attemptTarget, int now, int attemptTime)
 {
 	return target > 0 && target == attemptTarget && now >= attemptTime &&
-		now - attemptTime <= 3000;
+		now - attemptTime <= 5000;
 }
 
 static inline int NewBotAI_MutualOfferBlocksAcceptance(int ownTarget, int challenger,
@@ -2784,7 +2813,7 @@ static inline int NewBotAI_MutualOfferBlocksAcceptance(int ownTarget, int challe
 
 static inline int NewBotAI_DuelPreparationReady(int elapsed, float yawError, float pitchError)
 {
-	return elapsed >= 250 && fabsf(yawError) < 5.0f && fabsf(pitchError) < 5.0f;
+	return elapsed >= 100 && fabsf(yawError) < 5.0f && fabsf(pitchError) < 5.0f;
 }
 
 static inline int NewBotAI_PPKChance(float aggression, float pkBias, float ptkBias,

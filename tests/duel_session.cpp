@@ -116,6 +116,31 @@ BOOST_AUTO_TEST_CASE( strafe_track_reset_preview_and_commit_keep_selected_raw_de
 	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
 }
 
+BOOST_AUTO_TEST_CASE( strafe_track_reset_uses_streamed_keep_table )
+{
+	sqlite3 *db = NULL;
+	int routes, nodes, inputs;
+
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	CreateStrafeResetFixture(db);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"CREATE TEMP TABLE G_StrafeTrackResetKeep(route_id INTEGER PRIMARY KEY);"
+		"INSERT INTO temp.G_StrafeTrackResetKeep VALUES (1), (3)",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_CHECK_EQUAL(G_ResetStrafeTrackDataFromKeepTable(db, 1, &routes, &nodes, &inputs), SQLITE_OK);
+	BOOST_CHECK_EQUAL(routes, 1);
+	BOOST_CHECK_EQUAL(nodes, 1);
+	BOOST_CHECK_EQUAL(inputs, 1);
+	BOOST_CHECK_EQUAL(StrafeResetCount(db, "SELECT COUNT(*) FROM LocalStrafeRoute"), 3);
+
+	BOOST_CHECK_EQUAL(G_ResetStrafeTrackDataFromKeepTable(db, 0, &routes, &nodes, &inputs), SQLITE_OK);
+	BOOST_CHECK_EQUAL(routes, 1);
+	BOOST_CHECK_EQUAL(nodes, 1);
+	BOOST_CHECK_EQUAL(inputs, 1);
+	BOOST_CHECK_EQUAL(StrafeResetCount(db, "SELECT COUNT(*) FROM LocalStrafeRoute"), 2);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
 BOOST_AUTO_TEST_CASE( aggressive_strafe_reset_enforces_hard_budget_in_rank_order )
 {
 	const int ranked[] = { 3, 1, 4, 0, 2 };
