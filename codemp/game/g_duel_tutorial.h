@@ -22,6 +22,7 @@ typedef struct
 	int flipkick;
 	int opponent;
 	int pendingForceLoss, welcomeComplete, nextWelcomeCheck;
+	int welcomePrompted, welcomePromptPending, welcomePromptExpireTime, tutorialConsent;
 	int messagesDelivered, registerReminderSent, personalAdviceReminderSent;
 	char guestIdentity[64], syncedAccount[64], activeIdentity[64];
 	int activeIdentityKind;
@@ -715,6 +716,128 @@ static inline int G_DuelTutorialRecord(sqlite3 *db, const char *identity, int ki
 	if (rc != SQLITE_OK)
 		sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
 	return rc;
+}
+
+static inline int G_DuelHintRecordDuel(sqlite3 *db, const char *identity, int kind,
+	int frequency, int *hintIndex, int *randomHint)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc, duels, cursor, repeatFrequency;
+
+	if (!db || !identity || !identity[0] || !hintIndex || !randomHint)
+		return SQLITE_MISUSE;
+	if (frequency < 1)
+		frequency = 1;
+	else if (frequency > 10000)
+		frequency = 10000;
+	*hintIndex = 0;
+	*randomHint = 0;
+	rc = sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS LocalBotHintV1("
+		"identity TEXT NOT NULL,kind INTEGER NOT NULL,duels INTEGER NOT NULL DEFAULT 0,"
+		"cursor INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(identity,kind))",
+		NULL, NULL, NULL);
+	if (rc != SQLITE_OK)
+		return rc;
+	rc = sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL);
+	if (rc != SQLITE_OK)
+		return rc;
+	rc = sqlite3_prepare_v2(db,
+		"INSERT OR IGNORE INTO LocalBotHintV1(identity,kind) VALUES(?,?)",
+		-1, &stmt, NULL);
+	if (rc == SQLITE_OK)
+	{
+		sqlite3_bind_text(stmt, 1, identity, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int(stmt, 2, kind);
+		rc = sqlite3_step(stmt);
+		if (rc == SQLITE_DONE)
+			rc = SQLITE_OK;
+	}
+	sqlite3_finalize(stmt);
+	stmt = NULL;
+	if (rc == SQLITE_OK)
+		rc = sqlite3_prepare_v2(db,
+			"UPDATE LocalBotHintV1 SET duels=duels+1 WHERE identity=? AND kind=?",
+			-1, &stmt, NULL);
+	if (rc == SQLITE_OK)
+	{
+		sqlite3_bind_text(stmt, 1, identity, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int(stmt, 2, kind);
+		rc = sqlite3_step(stmt);
+		if (rc == SQLITE_DONE)
+			rc = SQLITE_OK;
+	}
+	sqlite3_finalize(stmt);
+	stmt = NULL;
+	if (rc == SQLITE_OK)
+		rc = sqlite3_prepare_v2(db,
+			"SELECT duels,cursor FROM LocalBotHintV1 WHERE identity=? AND kind=?",
+			-1, &stmt, NULL);
+	if (rc == SQLITE_OK)
+	{
+		sqlite3_bind_text(stmt, 1, identity, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int(stmt, 2, kind);
+		rc = sqlite3_step(stmt);
+		if (rc == SQLITE_ROW)
+		{
+			duels = sqlite3_column_int(stmt, 0);
+			cursor = sqlite3_column_int(stmt, 1);
+			repeatFrequency = (frequency * 3 + 3) / 4;
+			if (repeatFrequency < 1)
+				repeatFrequency = 1;
+			if (cursor < 20 && duels >= frequency)
+				*hintIndex = cursor + 1;
+			else if (cursor >= 20 && duels >= repeatFrequency)
+				*randomHint = 1;
+			rc = SQLITE_OK;
+		}
+	}
+	sqlite3_finalize(stmt);
+	if (rc == SQLITE_OK)
+		rc = sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
+	if (rc != SQLITE_OK && !sqlite3_get_autocommit(db))
+		sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+	return rc;
+}
+
+static inline int G_DuelHintMarkDelivered(sqlite3 *db, const char *identity,
+	int kind, int hintIndex)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc;
+
+	if (!db || !identity || !identity[0] || hintIndex < 0 || hintIndex > 20)
+		return SQLITE_MISUSE;
+	rc = sqlite3_prepare_v2(db,
+		"UPDATE LocalBotHintV1 SET duels=0,cursor=MAX(cursor,?) WHERE identity=? AND kind=?",
+		-1, &stmt, NULL);
+	if (rc == SQLITE_OK)
+	{
+		sqlite3_bind_int(stmt, 1, hintIndex);
+		sqlite3_bind_text(stmt, 2, identity, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int(stmt, 3, kind);
+		rc = sqlite3_step(stmt);
+		if (rc == SQLITE_DONE && sqlite3_changes(db) == 1)
+			rc = SQLITE_OK;
+		else if (rc == SQLITE_DONE)
+			rc = SQLITE_NOTFOUND;
+	}
+	sqlite3_finalize(stmt);
+	return rc;
+}
+
+static inline int G_DuelTutorialPromptAnswer(const char *reply)
+{
+	if (!reply)
+		return 0;
+	if ((reply[0] == 'y' || reply[0] == 'Y') &&
+		((reply[1] == '\0') || ((reply[1] == 'e' || reply[1] == 'E') &&
+		(reply[2] == 's' || reply[2] == 'S') && reply[3] == '\0')))
+		return 1;
+	if ((reply[0] == 'n' || reply[0] == 'N') &&
+		((reply[1] == '\0') || ((reply[1] == 'o' || reply[1] == 'O') &&
+		reply[2] == '\0')))
+		return -1;
+	return 0;
 }
 
 #endif

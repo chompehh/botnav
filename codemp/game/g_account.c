@@ -418,6 +418,10 @@ typedef struct
 	qboolean clearsPendingLoss;
 	qboolean beginnerOnly;
 	qboolean saberReminder;
+	qboolean hintOnly;
+	int hintIndex;
+	int hintIdentityKind;
+	char hintIdentity[64];
 	char messages[TRACKED_DUEL_TUTORIAL_MAX_MESSAGES][MAX_SAY_TEXT];
 } bot_tutorial_queue_t;
 
@@ -500,13 +504,27 @@ static qboolean G_BeginLearningSession(void)
 		hex, level.rawmapname, (long long)time(NULL), level.time);
 	return qtrue;
 }
+
 static tracked_arcade_runtime_t g_trackedArcadeCombats[MAX_CLIENTS];
 static bot_tutorial_queue_t g_botTutorialQueues[MAX_CLIENTS];
+static unsigned int g_botHintGuestDuelCounts[MAX_CLIENTS];
+static char g_botHintGuestIdentity[MAX_CLIENTS][64];
 static duel_tutorial_session_t g_tutorialSessions[MAX_CLIENTS];
+static qboolean g_botChatMuted[MAX_CLIENTS];
+static qboolean g_botChatMutePrompted[MAX_CLIENTS];
+static qboolean g_botChatMutePromptPending[MAX_CLIENTS];
+static int g_botChatMutePromptExpireTime[MAX_CLIENTS];
 static unsigned int g_tutorialHealCounts[MAX_CLIENTS];
 static duel_advice_session_state_t g_duelAdviceSessions[MAX_CLIENTS];
 static qboolean g_duelTrackingSchemaReady = qfalse;
 static char g_duelTrackingSchemaPath[MAX_OSPATH];
+
+qboolean G_IsBotChatMuted(int clientNum)
+{
+	if (clientNum < 0 || clientNum >= MAX_CLIENTS)
+		return qfalse;
+	return g_botChatMuted[clientNum];
+}
 
 static void G_EnsureLocalArcadeSchema(sqlite3 *db);
 static qboolean G_DoesTrackedDuelTableExist(sqlite3 *db, const char *tableName);
@@ -566,6 +584,7 @@ static void G_FormatArcadeLeaderboardName(const char *input, char *output, int o
 
 //File-name kind for tracked CSV exports: "dueltrack" normally, "strafetrack" during exportStrafeTrack.
 static const char *g_trackedExportKind = "dueltrack";
+static int g_trackedExportDuelMode = -1;
 
 static void G_BuildTrackedExportPath(const char *dbDir, char pathSep, const char *safePrefix,
 	const char *suffix, char *outPath, int outPathSize)
@@ -1272,6 +1291,10 @@ void G_ClearTrackedDuelClientState(int clientNum)
 	g_tutorialHealCounts[clientNum] = 0;
 	memset(&g_tutorialSessions[clientNum], 0, sizeof(g_tutorialSessions[clientNum]));
 	g_tutorialSessions[clientNum].opponent = -1;
+	g_botChatMuted[clientNum] = qfalse;
+	g_botChatMutePrompted[clientNum] = qfalse;
+	g_botChatMutePromptPending[clientNum] = qfalse;
+	g_botChatMutePromptExpireTime[clientNum] = 0;
 	memset(&g_recentLearningDuels[clientNum], 0, sizeof(g_recentLearningDuels[clientNum]));
 	G_ClearTrackedDuelRuntime(clientNum);
 	G_ClearBotTutorialQueue(clientNum);
@@ -2941,6 +2964,91 @@ static void G_QueueBotTutorialMessage(int botClientNum, int targetClientNum, con
 		queue->nextSendTime = level.time;
 }
 
+static void G_QueueBotHintForDuel(gentity_t *human, gentity_t *bot)
+{
+	bot_tutorial_queue_t *queue;
+	char identity[64] = "";
+	char label[MAX_NETNAME];
+	char cvarName[16];
+	char message[MAX_SAY_TEXT];
+	int kind = DUEL_TRACK_ID_IP;
+	int frequency, hintIndex = 0, randomHint = 0;
+	int clientNum;
+	sqlite3 *db = NULL;
+
+	if (!human || !human->client || !bot || !bot->client ||
+		(human->r.svFlags & SVF_BOT) || !(bot->r.svFlags & SVF_BOT) ||
+		bot_hints.integer <= 0 || bot_nochat.integer)
+		return;
+
+	clientNum = human->s.number;
+	if (clientNum < 0 || clientNum >= MAX_CLIENTS)
+		return;
+	queue = &g_botTutorialQueues[bot->s.number];
+	if (queue->queuedCount > queue->nextMessageIndex ||
+		G_TutorialTargetHasQueuedMessage(clientNum))
+		return;
+	if (!G_GetDuelTrackingIdentity(human, identity, sizeof(identity), label, sizeof(label), &kind))
+		return;
+
+	frequency = Com_Clampi(1, 10000, bot_hintfrequency.integer);
+	if (kind == DUEL_TRACK_ID_LOGIN)
+	{
+		if (!G_OpenTrackedLocalDB(&db, NULL, 0))
+		{
+			trap->Print("Bot hints: unable to open hint history; no hint was queued.\n");
+			return;
+		}
+		if (G_DuelHintRecordDuel(db, identity, kind, frequency, &hintIndex, &randomHint) != SQLITE_OK)
+		{
+			G_TrackedDBError("record bot hint duel", db, sqlite3_errcode(db));
+			sqlite3_close(db);
+			return;
+		}
+		sqlite3_close(db);
+	}
+	else
+	{
+		if (Q_stricmp(g_botHintGuestIdentity[clientNum], identity))
+		{
+			Q_strncpyz(g_botHintGuestIdentity[clientNum], identity,
+				sizeof(g_botHintGuestIdentity[clientNum]));
+			g_botHintGuestDuelCounts[clientNum] = 0;
+		}
+		if (++g_botHintGuestDuelCounts[clientNum] >= (unsigned int)frequency)
+		{
+			g_botHintGuestDuelCounts[clientNum] = 0;
+			if (Q_irand(0, 1))
+				randomHint = 1;
+		}
+	}
+	if (!hintIndex && !randomHint)
+		return;
+	if (randomHint)
+		hintIndex = Q_irand(1, 20);
+	Com_sprintf(cvarName, sizeof(cvarName), "hint%i", hintIndex);
+	trap->Cvar_VariableStringBuffer(cvarName, message, sizeof(message));
+	if (!message[0])
+	{
+		if (kind == DUEL_TRACK_ID_LOGIN && G_OpenTrackedLocalDB(&db, NULL, 0))
+		{
+			if (G_DuelHintMarkDelivered(db, identity, kind, randomHint ? 0 : hintIndex) != SQLITE_OK)
+				G_TrackedDBError("skip empty bot hint", db, sqlite3_errcode(db));
+			sqlite3_close(db);
+		}
+		return;
+	}
+
+	G_QueueBotTutorialMessage(bot->s.number, clientNum, message);
+	queue->hintOnly = qtrue;
+	queue->hintIndex = randomHint ? 0 : hintIndex;
+	queue->hintIdentityKind = kind;
+	Q_strncpyz(queue->hintIdentity, identity, sizeof(queue->hintIdentity));
+	queue->publicBroadcast = bot_hints.integer >= 2 ? qtrue : qfalse;
+	queue->cooldownMs = TRACKED_DUEL_TUTORIAL_COOLDOWN_MS;
+	G_SetBotTutorialInitialDelay(queue);
+}
+
 static void G_TutorialCurriculumInputs(gentity_t *player,
 	duel_curriculum_inputs_t *inputs, unsigned int *available)
 {
@@ -3193,7 +3301,7 @@ static void G_QueueBasicForceTutorial(gentity_t *player, gentity_t *bot)
 	int indices[TRACKED_DUEL_TUTORIAL_MAX_MESSAGES];
 	qboolean preferBasics;
 
-	if (!session->pendingForceLoss || !bot_tutorial.integer ||
+	if (!session->pendingForceLoss || session->tutorialConsent != 1 || !bot_tutorial.integer ||
 		bot_nochat.integer || queue->queuedCount > queue->nextMessageIndex ||
 		G_TutorialTargetHasQueuedMessage(player->s.number))
 		return;
@@ -3292,6 +3400,12 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 	int indices[TRACKED_DUEL_TUTORIAL_MAX_MESSAGES];
 	int kind, storedDuels = 0, storedWins = 0, count = 0, rc;
 
+	if (session->welcomePromptPending && level.time >= session->welcomePromptExpireTime)
+	{
+		session->welcomePromptPending = 0;
+		session->tutorialConsent = -1;
+		session->welcomeComplete = 1;
+	}
 	if (player->client->pers.connected == CON_CONNECTED)
 	{
 		G_GetDuelTrackingIdentity(player, identity, sizeof(identity), label, sizeof(label), &kind);
@@ -3300,6 +3414,9 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 			Q_strncpyz(session->activeIdentity, identity, sizeof(session->activeIdentity));
 			session->activeIdentityKind = kind;
 			session->welcomeComplete = 0;
+			session->welcomePrompted = 0;
+			session->welcomePromptPending = 0;
+			session->tutorialConsent = 0;
 		}
 	}
 	if (!bot_tutorial.integer || bot_nochat.integer || level.intermissiontime ||
@@ -3307,6 +3424,7 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 		player->client->sess.sessionTeam == TEAM_SPECTATOR ||
 		player->client->sess.raceMode || level.time < session->nextWelcomeCheck ||
 		level.time - player->client->pers.enterTime < 5000 ||
+		session->welcomePromptPending ||
 		G_TutorialTargetHasQueuedMessage(player->s.number))
 		return;
 	session->nextWelcomeCheck = level.time + 2000;
@@ -3345,6 +3463,23 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 			session->welcomeComplete = 1;
 		if (count)
 		{
+			if (session->tutorialConsent < 0)
+			{
+				session->welcomeComplete = 1;
+				return;
+			}
+			if (!session->tutorialConsent)
+			{
+				if (!session->welcomePrompted)
+				{
+					G_Say(speaker, player, SAY_TELL,
+						"Would you like to begin the duel tutorial? Reply yes or no in chat, or use /botreply yes|no.");
+					session->welcomePrompted = 1;
+					session->welcomePromptPending = 1;
+					session->welcomePromptExpireTime = level.time + 30000;
+				}
+				return;
+			}
 			queue = &g_botTutorialQueues[speaker->s.number];
 			G_TutorialQueueBatch(queue, speaker->s.number, player->s.number,
 				identity, kind, 1, batch, indices, count);
@@ -3356,6 +3491,54 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 	}
 	if (session->pendingForceLoss)
 		G_QueueBasicForceTutorial(player, speaker);
+}
+
+qboolean G_HandleBotPromptReply(gentity_t *player, const char *reply)
+{
+	duel_tutorial_session_t *session;
+	int answer;
+
+	if (!player || !player->client || player->s.number < 0 ||
+		player->s.number >= MAX_CLIENTS || !reply)
+		return qfalse;
+	session = &g_tutorialSessions[player->s.number];
+	if (g_botChatMutePromptPending[player->s.number] &&
+		level.time >= g_botChatMutePromptExpireTime[player->s.number])
+		g_botChatMutePromptPending[player->s.number] = qfalse;
+	if (g_botChatMutePromptPending[player->s.number] &&
+		!session->welcomePromptPending)
+	{
+		answer = G_DuelTutorialPromptAnswer(reply);
+		if (!answer)
+			return qfalse;
+		g_botChatMutePromptPending[player->s.number] = qfalse;
+		g_botChatMuted[player->s.number] = answer > 0 ? qtrue : qfalse;
+		trap->SendServerCommand(player->s.number, va("print \"%s\n\"",
+			answer > 0 ? "Bot chat muted for this connection." : "Bot chat remains enabled."));
+		return qtrue;
+	}
+	if (!session->welcomePromptPending)
+		return qfalse;
+	answer = G_DuelTutorialPromptAnswer(reply);
+	if (!answer)
+		return qfalse;
+	if (!bot_tutorial.integer)
+	{
+		session->welcomePromptPending = 0;
+		session->tutorialConsent = -1;
+		session->welcomeComplete = 1;
+		trap->SendServerCommand(player->s.number,
+			"print \"Tutorials are currently disabled by the server.\n\"");
+		return qtrue;
+	}
+	session->welcomePromptPending = 0;
+	session->welcomePromptExpireTime = 0;
+	session->tutorialConsent = answer;
+	if (answer < 0)
+		session->welcomeComplete = 1;
+	trap->SendServerCommand(player->s.number, va("print \"%s\n\"",
+		answer > 0 ? "Tutorial enabled for this connection." : "Tutorial declined."));
+	return qtrue;
 }
 
 void G_RecordTutorialHeal(gentity_t *self)
@@ -3656,7 +3839,8 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 		currentLabel, sizeof(currentLabel), &currentKind);
 	canCoach = canCoach && !humanWon && currentKind == runtime->identityKind &&
 		!Q_stricmp(currentIdentity, runtime->identityKey) &&
-		(opponent->r.svFlags & SVF_BOT) && bot_tutorial.integer && !bot_nochat.integer;
+		(opponent->r.svFlags & SVF_BOT) && session->tutorialConsent == 1 &&
+		bot_tutorial.integer && !bot_nochat.integer;
 	if (canCoach)
 	{
 		queue = &g_botTutorialQueues[opponent->s.number];
@@ -3884,6 +4068,24 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 static void G_FinishBotTutorialQueue(gentity_t *ent, gentity_t *target,
 	bot_tutorial_queue_t *queue, duel_tutorial_session_t *session)
 {
+	if (queue->hintOnly)
+	{
+		const int clientNum = queue->targetClientNum;
+
+		if (clientNum >= 0 && clientNum < MAX_CLIENTS &&
+			!g_botChatMutePrompted[clientNum] &&
+			!g_botChatMutePromptPending[clientNum] &&
+			!session->welcomePromptPending)
+		{
+			G_Say(ent, target, SAY_TELL,
+				"Would you like to silence bot chat for this connection? Reply yes or no, or use /botreply yes|no.");
+			g_botChatMutePrompted[clientNum] = qtrue;
+			g_botChatMutePromptPending[clientNum] = qtrue;
+			g_botChatMutePromptExpireTime[clientNum] = level.time + 30000;
+		}
+		G_ClearBotTutorialQueue(ent->s.number);
+		return;
+	}
 	if (G_DuelTutorialPersonalAdviceDue(session, 1))
 	{
 		int delay = queue->cooldownMs > 0 ? queue->cooldownMs : TRACKED_DUEL_TUTORIAL_COOLDOWN_MS;
@@ -3918,7 +4120,8 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 	queue = &g_botTutorialQueues[ent->s.number];
 	if (queue->queuedCount <= 0 || queue->nextMessageIndex >= queue->queuedCount)
 		return;
-	if (!bot_tutorial.integer || bot_nochat.integer || queue->nextSendTime > level.time)
+	if ((!bot_tutorial.integer && (!queue->hintOnly || !bot_hints.integer)) ||
+		bot_nochat.integer || queue->nextSendTime > level.time)
 		return;
 	if (queue->targetClientNum < 0 || queue->targetClientNum >= MAX_CLIENTS)
 	{
@@ -3935,6 +4138,15 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 		return;
 	}
 	session = &g_tutorialSessions[queue->targetClientNum];
+	if (queue->hintOnly)
+	{
+		G_GetDuelTrackingIdentity(target, identity, sizeof(identity), label, sizeof(label), &kind);
+		if (kind != queue->hintIdentityKind || Q_stricmp(identity, queue->hintIdentity))
+		{
+			G_ClearBotTutorialQueue(ent->s.number);
+			return;
+		}
+	}
 	if (queue->lessonIdentity[0])
 	{
 		G_GetDuelTrackingIdentity(target, identity, sizeof(identity), label, sizeof(label), &kind);
@@ -3962,9 +4174,11 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 		return;
 	}
 
-	if (!target->client->pers.userName[0] && !session->registerReminderSent)
+	if (!queue->hintOnly && !target->client->pers.userName[0] && !session->registerReminderSent)
 	{
-		sayMode = queue->publicBroadcast && bot_tutorial.integer >= 2 ? SAY_ALL : SAY_TELL;
+		sayMode = queue->publicBroadcast &&
+			(queue->hintOnly ? bot_hints.integer >= 2 : bot_tutorial.integer >= 2) ?
+			SAY_ALL : SAY_TELL;
 		G_Say(ent, (sayMode == SAY_ALL) ? NULL : target, sayMode, TUTORIAL_REGISTER_REMINDER);
 		session->registerReminderSent = 1;
 		cooldown = queue->cooldownMs > 0 ? queue->cooldownMs : TRACKED_DUEL_TUTORIAL_COOLDOWN_MS;
@@ -4017,7 +4231,30 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 			session->syncedAccount[0] = '\0';
 		}
 	}
-	sayMode = queue->publicBroadcast && bot_tutorial.integer >= 2 ? SAY_ALL : SAY_TELL;
+	if (queue->hintOnly && kind == DUEL_TRACK_ID_LOGIN)
+	{
+		sqlite3 *db = NULL;
+		int rc;
+
+		if (!G_OpenTrackedLocalDB(&db, NULL, 0))
+		{
+			trap->Print("Bot hints: unable to open hint history; delivery deferred.\n");
+			queue->nextSendTime = level.time + TRACKED_DUEL_TUTORIAL_COOLDOWN_MS;
+			return;
+		}
+		rc = G_DuelHintMarkDelivered(db, identity, kind, queue->hintIndex);
+		if (rc != SQLITE_OK)
+		{
+			G_TrackedDBError("mark bot hint delivered", db, rc);
+			sqlite3_close(db);
+			queue->nextSendTime = level.time + TRACKED_DUEL_TUTORIAL_COOLDOWN_MS;
+			return;
+		}
+		sqlite3_close(db);
+	}
+	sayMode = queue->publicBroadcast &&
+		(queue->hintOnly ? bot_hints.integer >= 2 : bot_tutorial.integer >= 2) ?
+		SAY_ALL : SAY_TELL;
 	G_Say(ent, (sayMode == SAY_ALL) ? NULL : target, sayMode, queue->messages[queue->nextMessageIndex]);
 	if (!Q_stricmp(queue->messages[queue->nextMessageIndex], TUTORIAL_PERSONAL_ADVICE_REMINDER))
 		session->personalAdviceReminderSent = 1;
@@ -6297,6 +6534,10 @@ void G_FinishTrackedDuel(gentity_t *winner, gentity_t *loser, int duelType, qboo
 	if (winner == loser || winner->s.number < 0 || winner->s.number >= MAX_CLIENTS ||
 		loser->s.number < 0 || loser->s.number >= MAX_CLIENTS)
 		return;
+	if ((winner->r.svFlags & SVF_BOT) && !(loser->r.svFlags & SVF_BOT))
+		G_QueueBotHintForDuel(loser, winner);
+	else if ((loser->r.svFlags & SVF_BOT) && !(winner->r.svFlags & SVF_BOT))
+		G_QueueBotHintForDuel(winner, loser);
 
 	G_BotCounterFinishDuel(winner->s.number, loser->s.number);
 	if (G_BotCounterHasPending())
@@ -11222,6 +11463,8 @@ static qboolean G_ExportTrackedTable(sqlite3 *db, qboolean wantExport, const cha
 	const char *dbDir, char pathSep, const char *safePrefix, const char *exportSuffix)
 {
 	char exportFileName[96];
+	char filteredQuery[8192];
+	const char *query = sql;
 	int rows = 0;
 	int parts = 0;
 
@@ -11231,7 +11474,56 @@ static qboolean G_ExportTrackedTable(sqlite3 *db, qboolean wantExport, const cha
 		G_RemoveTrackedExportParts(dbDir, pathSep, safePrefix, baseName, exportSuffix, 1);
 		return qtrue;
 	}
-	else if (!G_ExportTrackedQueryCSV(db, sql, dbDir, pathSep, safePrefix, baseName, exportSuffix, &rows, &parts))
+	if (g_trackedExportDuelMode >= 0)
+	{
+		const int mode = g_trackedExportDuelMode;
+
+		if (!Q_stricmp(baseName, "sessions"))
+			Com_sprintf(filteredQuery, sizeof(filteredQuery),
+				"SELECT * FROM (%s) AS tracked_rows WHERE source_context='duel' AND type=%d",
+				sql, mode);
+		else if (!Q_stricmp(baseName, "participants"))
+			Com_sprintf(filteredQuery, sizeof(filteredQuery),
+				"SELECT * FROM (%s) AS tracked_rows WHERE source_context='duel' AND summary_id IN "
+				"(SELECT id FROM LocalDuelTrackSummary WHERE source_context='duel' AND type=%d)", sql, mode);
+		else if (!Q_stricmp(baseName, "events") || !Q_stricmp(baseName, "geometry"))
+			Com_sprintf(filteredQuery, sizeof(filteredQuery),
+				"SELECT * FROM (%s) AS tracked_rows WHERE source_context='duel' AND parent_id IN "
+				"(SELECT id FROM LocalDuelTrackSummary WHERE source_context='duel' AND type=%d)", sql, mode);
+		else if (!Q_stricmp(baseName, "aggregate"))
+		{
+			Com_sprintf(filteredQuery, sizeof(filteredQuery),
+				"SELECT 3 AS export_format_version,'duel_aggregate' AS record_type,'duel' AS source_context,"
+				"p.participant_key,p.participant_kind,p.side,p.matchup,COUNT(*) AS duels,"
+				"SUM(CASE WHEN p.won=1 THEN 1 ELSE 0 END) AS wins,"
+				"SUM(CASE WHEN p.won=0 THEN 1 ELSE 0 END) AS losses,"
+				"SUM(p.total_force_spent) AS total_force_spent,SUM(p.total_force_regen) AS total_force_regen,"
+				"SUM(CASE WHEN p.primary_issue='low_force' THEN 1 ELSE 0 END) AS low_force_deaths,"
+				"SUM(p.grip_cripple_events) AS grip_cripples,SUM(p.saber_throw_punishes) AS saber_throw_punishes,"
+				"SUM(p.force_push) AS force_push,SUM(p.force_pull) AS force_pull,SUM(p.force_grip) AS force_grip,"
+				"SUM(p.force_drain) AS force_drain,SUM(p.force_rage) AS force_rage,"
+				"SUM(p.force_absorb) AS force_absorb,SUM(p.force_protect) AS force_protect,"
+				"SUM(p.force_heal) AS force_heal,SUM(p.force_speed) AS force_speed,"
+				"SUM(p.force_seeing) AS force_seeing,SUM(p.force_unknown) AS force_unknown,"
+				"MAX(s.capture_version) AS capture_version,MAX(s.capture_revision) AS capture_revision "
+				"FROM LocalDuelTrackParticipant p JOIN LocalDuelTrackSummary s ON s.id=p.summary_id "
+				"WHERE s.source_context='duel' AND s.type=%d "
+				"GROUP BY p.participant_key,p.participant_kind,p.side,p.matchup", mode);
+		}
+		else if (!Q_stricmp(baseName, "learned"))
+			Com_sprintf(filteredQuery, sizeof(filteredQuery),
+				"SELECT * FROM (%s) AS tracked_rows WHERE duel_mode=%d", sql, mode);
+		else if (!Q_stricmp(baseName, "learned_evidence") ||
+			!Q_stricmp(baseName, "learned_motor"))
+			Com_sprintf(filteredQuery, sizeof(filteredQuery),
+				"SELECT * FROM (%s) AS tracked_rows WHERE summary_id IN "
+				"(SELECT id FROM LocalDuelTrackSummary WHERE source_context='duel' AND type=%d)",
+				sql, mode);
+		else
+			Q_strncpyz(filteredQuery, sql, sizeof(filteredQuery));
+		query = filteredQuery;
+	}
+	if (!G_ExportTrackedQueryCSV(db, query, dbDir, pathSep, safePrefix, baseName, exportSuffix, &rows, &parts))
 	{
 		trap->Print("Duel tracking: %s export failed, kept any previous %s.\n", baseName, exportFileName);
 		return qfalse;
@@ -12422,6 +12714,8 @@ void Svcmd_ExportDuelTrack_f(void)
 	qboolean wantAggregateExport;
 	char exportSuffix[32];
 	qboolean timestampedExport;
+	qboolean summaryOnly = qfalse;
+	int exportMode = -1;
 
 	optionalPrefix[0] = '\0';
 	timestampedExport = qfalse;
@@ -12444,6 +12738,21 @@ void Svcmd_ExportDuelTrack_f(void)
 				timestampedExport = qfalse;
 				continue;
 			}
+			if (!Q_stricmp(token, "saber"))
+			{
+				exportMode = 0;
+				continue;
+			}
+			if (!Q_stricmp(token, "force"))
+			{
+				exportMode = 1;
+				continue;
+			}
+			if (!Q_stricmp(token, "summary"))
+			{
+				summaryOnly = qtrue;
+				continue;
+			}
 			curLen = strlen(optionalPrefix);
 			tokenLen = strlen(token);
 			needed = tokenLen + ((optionalPrefix[0]) ? 1 : 0);
@@ -12453,12 +12762,22 @@ void Svcmd_ExportDuelTrack_f(void)
 				Q_strcat(optionalPrefix, sizeof(optionalPrefix), "_");
 			Q_strcat(optionalPrefix, sizeof(optionalPrefix), token);
 		}
-		G_SanitizeTrackedExportPrefix(optionalPrefix, safePrefix, sizeof(safePrefix));
 	}
 	else
 	{
-		safePrefix[0] = '\0';
+		optionalPrefix[0] = '\0';
 	}
+	if (exportMode >= 0)
+	{
+		char modePrefix[64];
+
+		Com_sprintf(modePrefix, sizeof(modePrefix), "%s%s%s",
+			exportMode == 0 ? "saber" : "force",
+			optionalPrefix[0] ? "_" : "", optionalPrefix);
+		G_SanitizeTrackedExportPrefix(modePrefix, safePrefix, sizeof(safePrefix));
+	}
+	else
+		G_SanitizeTrackedExportPrefix(optionalPrefix, safePrefix, sizeof(safePrefix));
 
 	if (!LOCAL_DUELTRACK_DB_PATH[0])
 	{
@@ -12528,6 +12847,28 @@ void Svcmd_ExportDuelTrack_f(void)
 #else
 	pathSep = '/';
 #endif
+	g_trackedExportDuelMode = exportMode;
+	if (summaryOnly)
+	{
+		char summaryQuery[2048];
+
+		Com_sprintf(summaryQuery, sizeof(summaryQuery),
+			"SELECT 1 AS export_format_version,'duel_server_summary' AS record_type,"
+			"CASE s.type WHEN 0 THEN 'saber' WHEN 1 THEN 'force' ELSE 'other' END AS duel_mode,"
+			"s.mapname,COUNT(*) AS duels,SUM(s.duration) AS total_duration_seconds,"
+			"AVG(s.duration) AS average_duration_seconds,SUM(s.draw) AS draws,"
+			"SUM((SELECT COUNT(*) FROM LocalDuelTrackParticipant p WHERE p.summary_id=s.id)) AS participant_rows,"
+			"SUM((SELECT COUNT(*) FROM LocalDuelTrackEvent e WHERE e.summary_id=s.id)) AS event_rows,"
+			"SUM((SELECT COUNT(*) FROM LocalDuelTrackGeometry g WHERE g.summary_id=s.id)) AS geometry_rows "
+			"FROM LocalDuelTrackSummary s WHERE s.source_context='duel'%s "
+			"GROUP BY s.type,s.mapname ORDER BY s.type,s.mapname",
+			exportMode >= 0 ? (exportMode == 0 ? " AND s.type=0" : " AND s.type=1") : "");
+		G_ExportTrackedTable(db, qtrue, summaryQuery, "summary",
+			dbDir, pathSep, safePrefix, exportSuffix);
+		g_trackedExportDuelMode = -1;
+		CALL_SQLITE(close(db));
+		return;
+	}
 
 	//Never delete an existing CSV up front: G_ExportTrackedQueryCSV only truncates the file
 	//once its query has prepared, so a failed export leaves the previous good file in place.
@@ -12550,6 +12891,110 @@ void Svcmd_ExportDuelTrack_f(void)
 		"SELECT 1 AS export_format_version, 'bot_learned_motor' AS record_type, * FROM LocalBotLearnedMotor",
 		"learned_motor", dbDir, pathSep, safePrefix, exportSuffix);
 
+	g_trackedExportDuelMode = -1;
+	CALL_SQLITE(close(db));
+}
+
+static qboolean G_EnsureCTFTrackSchema(sqlite3 *db);
+static qboolean G_EnsureStrafeTrackSchema(sqlite3 *db);
+
+void Svcmd_ExportTrackSummary_f(void)
+{
+	static const char *const summaryQuery =
+		"SELECT 'duel_sessions' AS record_type,CASE s.type WHEN 0 THEN 'saber' WHEN 1 THEN 'force' ELSE 'other' END AS category,"
+		"s.mapname,COUNT(*) AS records,"
+		"SUM((SELECT COUNT(*) FROM LocalDuelTrackParticipant p WHERE p.summary_id=s.id)) AS participants,"
+		"SUM((SELECT COUNT(*) FROM LocalDuelTrackEvent e WHERE e.summary_id=s.id)) AS events,"
+		"SUM((SELECT COUNT(*) FROM LocalDuelTrackGeometry g WHERE g.summary_id=s.id)) AS geometry_rows,"
+		"SUM(s.duration) AS duration_seconds,SUM(s.draw) AS draws,"
+		"0 AS route_nodes,0 AS input_rows,0 AS route_distance,0 AS learning_samples,"
+		"0 AS learning_wins,0 AS learning_net_damage,0 AS objective_pickups,"
+		"0 AS objective_drops,0 AS objective_returns,0 AS objective_captures "
+		"FROM LocalDuelTrackSummary s WHERE s.source_context='duel' GROUP BY s.type,s.mapname "
+		"UNION ALL SELECT 'strafe_routes','all',lower(r.mapname),COUNT(*),"
+		"0,0,0,0,0,COALESCE(SUM(r.node_count),0),"
+		"COALESCE(SUM((SELECT COUNT(*) FROM LocalStrafeRouteInput i WHERE i.route_id=r.id)),0),"
+		"COALESCE(SUM(r.distance),0),0,0,0,0,0,0,0 "
+		"FROM LocalStrafeRoute r GROUP BY lower(r.mapname) "
+		"UNION ALL SELECT 'bot_learning_sequences',CASE ((ctx_key >> 16) & 3) WHEN 0 THEN 'saber' WHEN 1 THEN 'force' ELSE 'other' END,"
+		"'',COUNT(*),0,0,0,0,0,0,0,0,SUM(samples),SUM(wins),SUM(net_damage),0,0,0,0 "
+		"FROM LocalBotLearnedSequence "
+		"GROUP BY ((ctx_key >> 16) & 3) "
+		"UNION ALL SELECT 'ctf_objective_events','all',lower(mapname),COUNT(*),"
+		"0,0,0,0,0,0,0,0,0,0,0,"
+		"SUM(CASE WHEN event=1 THEN 1 ELSE 0 END),SUM(CASE WHEN event=2 THEN 1 ELSE 0 END),"
+		"SUM(CASE WHEN event=3 THEN 1 ELSE 0 END),SUM(CASE WHEN event=4 THEN 1 ELSE 0 END) "
+		"FROM LocalCTFObjectiveEvent GROUP BY lower(mapname) "
+		"UNION ALL SELECT 'ctf_journeys','all',lower(s.mapname),COUNT(*),0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 "
+		"FROM LocalCTFTrackJourney j JOIN LocalCTFTrackSession s ON s.id=j.session_id GROUP BY lower(s.mapname) "
+		"UNION ALL SELECT 'ctf_sessions','all',lower(mapname),COUNT(*),0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 "
+		"FROM LocalCTFTrackSession GROUP BY lower(mapname)";
+	sqlite3 *db = NULL;
+	char dbDir[MAX_OSPATH];
+	char effectiveDbPath[MAX_OSPATH];
+	char optionalPrefix[64] = "";
+	char safePrefix[64];
+	char exportSuffix[32];
+	char *slashPos, *backslashPos;
+	char token[64];
+	qboolean timestamped = qfalse;
+	int i;
+	char pathSep;
+
+	for (i = 1; i < trap->Argc(); i++)
+	{
+		trap->Argv(i, token, sizeof(token));
+		if (!Q_stricmp(token, "-timestamped"))
+			timestamped = qtrue;
+		else if (!Q_stricmp(token, "-stable"))
+			timestamped = qfalse;
+		else
+		{
+			size_t curLen = strlen(optionalPrefix);
+			size_t tokenLen = strlen(token);
+
+			if (curLen + tokenLen + (optionalPrefix[0] ? 1 : 0) >= sizeof(optionalPrefix))
+				break;
+			if (optionalPrefix[0])
+				Q_strcat(optionalPrefix, sizeof(optionalPrefix), "_");
+			Q_strcat(optionalPrefix, sizeof(optionalPrefix), token);
+		}
+	}
+	G_SanitizeTrackedExportPrefix(optionalPrefix, safePrefix, sizeof(safePrefix));
+	if (!LOCAL_DUELTRACK_DB_PATH[0] ||
+		!G_OpenTrackedLocalDB(&db, effectiveDbPath, sizeof(effectiveDbPath)))
+	{
+		trap->Print("exportTrackSummary failed: unable to open the tracking database.\n");
+		return;
+	}
+	G_EnsureLocalDuelTrackingSchema(db);
+	if (!G_EnsureStrafeTrackSchema(db) || !G_EnsureCTFTrackSchema(db))
+	{
+		trap->Print("exportTrackSummary failed: unable to prepare tracking tables.\n");
+		CALL_SQLITE(close(db));
+		return;
+	}
+	G_BuildTrackedExportSuffix(timestamped, exportSuffix, sizeof(exportSuffix));
+	Q_strncpyz(dbDir, effectiveDbPath, sizeof(dbDir));
+	slashPos = strrchr(dbDir, '/');
+	backslashPos = strrchr(dbDir, '\\');
+	if (backslashPos && (!slashPos || backslashPos > slashPos))
+		slashPos = backslashPos;
+	if (slashPos)
+		*slashPos = '\0';
+	else
+		dbDir[0] = '\0';
+#if defined(_WIN32)
+	pathSep = '\\';
+#else
+	pathSep = '/';
+#endif
+	g_trackedExportKind = "tracking";
+	g_trackedExportDuelMode = -1;
+	if (!G_ExportTrackedTable(db, qtrue, summaryQuery, "summary",
+		dbDir, pathSep, safePrefix, exportSuffix))
+		trap->Print("exportTrackSummary failed: the previous summary file was retained where possible.\n");
+	g_trackedExportKind = "dueltrack";
 	CALL_SQLITE(close(db));
 }
 
@@ -12811,7 +13256,6 @@ error:
 	return 0;
 }
 
-static qboolean G_EnsureStrafeTrackSchema(sqlite3 *db);
 static void G_StrafeTrackFinish(gentity_t *ent, strafetrack_client_t *track, const char *why,
 	qboolean discard, float endSpeed);
 
@@ -14787,7 +15231,7 @@ qboolean G_StrafeTrackExportCurrentMap(qboolean reload)
 }
 
 static qboolean G_ExportStrafeTrackTables(sqlite3 *db, const char *effectiveDbPath,
-	const char *safePrefix)
+	const char *safePrefix, const char *partFilter)
 {
 	sqlite3_stmt *routes = NULL;
 	char dbDir[MAX_OSPATH];
@@ -14815,7 +15259,8 @@ static qboolean G_ExportStrafeTrackTables(sqlite3 *db, const char *effectiveDbPa
 	pathSep = '/';
 #endif
 
-	if (sqlite3_prepare_v2(db, "SELECT id FROM LocalStrafeRoute WHERE EXISTS "
+	if ((!partFilter || !Q_stricmp(partFilter, "routes") || !Q_stricmp(partFilter, "nodes")) &&
+		sqlite3_prepare_v2(db, "SELECT id FROM LocalStrafeRoute WHERE EXISTS "
 		"(SELECT 1 FROM LocalStrafeRouteNode WHERE route_id=LocalStrafeRoute.id AND takeoff_x IS NULL)",
 		-1, &routes, NULL) == SQLITE_OK)
 	{
@@ -14830,28 +15275,34 @@ static qboolean G_ExportStrafeTrackTables(sqlite3 *db, const char *effectiveDbPa
 	sqlite3_finalize(routes);
 
 	g_trackedExportKind = "strafetrack";
-	if (!G_ExportTrackedTable(db, qtrue, "SELECT id, created, mapname, player, start_x, start_y, start_z, start_speed, "
+	if ((!partFilter || !Q_stricmp(partFilter, "routes")) &&
+		!G_ExportTrackedTable(db, qtrue, "SELECT id, created, mapname, player, start_x, start_y, start_z, start_speed, "
 		"max_speed, end_speed, node_count, distance, duration_ms, bot, pmove_fixed, pmove_msec, move_style, per_command, "
 		"speed_active, speed_level,session_id,journey_id,objective_success,start_ms,end_ms,editor_session_id,route_priority,"
 		"recording_session_id,start_kind "
 		"FROM LocalStrafeRoute ORDER BY id", "routes", dbDir, pathSep, safePrefix, exportSuffix))
 		ok = qfalse;
-	if (!G_ExportTrackedTable(db, qtrue, "SELECT route_id, node_index, x, y, z, speed, side, air_ms, time_ms, "
+	if ((!partFilter || !Q_stricmp(partFilter, "nodes")) &&
+		!G_ExportTrackedTable(db, qtrue, "SELECT route_id, node_index, x, y, z, speed, side, air_ms, time_ms, "
 		"side_only_pct, switch_pct, first_side, takeoff_yaw_rate, air_yaw_rate, force_jump, force_height, "
 		"speed_active, speed_level,takeoff_x,takeoff_y,takeoff_z,ground_ms "
 		"FROM LocalStrafeRouteNode ORDER BY route_id, node_index", "nodes", dbDir, pathSep, safePrefix, exportSuffix))
 		ok = qfalse;
-	if (!G_ExportTrackedTable(db, qtrue, "SELECT * FROM LocalCTFTrackSession ORDER BY id",
+	if ((!partFilter || !Q_stricmp(partFilter, "sessions")) &&
+		!G_ExportTrackedTable(db, qtrue, "SELECT * FROM LocalCTFTrackSession ORDER BY id",
 		"objective_sessions", dbDir, pathSep, safePrefix, exportSuffix))
 		ok = qfalse;
-	if (!G_ExportTrackedTable(db, qtrue, "SELECT * FROM LocalCTFTrackJourney ORDER BY id",
+	if ((!partFilter || !Q_stricmp(partFilter, "journeys")) &&
+		!G_ExportTrackedTable(db, qtrue, "SELECT * FROM LocalCTFTrackJourney ORDER BY id",
 		"objective_journeys", dbDir, pathSep, safePrefix, exportSuffix))
 		ok = qfalse;
-	if (!G_ExportTrackedTable(db, qtrue, "SELECT CASE event WHEN 1 THEN 'pickup' WHEN 2 THEN 'drop' "
+	if ((!partFilter || !Q_stricmp(partFilter, "objectives")) &&
+		!G_ExportTrackedTable(db, qtrue, "SELECT CASE event WHEN 1 THEN 'pickup' WHEN 2 THEN 'drop' "
 		"WHEN 3 THEN 'return' WHEN 4 THEN 'capture' END AS event_name,* "
 		"FROM LocalCTFObjectiveEvent ORDER BY id", "objectives", dbDir, pathSep, safePrefix, exportSuffix))
 		ok = qfalse;
-	if (!G_ExportTrackedTable(db, qtrue, "SELECT route_id, frame, time_ms, msec, forwardmove, rightmove, upmove, yaw, "
+	if ((!partFilter || !Q_stricmp(partFilter, "inputs")) &&
+		!G_ExportTrackedTable(db, qtrue, "SELECT route_id, frame, time_ms, msec, forwardmove, rightmove, upmove, yaw, "
 		"yaw_delta, x, y, z, speed, grounded, cmd_time, pitch, vel_x, vel_y, jump_held, force_jump, "
 		"speed_active, speed_level, wall_run,rolling FROM LocalStrafeRouteInput ORDER BY route_id, frame",
 		"inputs", dbDir, pathSep, safePrefix, exportSuffix))
@@ -14867,6 +15318,8 @@ void Svcmd_ExportStrafeTrack_f(void)
 	char safePrefix[64];
 	sqlite3_stmt *maps = NULL;
 	int mapCount = 0, routeCount = 0;
+	char partFilter[32] = "";
+	int firstPrefixArg = 1;
 
 	safePrefix[0] = '\0';
 	if (trap->Argc() >= 2)
@@ -14874,6 +15327,19 @@ void Svcmd_ExportStrafeTrack_f(void)
 		char token[64];
 
 		trap->Argv(1, token, sizeof(token));
+		if (!Q_stricmp(token, "routes") || !Q_stricmp(token, "nodes") ||
+			!Q_stricmp(token, "inputs") || !Q_stricmp(token, "objectives") ||
+			!Q_stricmp(token, "sessions") || !Q_stricmp(token, "journeys"))
+		{
+			Q_strncpyz(partFilter, token, sizeof(partFilter));
+			firstPrefixArg = 2;
+		}
+	}
+	if (trap->Argc() > firstPrefixArg)
+	{
+		char token[64];
+
+		trap->Argv(firstPrefixArg, token, sizeof(token));
 		G_SanitizeTrackedExportPrefix(token, safePrefix, sizeof(safePrefix));
 	}
 	if (!LOCAL_DUELTRACK_DB_PATH[0] || !G_OpenTrackedLocalDB(&db, effectiveDbPath, sizeof(effectiveDbPath)))
@@ -14887,10 +15353,12 @@ void Svcmd_ExportStrafeTrack_f(void)
 		return;
 	}
 
-	if (!G_ExportStrafeTrackTables(db, effectiveDbPath, safePrefix))
+	if (!G_ExportStrafeTrackTables(db, effectiveDbPath, safePrefix,
+		partFilter[0] ? partFilter : NULL))
 		trap->Print("exportStrafeTrack: one or more CSV exports failed; previous files were retained where possible.\n");
 
-	if (sqlite3_prepare_v2(db, "SELECT DISTINCT lower(mapname) FROM LocalStrafeRoute WHERE mapname <> ''",
+	if (!partFilter[0] &&
+		sqlite3_prepare_v2(db, "SELECT DISTINCT lower(mapname) FROM LocalStrafeRoute WHERE mapname <> ''",
 		-1, &maps, NULL) == SQLITE_OK)
 	{
 		while (sqlite3_step(maps) == SQLITE_ROW)
@@ -14909,8 +15377,13 @@ void Svcmd_ExportStrafeTrack_f(void)
 	}
 	sqlite3_finalize(maps);
 	CALL_SQLITE(close(db));
-	trap->Print("exportStrafeTrack: %i route(s) across %i map(s); reloading bot routes.\n", routeCount, mapCount);
-	BotSFJ_ReloadRouteHints();
+	if (!partFilter[0])
+	{
+		trap->Print("exportStrafeTrack: %i route(s) across %i map(s); reloading bot routes.\n", routeCount, mapCount);
+		BotSFJ_ReloadRouteHints();
+	}
+	else
+		trap->Print("exportStrafeTrack: exported %s only.\n", partFilter);
 }
 
 typedef struct
@@ -15441,11 +15914,12 @@ void Svcmd_ResetStrafeTrack_f(void)
 {
 	sqlite3 *db = NULL;
 	sqlite3_stmt *maps = NULL;
+	sqlite3_stmt *keepInsert = NULL;
 	char effectiveDbPath[MAX_OSPATH];
 	char (*mapNames)[MAX_QPATH] = NULL;
 	sqlite3_int64 *keepIds = NULL;
 	char token[32];
-	int mapCount, mapIndex = 0, keepCount = 0;
+	int mapCount, mapIndex = 0, keepCount = 0, perMapKeepCount;
 	int deletedRoutes = 0, deletedNodes = 0, deletedInputs = 0;
 	int deletedObjectives = 0, deletedJourneys = 0, deletedSessions = 0;
 	int preview = 0, purgeAll = 0, aggressive = 0, i, argIndex, result, mapKept;
@@ -15499,17 +15973,36 @@ void Svcmd_ResetStrafeTrack_f(void)
 		CALL_SQLITE(close(db));
 		return;
 	}
+	if (!purgeAll && sqlite3_exec(db,
+		"DROP TABLE IF EXISTS temp.G_StrafeTrackResetKeep;"
+		"CREATE TEMP TABLE G_StrafeTrackResetKeep(route_id INTEGER PRIMARY KEY)",
+		NULL, NULL, NULL) != SQLITE_OK)
+	{
+		trap->Print("resetstrafetrack failed: unable to create bounded route keeper set.\n");
+		CALL_SQLITE(close(db));
+		return;
+	}
 	if (mapCount > 0)
 	{
 		mapNames = (char (*)[MAX_QPATH])malloc((size_t)mapCount * sizeof(*mapNames));
 		if (!purgeAll)
-			keepIds = (sqlite3_int64 *)malloc((size_t)mapCount * STRAFETRACK_EXPORT_CANDIDATES *
-				sizeof(*keepIds));
+			keepIds = (sqlite3_int64 *)malloc(STRAFETRACK_EXPORT_CANDIDATES * sizeof(*keepIds));
 		if (!mapNames || (!purgeAll && !keepIds) ||
 			sqlite3_prepare_v2(db, "SELECT DISTINCT lower(mapname) FROM LocalStrafeRoute "
 				"WHERE mapname <> '' ORDER BY lower(mapname)", -1, &maps, NULL) != SQLITE_OK)
 		{
 			trap->Print("resetstrafetrack failed: unable to allocate map list or route keeper set.\n");
+			sqlite3_finalize(maps);
+			free(mapNames);
+			free(keepIds);
+			CALL_SQLITE(close(db));
+			return;
+		}
+		if (!purgeAll && sqlite3_prepare_v2(db,
+			"INSERT OR IGNORE INTO temp.G_StrafeTrackResetKeep(route_id) VALUES (?)",
+			-1, &keepInsert, NULL) != SQLITE_OK)
+		{
+			trap->Print("resetstrafetrack failed: unable to prepare bounded route keeper set.\n");
 			sqlite3_finalize(maps);
 			free(mapNames);
 			free(keepIds);
@@ -15525,6 +16018,9 @@ void Svcmd_ResetStrafeTrack_f(void)
 			{
 				trap->Print("resetstrafetrack failed: unsafe map name in route database; no rows were changed.\n");
 				sqlite3_finalize(maps);
+				sqlite3_finalize(keepInsert);
+				sqlite3_exec(db, "DROP TABLE IF EXISTS temp.G_StrafeTrackResetKeep",
+					NULL, NULL, NULL);
 				free(mapNames);
 				free(keepIds);
 				CALL_SQLITE(close(db));
@@ -15534,17 +16030,40 @@ void Svcmd_ResetStrafeTrack_f(void)
 			mapKept = 0;
 			if (!purgeAll)
 			{
+				perMapKeepCount = 0;
 				mapKept = G_StrafeTrackSelectResetKeep(db, mapNames[mapIndex],
-					&keepIds[keepCount], STRAFETRACK_EXPORT_CANDIDATES,
+					keepIds, STRAFETRACK_EXPORT_CANDIDATES,
 					aggressive ? qtrue : qfalse);
 				if (mapKept < 0)
 				{
 					trap->Print("resetstrafetrack failed: unable to rank route keeper set.\n");
 					sqlite3_finalize(maps);
+					sqlite3_finalize(keepInsert);
+					sqlite3_exec(db, "DROP TABLE IF EXISTS temp.G_StrafeTrackResetKeep",
+						NULL, NULL, NULL);
 					free(mapNames);
 					free(keepIds);
 					CALL_SQLITE(close(db));
 					return;
+				}
+				perMapKeepCount = mapKept;
+				for (i = 0; i < perMapKeepCount; i++)
+				{
+					sqlite3_reset(keepInsert);
+					sqlite3_clear_bindings(keepInsert);
+					sqlite3_bind_int64(keepInsert, 1, keepIds[i]);
+					if (sqlite3_step(keepInsert) != SQLITE_DONE)
+					{
+						trap->Print("resetstrafetrack failed: unable to store bounded route keeper set.\n");
+						sqlite3_finalize(maps);
+						sqlite3_finalize(keepInsert);
+						sqlite3_exec(db, "DROP TABLE IF EXISTS temp.G_StrafeTrackResetKeep",
+							NULL, NULL, NULL);
+						free(mapNames);
+						free(keepIds);
+						CALL_SQLITE(close(db));
+						return;
+					}
 				}
 			}
 			keepCount += mapKept;
@@ -15552,9 +16071,13 @@ void Svcmd_ResetStrafeTrack_f(void)
 		}
 		sqlite3_finalize(maps);
 		maps = NULL;
+		sqlite3_finalize(keepInsert);
+		keepInsert = NULL;
 		if (mapIndex != mapCount || result != SQLITE_DONE)
 		{
 			trap->Print("resetstrafetrack failed: unable to enumerate route maps.\n");
+			sqlite3_exec(db, "DROP TABLE IF EXISTS temp.G_StrafeTrackResetKeep",
+				NULL, NULL, NULL);
 			free(mapNames);
 			free(keepIds);
 			CALL_SQLITE(close(db));
@@ -15565,8 +16088,11 @@ void Svcmd_ResetStrafeTrack_f(void)
 		result = G_ResetAllStrafeTrackData(db, preview, &deletedRoutes, &deletedNodes,
 			&deletedInputs, &deletedObjectives, &deletedJourneys, &deletedSessions);
 	else
-		result = G_ResetStrafeTrackData(db, keepIds, keepCount, preview,
+		result = G_ResetStrafeTrackDataFromKeepTable(db, preview,
 			&deletedRoutes, &deletedNodes, &deletedInputs);
+	if (!purgeAll)
+		sqlite3_exec(db, "DROP TABLE IF EXISTS temp.G_StrafeTrackResetKeep",
+			NULL, NULL, NULL);
 	if (result != SQLITE_OK)
 	{
 		G_TrackedDBError("resetstrafetrack transaction", db, result);
@@ -15604,7 +16130,7 @@ void Svcmd_ResetStrafeTrack_f(void)
 			if (G_StrafeTrackWriteRouteFile(db, mapNames[i], qfalse) < 0)
 				failedFiles++;
 		BotSFJ_ReloadRouteHints();
-		if (!G_ExportStrafeTrackTables(db, effectiveDbPath, ""))
+		if (!G_ExportStrafeTrackTables(db, effectiveDbPath, "", NULL))
 			trap->Print("resetstrafetrack: cleanup committed, but some CSV exports could not be refreshed; run exportStrafeTrack after resolving the reported errors.\n");
 		if (purgeAll)
 			trap->Print("resetstrafetrack all: removed %i route(s), %i node(s), %i input row(s), %i objective event(s), %i journey(s), and %i session(s). Duel tracking, learned data, route outcomes, and hand-authored botroute blocks were preserved.\n",

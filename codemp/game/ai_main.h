@@ -569,6 +569,7 @@ typedef struct bot_state_s
 	int					duelOfferHoldUntil; // -3/-4/-5: stay passive while a bot-issued duel offer is pending
 	int					duelOfferTargetNum; // client the pending offer was made to
 	int					duelOfferHoldHealth; // health when the offer was made (heavy damage cancels the hold)
+	int					duelSaberStyleChangeTime;
 	int					duelPrepareTarget;
 	int					duelPrepareSince;
 	int					duelPrepareUntil;
@@ -576,6 +577,8 @@ typedef struct bot_state_s
 	int					duelPrepareBlockedUntil;
 	vec3_t				duelPrepareStartAngles;
 	vec3_t				duelPrepareAimAngles;
+	vec3_t				stuckCheckOrigin;
+	int					stuckCheckSince;
 	int					humanDuelTypePref; // last duel type a human offered this bot: 0 none, 1 saber, 2 force
 	int					duelStalemateOtherNum; // -4: bot we are idling next to without a duel
 	int					duelStalemateSince; // level.time the stalemate started

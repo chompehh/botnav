@@ -64,6 +64,59 @@ BOOST_AUTO_TEST_CASE(first_force_loss_requests_advice_but_other_outcomes_do_not)
 	BOOST_CHECK_EQUAL(session.forceLosses, 1);
 }
 
+BOOST_AUTO_TEST_CASE(account_hints_are_ordered_then_repeat_randomly_at_reduced_frequency)
+{
+	sqlite3 *db = NULL;
+	int hintIndex = 0, randomHint = 0, i;
+
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	for (i = 0; i < 4; i++)
+	{
+		BOOST_CHECK_EQUAL(G_DuelHintRecordDuel(db, "account", 1, 5,
+			&hintIndex, &randomHint), SQLITE_OK);
+		BOOST_CHECK_EQUAL(hintIndex, 0);
+		BOOST_CHECK_EQUAL(randomHint, 0);
+	}
+	BOOST_CHECK_EQUAL(G_DuelHintRecordDuel(db, "account", 1, 5,
+		&hintIndex, &randomHint), SQLITE_OK);
+	BOOST_CHECK_EQUAL(hintIndex, 1);
+	BOOST_CHECK_EQUAL(randomHint, 0);
+	BOOST_CHECK_EQUAL(G_DuelHintMarkDelivered(db, "account", 1, hintIndex), SQLITE_OK);
+	for (i = 0; i < 19; i++)
+	{
+		int j;
+		for (j = 0; j < 5; j++)
+			BOOST_CHECK_EQUAL(G_DuelHintRecordDuel(db, "account", 1, 5,
+				&hintIndex, &randomHint), SQLITE_OK);
+		BOOST_CHECK_EQUAL(hintIndex, i + 2);
+		BOOST_CHECK_EQUAL(randomHint, 0);
+		BOOST_CHECK_EQUAL(G_DuelHintMarkDelivered(db, "account", 1, hintIndex), SQLITE_OK);
+	}
+	for (i = 0; i < 3; i++)
+	{
+		BOOST_CHECK_EQUAL(G_DuelHintRecordDuel(db, "account", 1, 5,
+			&hintIndex, &randomHint), SQLITE_OK);
+		BOOST_CHECK_EQUAL(randomHint, 0);
+	}
+	BOOST_CHECK_EQUAL(G_DuelHintRecordDuel(db, "account", 1, 5,
+		&hintIndex, &randomHint), SQLITE_OK);
+	BOOST_CHECK_EQUAL(hintIndex, 0);
+	BOOST_CHECK_EQUAL(randomHint, 1);
+	BOOST_CHECK_EQUAL(G_DuelHintMarkDelivered(db, "account", 1, 0), SQLITE_OK);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
+BOOST_AUTO_TEST_CASE(tutorial_prompt_answers_are_strict_and_case_insensitive)
+{
+	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer("yes"), 1);
+	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer("Y"), 1);
+	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer("No"), -1);
+	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer("n"), -1);
+	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer("yesterday"), 0);
+	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer("maybe"), 0);
+	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer(NULL), 0);
+}
+
 BOOST_AUTO_TEST_CASE(stored_experience_survives_session_reset)
 {
 	sqlite3 *db = NULL;

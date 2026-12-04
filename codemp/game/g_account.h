@@ -895,6 +895,73 @@ static inline int G_ResetStrafeTrackData(sqlite3 *db,
 	return SQLITE_OK;
 }
 
+static inline int G_ResetStrafeTrackDataFromKeepTable(sqlite3 *db, int preview,
+	int *deletedRoutes, int *deletedNodes, int *deletedInputs)
+{
+	static const char *const tables[] = {
+		"LocalStrafeRoute", "LocalStrafeRouteNode", "LocalStrafeRouteInput"
+	};
+	static const char *const deleteSql[] = {
+		"DELETE FROM main.LocalStrafeRouteInput WHERE NOT EXISTS "
+			"(SELECT 1 FROM temp.G_StrafeTrackResetKeep k WHERE k.route_id=LocalStrafeRouteInput.route_id)",
+		"DELETE FROM main.LocalStrafeRouteNode WHERE NOT EXISTS "
+			"(SELECT 1 FROM temp.G_StrafeTrackResetKeep k WHERE k.route_id=LocalStrafeRouteNode.route_id)",
+		"DELETE FROM main.LocalStrafeRoute WHERE NOT EXISTS "
+			"(SELECT 1 FROM temp.G_StrafeTrackResetKeep k WHERE k.route_id=LocalStrafeRoute.id)"
+	};
+	sqlite3_stmt *stmt = NULL;
+	int result = SQLITE_OK, i;
+	int *deleted[] = { deletedRoutes, deletedNodes, deletedInputs };
+
+	if (!db || !deletedRoutes || !deletedNodes || !deletedInputs ||
+		sqlite3_get_autocommit(db) == 0)
+		return SQLITE_MISUSE;
+	*deletedRoutes = *deletedNodes = *deletedInputs = 0;
+	if (preview)
+	{
+		for (i = 0; i < 3 && result == SQLITE_OK; i++)
+		{
+			char sql[256];
+			const char *idColumn = i == 0 ? "id" : "route_id";
+
+			sqlite3_snprintf(sizeof(sql), sql,
+				"SELECT COUNT(*) FROM main.%s r WHERE NOT EXISTS "
+				"(SELECT 1 FROM temp.G_StrafeTrackResetKeep k WHERE k.route_id=r.%s)",
+				tables[i], idColumn);
+			result = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+			if (result == SQLITE_OK)
+			{
+				result = sqlite3_step(stmt);
+				if (result == SQLITE_ROW)
+				{
+					*deleted[i] = sqlite3_column_int(stmt, 0);
+					result = SQLITE_OK;
+				}
+			}
+			sqlite3_finalize(stmt);
+			stmt = NULL;
+		}
+		return result;
+	}
+
+	result = sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL);
+	for (i = 0; result == SQLITE_OK && i < 3; i++)
+	{
+		result = sqlite3_exec(db, deleteSql[i], NULL, NULL, NULL);
+		if (result == SQLITE_OK)
+			*deleted[2 - i] = sqlite3_changes(db);
+	}
+	if (result == SQLITE_OK)
+		result = sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
+	if (result != SQLITE_OK)
+	{
+		if (!sqlite3_get_autocommit(db))
+			sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+		*deletedRoutes = *deletedNodes = *deletedInputs = 0;
+	}
+	return result;
+}
+
 static inline int G_ResetAllStrafeTrackData(sqlite3 *db, int preview,
 	int *deletedRoutes, int *deletedNodes, int *deletedInputs,
 	int *deletedObjectives, int *deletedJourneys, int *deletedSessions)

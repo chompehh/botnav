@@ -1941,6 +1941,8 @@ void G_RecordTrackedDuelDecision(gentity_t *self, gentity_t *enemy, int amount, 
 void G_RecordTutorialHeal(gentity_t *self);
 void G_RecordTutorialFlipKick(gentity_t *self);
 void G_ProcessBotTutorialQueue(gentity_t *ent);
+qboolean G_HandleBotPromptReply(gentity_t *player, const char *reply);
+qboolean G_IsBotChatMuted(int clientNum);
 void G_ClearTrackedDuelIfMismatched(gentity_t *ent, gentity_t *opponent);
 void G_ClearTrackedDuelClientState(int clientNum);
 void G_StartTrackedArcadeCombat(gentity_t *ent);

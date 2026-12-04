@@ -49,10 +49,10 @@ BOOST_AUTO_TEST_CASE(productive_saber_pressure_requires_damage_without_catastrop
 
 BOOST_AUTO_TEST_CASE(duel_preparation_waits_until_aim_is_settled)
 {
-	BOOST_CHECK(!NewBotAI_DuelPreparationReady(249, 0.0f, 0.0f));
-	BOOST_CHECK(!NewBotAI_DuelPreparationReady(250, 5.0f, 0.0f));
-	BOOST_CHECK(!NewBotAI_DuelPreparationReady(250, 0.0f, -5.0f));
-	BOOST_CHECK(NewBotAI_DuelPreparationReady(250, -4.9f, 4.9f));
+	BOOST_CHECK(!NewBotAI_DuelPreparationReady(99, 0.0f, 0.0f));
+	BOOST_CHECK(!NewBotAI_DuelPreparationReady(100, 5.0f, 0.0f));
+	BOOST_CHECK(!NewBotAI_DuelPreparationReady(100, 0.0f, -5.0f));
+	BOOST_CHECK(NewBotAI_DuelPreparationReady(100, -4.9f, 4.9f));
 }
 
 BOOST_AUTO_TEST_CASE(approach_kicks_without_overriding_defense)
@@ -113,7 +113,8 @@ BOOST_AUTO_TEST_CASE( soak_prioritizes_untested_and_recent_nonlethal_failures )
 BOOST_AUTO_TEST_CASE( human_duel_crowding_counts_only_recent_matching_attempts )
 {
 	BOOST_CHECK(NewBotAI_RecentDuelAttempt(1, 1, 3000, 0));
-	BOOST_CHECK(!NewBotAI_RecentDuelAttempt(1, 1, 3001, 0));
+	BOOST_CHECK(NewBotAI_RecentDuelAttempt(1, 1, 5000, 0));
+	BOOST_CHECK(!NewBotAI_RecentDuelAttempt(1, 1, 5001, 0));
 	BOOST_CHECK(!NewBotAI_RecentDuelAttempt(1, 2, 3000, 0));
 	BOOST_CHECK(!NewBotAI_RecentDuelAttempt(0, 0, 1, 0));
 	BOOST_CHECK(!NewBotAI_RecentDuelAttempt(1, 1, 10, 11));
@@ -2648,6 +2649,9 @@ BOOST_AUTO_TEST_CASE( approach_aim_is_held_off_centre )
 	BOOST_CHECK_CLOSE( NewBotAI_GetApproachAimOffset( 10.0f, 150.0f, -1 ), -NEWBOTAI_APPROACH_AIM_MAX_OFFSET, 0.01f );
 	BOOST_CHECK_SMALL( NewBotAI_GetApproachAimOffset( 10.0f, 40.0f, 1 ), 0.01f );
 	BOOST_CHECK_SMALL( NewBotAI_GetApproachAimOffset( 10.0f, 600.0f, 1 ), 0.01f );
+	BOOST_CHECK_SMALL( NewBotAI_GetDuelApproachAimOffset( 0, 10.0f, 150.0f, 1 ), 0.01f );
+	BOOST_CHECK_CLOSE( NewBotAI_GetDuelApproachAimOffset( 1, 10.0f, 150.0f, 1 ),
+		NEWBOTAI_APPROACH_AIM_MAX_OFFSET, 0.01f );
 }
 
 BOOST_AUTO_TEST_CASE( saber_throw_is_held_through_first_pass )
@@ -3202,6 +3206,32 @@ BOOST_AUTO_TEST_CASE( saber_duel_mode_preserves_force_mode_behavior_and_preferen
 	BOOST_CHECK_EQUAL( NewBotAI_DuelOfferType(-5, 0, 2), 1 );
 	BOOST_CHECK_EQUAL( NewBotAI_DuelOfferType(-4, 0, 1), 0 );
 	BOOST_CHECK_EQUAL( NewBotAI_DuelOfferType(-5, 1, 2), 0 );
+}
+
+BOOST_AUTO_TEST_CASE( duel_target_search_expands_when_humans_are_overchallenged )
+{
+	BOOST_CHECK(NewBotAI_ExpandDuelTargetSearch(-4, 1));
+	BOOST_CHECK(NewBotAI_ExpandDuelTargetSearch(-5, 1));
+	BOOST_CHECK(!NewBotAI_ExpandDuelTargetSearch(-3, 1));
+	BOOST_CHECK(!NewBotAI_ExpandDuelTargetSearch(-4, 0));
+}
+
+BOOST_AUTO_TEST_CASE( duel_style_selection_respects_matchup_and_combo_phase )
+{
+	BOOST_CHECK_EQUAL(NewBotAI_DuelStyleTarget(1, 2, 0), 3);
+	BOOST_CHECK_EQUAL(NewBotAI_DuelStyleTarget(2, 2, 1), 1);
+	BOOST_CHECK_EQUAL(NewBotAI_DuelStyleTarget(1, 3, 0), 2);
+	BOOST_CHECK_EQUAL(NewBotAI_DuelStyleTarget(3, 3, 1), 1);
+	BOOST_CHECK_EQUAL(NewBotAI_DuelStyleTarget(3, 1, 0), 2);
+}
+
+BOOST_AUTO_TEST_CASE( stuck_bot_recovery_requires_a_full_motionless_minute )
+{
+	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(60000, 0, 0.0f));
+	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(60999, 1000, 0.0f));
+	BOOST_CHECK(BotNav_StuckBotRecoveryDue(61000, 1000, 0.0f));
+	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(61000, 1000, 33.0f));
+	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(999, 1000, 0.0f));
 }
 
 BOOST_AUTO_TEST_CASE( unattended_saber_soak_relaxes_only_bot_duel_gates )
