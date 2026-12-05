@@ -30,6 +30,7 @@
 	g_tweakForce		0	//Configured with /tweakForce command.
 	g_forceInputDebug	0	//1=Server-console force input diagnostics, limited to one message/client/second. 0=off.
 	g_inputBufferMs	0	//Optional human generic push/pull input buffer in ms (max 250); 0=off.
+	g_inputDebug	0	//Player input trace. 1=players may use /inputdebug for their own console, 2=also log every human to the server log.
 	g_fixSaberInGrip	0	//1=Grip does not turn off lightsaber. 2=Same as 1 and also target can toggle lightsaber in grip. 3=Same as 2 and also target can switch saberstyle in grip.
 	g_fixLightning		0	//1=Lightning gives forcepoints to target. 2=Same as 1 with reduced damage. 3=Same as 2 with no melee bonus.
 	g_fixGetups			0  //1=Allow grip during knockdown recovery. 2=Allow grip/push/pull during knockdown recovery.

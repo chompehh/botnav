@@ -28648,18 +28648,21 @@ static void NewBotAI_ApplyPassiveEtiquette(bot_state_t *bs, bot_input_t *bi, int
 	gentity_t *partner;
 	float partnerDist = -1.0f, targetDist = -1.0f;
 	int selfMeditating, recentlyHurt, action, delay = 0;
+	/* Objective and team modes have no room for a meditation break. */
+	const int meditate = passive && !JVM_IsFlagMode(level.gametype) &&
+		level.gametype != GT_TEAM && level.gametype != GT_ARCADE;
 
 	bs->passiveMeditateAction = NEWBOTAI_MEDITATE_NONE;
 	selfMeditating = NewBotAI_ClientMeditating(self);
 	recentlyHurt = bs->lastHurtTime > level.time - 3000;
-	partner = passive ? NewBotAI_PassiveMeditatingNeighbour(bs, &partnerDist) : NULL;
-	if (passive && !recentlyHurt && (partner != NULL) != bs->passiveMeditatePartnerPresent)
+	partner = meditate ? NewBotAI_PassiveMeditatingNeighbour(bs, &partnerDist) : NULL;
+	if (meditate && !recentlyHurt && (partner != NULL) != bs->passiveMeditatePartnerPresent)
 		delay = Q_irand(
 			NEWBOTAI_PASSIVE_MEDITATE_REACTION_MIN_MS, NEWBOTAI_PASSIVE_MEDITATE_REACTION_MAX_MS);
-	NewBotAI_PassiveMeditateReaction(passive, recentlyHurt, partner != NULL, level.time, delay,
+	NewBotAI_PassiveMeditateReaction(meditate, recentlyHurt, partner != NULL, level.time, delay,
 		&bs->passiveMeditatePartnerPresent, &bs->passiveMeditateStartUntil,
 		&bs->passiveMeditateLingerUntil);
-	action = NewBotAI_PassiveMeditateAction(passive,
+	action = NewBotAI_PassiveMeditateAction(meditate,
 		partner != NULL && (selfMeditating || bs->passiveMeditateStartUntil <= level.time), partnerDist,
 		selfMeditating, bs->passiveMeditateLingerUntil > level.time, recentlyHurt);
 	bs->passiveMeditateAction = action;
@@ -34750,13 +34753,16 @@ static qboolean NewBotAI_CheckStuckRespawn(bot_state_t *bs)
 	}
 	VectorSubtract(ent->client->ps.origin, bs->stuckCheckOrigin, delta);
 	distance = VectorLength(delta);
-	if (bs->stuckCheckSince <= 0 || distance > 32.0f)
+	/* Meditating is a deliberate wait, never a reason to respawn. */
+	if (bs->stuckCheckSince <= 0 || distance > 32.0f ||
+		bs->passiveMeditateAction != NEWBOTAI_MEDITATE_NONE || NewBotAI_ClientMeditating(ent))
 	{
 		bs->stuckCheckSince = level.time;
 		VectorCopy(ent->client->ps.origin, bs->stuckCheckOrigin);
 		return qfalse;
 	}
-	if (!BotNav_StuckBotRecoveryDue(level.time, bs->stuckCheckSince, distance))
+	if (!BotNav_StuckBotRecoveryDue(level.time, bs->stuckCheckSince, distance,
+		BotHasConnectedHumans()))
 		return qfalse;
 
 	bs->stuckCheckSince = level.time;

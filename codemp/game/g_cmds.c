@@ -2655,6 +2655,17 @@ static void Cmd_Tutorial_f(gentity_t *ent) {
 	G_StartBotTutorial(ent);
 }
 
+static void Cmd_InputDebug_f(gentity_t *ent) {
+	if (g_inputDebug.integer <= 0) {
+		trap->SendServerCommand(ent->s.number, "print \"Input tracing is disabled on this server (g_inputDebug 0).\n\"");
+		return;
+	}
+	ent->client->pers.inputDebug = !ent->client->pers.inputDebug;
+	trap->SendServerCommand(ent->s.number, va("print \"Input trace %s.%s\n\"",
+		ent->client->pers.inputDebug ? "^2on^7" : "^1off^7",
+		ent->client->pers.inputDebug ? " Each line shows the server's view of a press, release or force/duel command and why it did or did not happen." : ""));
+}
+
 static void Cmd_Clansay_f( gentity_t *ent ) {
 	char *p = NULL;
 
@@ -4587,6 +4598,7 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 {
 	int targetNum;
 
+	ent->client->inputDebugReason = "g_privateDuel 0";
 	if (!g_privateDuel.integer)
 		return;
 
@@ -4597,41 +4609,56 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 			trap->SendServerCommand( ent-g_entities, va("print \"%s\n\"", G_GetStringEdString("MP_SVGAME", "NODUEL_GAMETYPE")) );
 		else
 			trap->SendServerCommand(ent-g_entities, "print \"This gametype does not support gun dueling.\n\"");
+		ent->client->inputDebugReason = "gametype";
 		return;
 	}
 
+	ent->client->inputDebugReason = "own duel request still locked (2s after offering)";
 	if (ent->client->ps.duelTime >= level.time)
 		return;
 
+	ent->client->inputDebugReason = "gun duel in JOM";
 	if (level.gametype == GT_JOM && dueltype > 1)
 		return;
 
 	if ((dueltype == 0 || dueltype == 1) && ent->client->ps.weapon != WP_SABER &&
 		!(JVM_DuelAllowsGuns(level.gametype, dueltype) &&
 		 JVM_ReplicatedClass(ent->client->ps.stats[STAT_RESTRICTIONS]) == JVM_MERC))
+	{
+		ent->client->inputDebugReason = "not holding a saber";
 		return;
+	}
 
 	if ((dueltype == 0 || dueltype == 1) && (ent->client->ps.stats[STAT_HOLDABLE_ITEMS] & (1 << HI_JETPACK)))//JAPRO - Disallow jetpack in NF,FF duels?
+	{
+		ent->client->inputDebugReason = "jetpack";
 		return;
+	}
 
+	ent->client->inputDebugReason = "saber thrown";
 	if (ent->client->ps.saberInFlight)
 		return;
 
+	ent->client->inputDebugReason = "spectator";
 	if (ent->client->sess.sessionTeam == TEAM_SPECTATOR) // Does this stop spectating someone and challenging them to a duel?
 		return;
 
+	ent->client->inputDebugReason = "knocked down";
 	if (ent->client->ps.forceHandExtend == HANDEXTEND_KNOCKDOWN)
 		return;
 
+	ent->client->inputDebugReason = "carrying a flag";
 	if (ent->client->ps.powerups[PW_NEUTRALFLAG])
 		return;
 	if (JVM_IsCTFMode(level.gametype) &&
 		(ent->client->ps.powerups[PW_REDFLAG] || ent->client->ps.powerups[PW_BLUEFLAG]))
 		return;
 
+	ent->client->inputDebugReason = "already in a duel";
 	if (ent->client->ps.duelInProgress)
 		return;
 
+	ent->client->inputDebugReason = "race mode";
 	if (ent->client->sess.raceMode)
 		return;
 
@@ -4641,6 +4668,7 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 #endif
 
 	targetNum = G_DuelTraceTarget(ent);
+	ent->client->inputDebugReason = "duel trace hit no player (256u from origin along view)";
 	if (targetNum != ENTITYNUM_NONE)
 	{
 		gentity_t *challenged = &g_entities[targetNum];
@@ -4653,19 +4681,25 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 			   JVM_ReplicatedClass(challenged->client->ps.stats[STAT_RESTRICTIONS]) == JVM_MERC)) || challenged->client->ps.duelInProgress ||
 			challenged->client->ps.saberInFlight)
 		{
+			ent->client->inputDebugReason = "target cannot duel (dead, weapon, saber thrown or already dueling)";
 			return;
 		}
 
 		if (BG_IsTeamGame(level.gametype) && OnSameTeam(ent, challenged))
 		{
+			ent->client->inputDebugReason = "target is a teammate";
 			return;
 		}
 		if (JVM_IsCTFMode(level.gametype) &&
 			(challenged->client->ps.powerups[PW_REDFLAG] ||
 			 challenged->client->ps.powerups[PW_BLUEFLAG] ||
 			 challenged->client->ps.powerups[PW_NEUTRALFLAG]))
+		{
+			ent->client->inputDebugReason = "target carries a flag";
 			return;
+		}
 
+		ent->client->inputDebugReason = NULL;
 		ent->client->ps.forceHandExtend = HANDEXTEND_DUELCHALLENGE;
 		ent->client->ps.forceHandExtendTime = level.time + 1000; //Moved this up here
 
@@ -9414,6 +9448,7 @@ command_t commands[] = {
 	{ "yes",				Cmd_BotYes_f,				0 },
 	{ "no",					Cmd_BotNo_f,				0 },
 	{ "tutorial",			Cmd_Tutorial_f,				0 },
+	{ "inputdebug",			Cmd_InputDebug_f,			0 },
 
 	{ "callteamvote",		Cmd_CallTeamVote_f,			CMD_NOINTERMISSION },
 	{ "callvote",			Cmd_CallVote_f,				CMD_NOINTERMISSION },

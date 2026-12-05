@@ -2770,9 +2770,16 @@ static inline int NewBotAI_DuelStyleTarget(int currentStyle, int enemyStyle,
 	return currentStyle;
 }
 
-static inline int BotNav_StuckBotRecoveryDue(int now, int since, float distance)
+/* Motionless bots respawn after a minute on bot-only (soak) servers, but get
+ * fifteen minutes while humans are on so waiting or idling bots stay put. */
+#define BOTNAV_STUCK_RECOVERY_SOLO_MS 60000
+#define BOTNAV_STUCK_RECOVERY_HUMANS_MS 900000
+
+static inline int BotNav_StuckBotRecoveryDue(int now, int since, float distance, int humansPresent)
 {
-	return since > 0 && now >= since && now - since >= 60000 && distance <= 32.0f;
+	const int limit = humansPresent ? BOTNAV_STUCK_RECOVERY_HUMANS_MS : BOTNAV_STUCK_RECOVERY_SOLO_MS;
+
+	return since > 0 && now >= since && now - since >= limit && distance <= 32.0f;
 }
 
 static inline int NewBotAI_UnattendedSaberSoak(int soak, int mode, int humanConnected)

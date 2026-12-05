@@ -1514,6 +1514,8 @@ void ForceTeamForceReplenish( gentity_t *self )
 static void WP_ForceInputDiagnostic(gentity_t *self, int power, const char *result,
 	int target, int samples)
 {
+	if (self && self->client)
+		self->client->inputDebugReason = result;
 	if (!g_forceInputDebug.integer || !self || !self->client ||
 		self->s.number >= MAX_CLIENTS ||
 		self->client->forceInputDebugTime > level.time)
@@ -5237,6 +5239,7 @@ int WP_DoSpecificPower( gentity_t *self, usercmd_t *ucmd, forcePowers_t forcepow
 		powerSucceeded = 0; //always 0 for nonhold powers
 		if (self->client->ps.fd.forceButtonNeedRelease && !(self->r.svFlags & SVF_BOT))
 		{ //need to release before we can use nonhold powers again
+			self->client->inputDebugReason = "release-latch";
 			break;
 		}
 		ForceThrow(self, qfalse);
@@ -5251,6 +5254,7 @@ int WP_DoSpecificPower( gentity_t *self, usercmd_t *ucmd, forcePowers_t forcepow
 		powerSucceeded = 0; //always 0 for nonhold powers
 		if (self->client->ps.fd.forceButtonNeedRelease)
 		{ //need to release before we can use nonhold powers again
+			self->client->inputDebugReason = "release-latch";
 			break;
 		}
 		ForceThrow(self, qtrue);
@@ -5338,6 +5342,16 @@ int WP_DoSpecificPower( gentity_t *self, usercmd_t *ucmd, forcePowers_t forcepow
 	return powerSucceeded;
 }
 
+/* Log a held force input only when its outcome changes, so holding a button
+ * shows "rejected: insufficient-force" once and then "cast" when it fires. */
+static void WP_InputDebugHold(gentity_t *self, const char *input, const char *result)
+{
+	if (self->client->inputDebugHoldResult && !Q_stricmp(self->client->inputDebugHoldResult, result))
+		return;
+	self->client->inputDebugHoldResult = result;
+	G_InputDebugTrace(self, "%s %s", input, result);
+}
+
 /* Acquisition belongs to resolved usercmds; ongoing power updates and
  * regeneration remain frame-driven in WP_ForcePowersUpdate. */
 void WP_ForceInputUpdate(gentity_t *self, usercmd_t *ucmd)
@@ -5361,6 +5375,7 @@ void WP_ForceInputUpdate(gentity_t *self, usercmd_t *ucmd)
 	 * frame's replicated restrictions or force ranks. */
 	G_JVMApplyClass(self, qfalse);
 	selected = self->client->ps.fd.forcePowerSelected;
+	self->client->inputDebugReason = NULL;
 	gripHeld = (ucmd->buttons & BUTTON_FORCEGRIP) ||
 		((ucmd->buttons & BUTTON_FORCEPOWER) && selected == FP_GRIP);
 	if (!(ucmd->buttons & BUTTON_FORCEPOWER))
@@ -5393,7 +5408,30 @@ void WP_ForceInputUpdate(gentity_t *self, usercmd_t *ucmd)
 		(selected == FP_PUSH || selected == FP_PULL) &&
 		BG_CanUseFPNow(level.gametype, &self->client->ps, level.time, selected))
 	{
+		const int oldCooldown = self->client->ps.powerups[PW_DISINT_4];
+
+		self->client->inputDebugReason = NULL;
 		WP_DoSpecificPower(self, ucmd, (forcePowers_t)selected);
+		if (G_InputDebugActive(self))
+			WP_InputDebugHold(self, selected == FP_PULL ? "+useforce pull" : "+useforce push",
+				G_ForceThrowStarted(oldCooldown, self->client->ps.powerups[PW_DISINT_4], level.time) ?
+				"cast" : self->client->inputDebugReason ? self->client->inputDebugReason : "no cast");
+	}
+	else if ((ucmd->buttons & BUTTON_FORCEPOWER) && (selected == FP_PUSH || selected == FP_PULL) &&
+		G_InputDebugActive(self))
+	{
+		WP_InputDebugHold(self, selected == FP_PULL ? "+useforce pull" : "+useforce push",
+			"cannot use force now");
+	}
+	else if (gripHeld && G_InputDebugActive(self))
+	{
+		WP_InputDebugHold(self, "grip",
+			(self->client->ps.fd.forcePowersActive & (1 << FP_GRIP)) ? "holding target" :
+			self->client->inputDebugReason ? self->client->inputDebugReason : "no target");
+	}
+	else if (!(ucmd->buttons & (BUTTON_FORCEPOWER | BUTTON_FORCEGRIP)))
+	{
+		self->client->inputDebugHoldResult = NULL;
 	}
 }
 

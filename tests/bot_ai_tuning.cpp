@@ -3248,13 +3248,68 @@ BOOST_AUTO_TEST_CASE( duel_style_selection_respects_matchup_and_combo_phase )
 	BOOST_CHECK_EQUAL(NewBotAI_DuelStyleTarget(3, 1, 0), 2);
 }
 
-BOOST_AUTO_TEST_CASE( stuck_bot_recovery_requires_a_full_motionless_minute )
+BOOST_AUTO_TEST_CASE( stuck_bot_recovery_waits_a_minute_alone_and_fifteen_with_humans )
 {
-	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(60000, 0, 0.0f));
-	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(60999, 1000, 0.0f));
-	BOOST_CHECK(BotNav_StuckBotRecoveryDue(61000, 1000, 0.0f));
-	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(61000, 1000, 33.0f));
-	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(999, 1000, 0.0f));
+	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(60000, 0, 0.0f, 0));
+	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(60999, 1000, 0.0f, 0));
+	BOOST_CHECK(BotNav_StuckBotRecoveryDue(61000, 1000, 0.0f, 0));
+	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(61000, 1000, 33.0f, 0));
+	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(999, 1000, 0.0f, 0));
+	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(61000, 1000, 0.0f, 1));
+	BOOST_CHECK(!BotNav_StuckBotRecoveryDue(900999, 1000, 0.0f, 1));
+	BOOST_CHECK(BotNav_StuckBotRecoveryDue(901000, 1000, 0.0f, 1));
+}
+
+BOOST_AUTO_TEST_CASE( discarded_usercmd_inputs_carry_to_the_next_command )
+{
+	const int force = 1, grip = 2;
+	g_input_carry_t carry;
+	int buttons, generic, released;
+
+	memset(&carry, 0, sizeof(carry));
+	carry.lastButtons = force;
+	/* Release and re-press while the release command was discarded. */
+	G_InputCarryDrop(&carry, 0, 0, 1000, force | grip);
+	buttons = force;
+	generic = 0;
+	released = G_InputCarryApply(&carry, &buttons, &generic, 1004, force | grip);
+	BOOST_CHECK_EQUAL(released, force);
+	BOOST_CHECK_EQUAL(buttons, force);
+
+	/* A tap seen only in a discarded command still reaches the server once. */
+	G_InputCarryDrop(&carry, force | grip, 7, 2000, force | grip);
+	buttons = force;
+	generic = 0;
+	released = G_InputCarryApply(&carry, &buttons, &generic, 2004, force | grip);
+	BOOST_CHECK_EQUAL(buttons, force | grip);
+	BOOST_CHECK_EQUAL(generic, 7);
+	BOOST_CHECK_EQUAL(released, 0);
+	buttons = force;
+	generic = 0;
+	G_InputCarryApply(&carry, &buttons, &generic, 2008, force | grip);
+	BOOST_CHECK_EQUAL(buttons, force);
+	BOOST_CHECK_EQUAL(generic, 0);
+
+	/* The same generic command is not dispatched twice, and stale ones expire. */
+	G_InputCarryDrop(&carry, force, 7, 3000, force | grip);
+	generic = 7;
+	G_InputCarryApply(&carry, &buttons, &generic, 3004, force | grip);
+	BOOST_CHECK_EQUAL(carry.genericCmd, 0);
+	G_InputCarryDrop(&carry, force, 8, 4000, force | grip);
+	generic = 0;
+	G_InputCarryApply(&carry, &buttons, &generic, 4000 + G_INPUT_CARRY_GENERIC_MS + 1, force | grip);
+	BOOST_CHECK_EQUAL(generic, 0);
+}
+
+BOOST_AUTO_TEST_CASE( input_debug_line_budget_resets_each_second )
+{
+	int window = 0, lines = 0, suppressed = 0, i;
+
+	for (i = 0; i < 3; i++)
+		BOOST_CHECK(G_InputDebugAllow(&window, &lines, &suppressed, 1000, 3));
+	BOOST_CHECK(!G_InputDebugAllow(&window, &lines, &suppressed, 1500, 3));
+	BOOST_CHECK_EQUAL(suppressed, 1);
+	BOOST_CHECK(G_InputDebugAllow(&window, &lines, &suppressed, 2000, 3));
 }
 
 BOOST_AUTO_TEST_CASE( unattended_saber_soak_relaxes_only_bot_duel_gates )

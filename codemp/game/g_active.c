@@ -1712,6 +1712,89 @@ void SpectatorThink( gentity_t *ent, usercmd_t *ucmd ) {
 
 /*
 =================
+Player input trace (g_inputDebug)
+
+0: off. 1: players can run /inputdebug to see their own trace in the console.
+2: also write every human player's trace to the server log/console.
+The trace only observes; it never changes input handling.
+=================
+*/
+#define G_INPUT_DEBUG_LINES_PER_SECOND 20
+#define G_INPUT_DEBUG_BUTTONS (BUTTON_FORCEPOWER | BUTTON_FORCEGRIP | BUTTON_FORCE_LIGHTNING | BUTTON_FORCE_DRAIN)
+
+qboolean G_InputDebugActive( const gentity_t *ent ) {
+	if ( g_inputDebug.integer <= 0 || !ent || !ent->client || ent->s.number >= MAX_CLIENTS ||
+		(ent->r.svFlags & SVF_BOT) )
+		return qfalse;
+	return (g_inputDebug.integer >= 2 || ent->client->pers.inputDebug) ? qtrue : qfalse;
+}
+
+static const char *G_InputDebugGenericName( int cmd ) {
+	switch ( cmd ) {
+	case GENCMD_SABERSWITCH:	return "saberswitch";
+	case GENCMD_ENGAGE_DUEL:	return "engage_duel";
+	case GENCMD_FORCE_HEAL:		return "force_heal";
+	case GENCMD_FORCE_SPEED:	return "force_speed";
+	case GENCMD_FORCE_THROW:	return "force_throw";
+	case GENCMD_FORCE_PULL:		return "force_pull";
+	case GENCMD_FORCE_DISTRACT:	return "force_distract";
+	case GENCMD_FORCE_RAGE:		return "force_rage";
+	case GENCMD_FORCE_PROTECT:	return "force_protect";
+	case GENCMD_FORCE_ABSORB:	return "force_absorb";
+	default:					return "gencmd";
+	}
+}
+
+void QDECL G_InputDebugTrace( gentity_t *ent, const char *fmt, ... ) {
+	gclient_t *client;
+	va_list argptr;
+	char text[512];
+	char line[768];
+	int suppressed;
+
+	if ( !G_InputDebugActive( ent ) )
+		return;
+	client = ent->client;
+	suppressed = client->inputDebugSuppressed;
+	if ( !G_InputDebugAllow( &client->inputDebugWindow, &client->inputDebugLines,
+		&client->inputDebugSuppressed, level.time, G_INPUT_DEBUG_LINES_PER_SECOND ) )
+		return;
+	client->inputDebugSuppressed = 0;
+
+	va_start( argptr, fmt );
+	Q_vsnprintf( text, sizeof( text ), fmt, argptr );
+	va_end( argptr );
+
+	Com_sprintf( line, sizeof( line ),
+		"input c=%d t=%d cmd=%d ps=%d fp=%d sel=%d hand=%d wpn=%d throwcd=%d latch=%d grip=%d%s: %s\n",
+		ent->s.number, level.time, client->pers.cmd.serverTime, client->ps.commandTime,
+		client->ps.fd.forcePower, client->ps.fd.forcePowerSelected, client->ps.forceHandExtend,
+		client->ps.weaponTime - client->saberDelay,
+		client->ps.powerups[PW_DISINT_4] > level.time ? client->ps.powerups[PW_DISINT_4] - level.time : 0,
+		client->ps.fd.forceButtonNeedRelease, client->ps.fd.forceGripBeingGripped > level.time,
+		suppressed ? va( " (+%d lines skipped)", suppressed ) : "", text );
+	if ( client->pers.inputDebug )
+		trap->SendServerCommand( ent - g_entities, va( "print \"%s\"", line ) );
+	if ( g_inputDebug.integer >= 2 )
+		G_LogPrintf( "%s", line );
+}
+
+static void G_InputDebugButtons( gentity_t *ent, int buttons ) {
+	gclient_t *client = ent->client;
+	const int changed = (buttons ^ client->inputDebugButtons) & G_INPUT_DEBUG_BUTTONS;
+
+	if ( changed && G_InputDebugActive( ent ) ) {
+		G_InputDebugTrace( ent, "buttons%s%s%s%s",
+			(changed & BUTTON_FORCEPOWER) ? ((buttons & BUTTON_FORCEPOWER) ? " +useforce" : " -useforce") : "",
+			(changed & BUTTON_FORCEGRIP) ? ((buttons & BUTTON_FORCEGRIP) ? " +grip" : " -grip") : "",
+			(changed & BUTTON_FORCE_LIGHTNING) ? ((buttons & BUTTON_FORCE_LIGHTNING) ? " +lightning" : " -lightning") : "",
+			(changed & BUTTON_FORCE_DRAIN) ? ((buttons & BUTTON_FORCE_DRAIN) ? " +drain" : " -drain") : "" );
+	}
+	client->inputDebugButtons = buttons;
+}
+
+/*
+=================
 ClientInactivityTimer
 
 Returns qfalse if the client is dropped
@@ -3773,7 +3856,36 @@ void ClientThink_real( gentity_t *ent ) {
 	// following others may result in bad times, but we still want
 	// to check for follow toggles
 	if ( msec < 1 && client->sess.spectatorState != SPECTATOR_FOLLOW ) {
+		if ( !isNPC && !(ent->r.svFlags & SVF_BOT) ) {
+			if ( G_InputDebugActive( ent ) &&
+				(ucmd->generic_cmd || ((ucmd->buttons ^ client->inputCarry.lastButtons) & G_INPUT_DEBUG_BUTTONS)) )
+				G_InputDebugTrace( ent, "usercmd discarded (serverTime %d <= commandTime); carrying gen=%s buttons=0x%x",
+					ucmd->serverTime, ucmd->generic_cmd ? G_InputDebugGenericName( ucmd->generic_cmd ) : "none",
+					ucmd->buttons & G_INPUT_DEBUG_BUTTONS );
+			G_InputCarryDrop( &client->inputCarry, ucmd->buttons, ucmd->generic_cmd,
+				level.time, G_INPUT_DEBUG_BUTTONS );
+		}
 		return;
+	}
+
+	if ( !isNPC && !(ent->r.svFlags & SVF_BOT) ) {
+		int carriedGeneric = ucmd->generic_cmd;
+		int carriedButtons = ucmd->buttons;
+		int carriedRelease = G_InputCarryApply( &client->inputCarry, &carriedButtons,
+			&carriedGeneric, level.time, G_INPUT_DEBUG_BUTTONS );
+
+		if ( carriedRelease & BUTTON_FORCEPOWER )
+			client->ps.fd.forceButtonNeedRelease = 0;
+		if ( G_InputDebugActive( ent ) && (carriedRelease || carriedButtons != ucmd->buttons ||
+			carriedGeneric != ucmd->generic_cmd) )
+			G_InputDebugTrace( ent, "applied discarded input: gen=%s press=0x%x release=0x%x",
+				carriedGeneric != ucmd->generic_cmd ? G_InputDebugGenericName( carriedGeneric ) : "none",
+				carriedButtons & ~ucmd->buttons, carriedRelease );
+		ucmd->buttons = carriedButtons;
+		ucmd->generic_cmd = carriedGeneric;
+		G_InputDebugButtons( ent, ucmd->buttons );
+		if ( ucmd->generic_cmd && G_InputDebugActive( ent ) )
+			G_InputDebugTrace( ent, "received %s", G_InputDebugGenericName( ucmd->generic_cmd ) );
 	}
 
 	if ( msec > 200 ) {
@@ -5371,7 +5483,10 @@ void ClientThink_real( gentity_t *ent ) {
 				int previousDuelInProgress;
 
 				if (ent->client->genCmdDebounce[GENCMD_DELAY_DUEL] > level.time - 100)
+				{
+					G_InputDebugTrace(ent, "engage_duel ignored: 100ms debounce after the last duel state change");
 					break;
+				}
 				if ( level.gametype == GT_DUEL || level.gametype == GT_POWERDUEL )
 				{//already in a duel, made it a taunt command
 				}
@@ -5384,7 +5499,15 @@ void ClientThink_real( gentity_t *ent ) {
 					if (client->ps.duelTime != previousDuelTime ||
 						client->ps.duelIndex != previousDuelIndex ||
 						client->ps.duelInProgress != previousDuelInProgress)
+					{
 						ent->client->genCmdDebounce[GENCMD_DELAY_DUEL] = level.time;
+						G_InputDebugTrace(ent, "engage_duel %s client %d",
+							client->ps.duelInProgress ? "accepted" : "offered to", client->ps.duelIndex);
+					}
+					else if (G_InputDebugActive(ent))
+						G_InputDebugTrace(ent, "engage_duel rejected: %s (trace target %d)",
+							client->inputDebugReason ? client->inputDebugReason : "no state change",
+							G_DuelTraceTarget(ent));
 				}
 				break;
 			}
@@ -5417,9 +5540,17 @@ void ClientThink_real( gentity_t *ent ) {
 				if (bufferedCmd && !usable)
 				{
 					G_InputBufferClear(&client->inputBuffer);
+					G_InputDebugTrace(ent, "buffered %s dropped: power not usable", G_InputDebugGenericName(genericCmd));
 					break;
 				}
+				client->inputDebugReason = NULL;
 				ForceThrow(ent, pull);
+				if (G_ForceThrowStarted(oldCooldown, client->ps.powerups[PW_DISINT_4], level.time))
+					G_InputDebugTrace(ent, "%s%s cast", bufferedCmd ? "buffered " : "", G_InputDebugGenericName(genericCmd));
+				else
+					G_InputDebugTrace(ent, "%s%s rejected: %s", bufferedCmd ? "buffered " : "",
+						G_InputDebugGenericName(genericCmd),
+						client->inputDebugReason ? client->inputDebugReason : "no cast");
 				if (bufferedCmd && (!temporarilyBlocked ||
 					G_ForceThrowStarted(oldCooldown, client->ps.powerups[PW_DISINT_4], level.time)))
 					G_InputBufferClear(&client->inputBuffer);

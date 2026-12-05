@@ -811,6 +811,7 @@ typedef struct clientPersistant_s {
 	qboolean	initialSpawn;		// the first spawn should be at a cool location
 	qboolean	predictItemPickup;	// based on cg_predictItems userinfo
 	qboolean	pmoveFixed;			//
+	qboolean	inputDebug;			// /inputdebug: trace this player's own inputs to their console
 	char		netname[MAX_NETNAME];
 	char		netname_nocolor[MAX_NETNAME];
 	int			netnameTime;				// Last time the name was changed
@@ -1035,6 +1036,13 @@ struct gclient_s {
 	qboolean	forceGripCheckValid;
 	int			forceInputDebugTime;
 	g_input_buffer_t inputBuffer;
+	g_input_carry_t inputCarry;
+	const char	*inputDebugReason;	// last pre-cast rejection or result, for the input trace
+	int			inputDebugButtons;
+	const char	*inputDebugHoldResult;	// last logged held +useforce/+grip outcome
+	int			inputDebugWindow;
+	int			inputDebugLines;
+	int			inputDebugSuppressed;
 	int			buttons;
 	int			oldbuttons;
 	int			latched_buttons;
@@ -2116,6 +2124,8 @@ void WP_InitForcePowers( gentity_t *ent );
 void WP_SpawnInitForcePowers( gentity_t *ent );
 void WP_ForcePowersUpdate( gentity_t *self, usercmd_t *ucmd );
 void WP_ForceInputUpdate( gentity_t *self, usercmd_t *ucmd );
+qboolean G_InputDebugActive( const gentity_t *ent );
+void QDECL G_InputDebugTrace( gentity_t *ent, const char *fmt, ... );
 qboolean WP_ForcePowerUsable(gentity_t *self, forcePowers_t forcePower);
 int G_DuelTraceTarget(gentity_t *ent);
 int ForcePowerUsableOn(gentity_t *attacker, gentity_t *other, forcePowers_t forcePower);
