@@ -7,6 +7,36 @@
 
 BOOST_AUTO_TEST_SUITE(duel_tutorial)
 
+BOOST_AUTO_TEST_CASE(prompt_modes_spacing_and_persisted_preference)
+{
+	sqlite3 *db = NULL;
+	int exists, duels, last, resume;
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialPromptLoad(db, "guest", 1, &exists, &duels, &last, &resume), SQLITE_OK);
+	BOOST_CHECK_EQUAL(exists, 0);
+	BOOST_CHECK(!G_DuelTutorialPromptDue(-1, 0, 0, 7, 0, 8));
+	BOOST_CHECK(G_DuelTutorialPromptDue(-1, 0, 0, 8, 0, 8));
+	BOOST_CHECK(!G_DuelTutorialPromptDue(0, 0, 1, 50, 0, 8));
+	BOOST_CHECK(!G_DuelTutorialPromptDue(1, 0, 1, 50, 0, 8));
+	BOOST_CHECK(G_DuelTutorialPromptDue(-2, 0, 1, 0, 0, 20));
+	BOOST_CHECK(!G_DuelTutorialPromptDue(-2, 1, 1, 100, 0, 20));
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialPromptSave(db, "guest", 1, 8, 8, 0), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialPromptLoad(db, "guest", 1, &exists, &duels, &last, &resume), SQLITE_OK);
+	BOOST_CHECK_EQUAL(exists, 1);
+	BOOST_CHECK(!G_DuelTutorialPromptDue(-1, -1, resume, duels + 19, last, 20));
+	BOOST_CHECK(G_DuelTutorialPromptDue(-1, -1, resume, duels + 20, last, 20));
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialPromptSave(db, "guest", 1, 28, 28, 1), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialPromptLoad(db, "guest", 1, &exists, &duels, &last, &resume), SQLITE_OK);
+	BOOST_CHECK(G_DuelTutorialPromptDue(-1, 0, resume, duels, last, 20));
+	BOOST_CHECK(G_DuelTutorialEnabled(1, 0));
+	BOOST_CHECK(!G_DuelTutorialEnabled(-1, 0));
+	BOOST_CHECK(G_DuelTutorialEnabled(-1, 1));
+	BOOST_CHECK(G_DuelTutorialEnabled(0, 1));
+	BOOST_CHECK(G_DuelTutorialPublic(-2));
+	BOOST_CHECK(!G_DuelTutorialPublic(-1));
+	sqlite3_close(db);
+}
+
 BOOST_AUTO_TEST_CASE(personal_advice_reminder_waits_for_ten_messages_and_series_end)
 {
 	duel_tutorial_session_t session = {};
@@ -109,6 +139,8 @@ BOOST_AUTO_TEST_CASE(account_hints_are_ordered_then_repeat_randomly_at_reduced_f
 BOOST_AUTO_TEST_CASE(tutorial_prompt_answers_are_strict_and_case_insensitive)
 {
 	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer("yes"), 1);
+	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer("/yes"), 1);
+	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer("/no"), -1);
 	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer("Y"), 1);
 	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer("No"), -1);
 	BOOST_CHECK_EQUAL(G_DuelTutorialPromptAnswer("n"), -1);

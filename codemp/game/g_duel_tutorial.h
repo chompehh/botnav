@@ -23,11 +23,85 @@ typedef struct
 	int opponent;
 	int pendingForceLoss, welcomeComplete, nextWelcomeCheck;
 	int welcomePrompted, welcomePromptPending, welcomePromptExpireTime, tutorialConsent;
+	int promptLoaded, promptSpacing, promptDuels, promptLastDuels, promptResume;
 	int messagesDelivered, registerReminderSent, personalAdviceReminderSent;
 	char guestIdentity[64], syncedAccount[64], activeIdentity[64];
 	int activeIdentityKind;
 	unsigned char guestLessons[DUEL_CURRICULUM_COUNT];
 } duel_tutorial_session_t;
+
+static inline int G_DuelTutorialEnabled(int mode, int consent)
+{
+	return mode > 0 || consent == 1;
+}
+
+static inline int G_DuelTutorialPublic(int mode)
+{
+	return mode >= 2 || mode == -2;
+}
+
+static inline int G_DuelTutorialPromptDue(int mode, int consent, int resume,
+	int duels, int lastDuels, int spacing)
+{
+	return (mode == -1 || mode == -2) && consent != 1 &&
+		(resume || duels - lastDuels >= spacing);
+}
+
+static inline int G_DuelTutorialPromptInit(sqlite3 *db)
+{
+	return sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS LocalBotTutorialPromptV1("
+		"identity TEXT NOT NULL,kind INTEGER NOT NULL,duels INTEGER NOT NULL DEFAULT 0,"
+		"last_prompt INTEGER NOT NULL DEFAULT 0,resume INTEGER NOT NULL DEFAULT 0,"
+		"PRIMARY KEY(identity,kind))", NULL, NULL, NULL);
+}
+
+static inline int G_DuelTutorialPromptLoad(sqlite3 *db, const char *identity, int kind,
+	int *exists, int *duels, int *lastDuels, int *resume)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc = G_DuelTutorialPromptInit(db);
+	*exists = *duels = *lastDuels = *resume = 0;
+	if (rc == SQLITE_OK)
+		rc = sqlite3_prepare_v2(db, "SELECT duels,last_prompt,resume FROM LocalBotTutorialPromptV1 WHERE identity=? AND kind=?", -1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, identity, -1, SQLITE_TRANSIENT);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, kind);
+	if (rc == SQLITE_OK)
+	{
+		rc = sqlite3_step(stmt);
+		if (rc == SQLITE_ROW)
+		{
+			*exists = 1;
+			*duels = sqlite3_column_int(stmt, 0);
+			*lastDuels = sqlite3_column_int(stmt, 1);
+			*resume = sqlite3_column_int(stmt, 2);
+			rc = SQLITE_OK;
+		}
+		else if (rc == SQLITE_DONE) rc = SQLITE_OK;
+	}
+	sqlite3_finalize(stmt);
+	return rc;
+}
+
+static inline int G_DuelTutorialPromptSave(sqlite3 *db, const char *identity, int kind,
+	int duels, int lastDuels, int resume)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc = G_DuelTutorialPromptInit(db);
+	if (rc == SQLITE_OK)
+		rc = sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO LocalBotTutorialPromptV1(identity,kind,duels,last_prompt,resume) VALUES(?,?,?,?,?)", -1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, identity, -1, SQLITE_TRANSIENT);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, kind);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, duels);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 4, lastDuels);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 5, resume);
+	if (rc == SQLITE_OK)
+	{
+		rc = sqlite3_step(stmt);
+		if (rc == SQLITE_DONE) rc = SQLITE_OK;
+	}
+	sqlite3_finalize(stmt);
+	return rc;
+}
 
 static inline int G_DuelTutorialPersonalAdviceDue(const duel_tutorial_session_t *session,
 	int seriesFinished)
@@ -829,6 +903,8 @@ static inline int G_DuelTutorialPromptAnswer(const char *reply)
 {
 	if (!reply)
 		return 0;
+	if (reply[0] == '/')
+		reply++;
 	if ((reply[0] == 'y' || reply[0] == 'Y') &&
 		((reply[1] == '\0') || ((reply[1] == 'e' || reply[1] == 'E') &&
 		(reply[2] == 's' || reply[2] == 'S') && reply[3] == '\0')))

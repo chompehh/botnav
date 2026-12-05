@@ -31,6 +31,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "bg_vehicles.h"
 #include "g_public.h"
 #include "g_duel_command_capture.h"
+#include "g_input_buffer.h"
 #include "qcommon/q_version.h"
 
 typedef struct gentity_s gentity_t;
@@ -810,6 +811,7 @@ typedef struct clientPersistant_s {
 	qboolean	initialSpawn;		// the first spawn should be at a cool location
 	qboolean	predictItemPickup;	// based on cg_predictItems userinfo
 	qboolean	pmoveFixed;			//
+	qboolean	inputDebug;			// /inputdebug: trace this player's own inputs to their console
 	char		netname[MAX_NETNAME];
 	char		netname_nocolor[MAX_NETNAME];
 	int			netnameTime;				// Last time the name was changed
@@ -1033,6 +1035,14 @@ struct gclient_s {
 	int			forceGripCheckTeleportBit;
 	qboolean	forceGripCheckValid;
 	int			forceInputDebugTime;
+	g_input_buffer_t inputBuffer;
+	g_input_carry_t inputCarry;
+	const char	*inputDebugReason;	// last pre-cast rejection or result, for the input trace
+	int			inputDebugButtons;
+	const char	*inputDebugHoldResult;	// last logged held +useforce/+grip outcome
+	int			inputDebugWindow;
+	int			inputDebugLines;
+	int			inputDebugSuppressed;
 	int			buttons;
 	int			oldbuttons;
 	int			latched_buttons;
@@ -1942,6 +1952,7 @@ void G_RecordTutorialHeal(gentity_t *self);
 void G_RecordTutorialFlipKick(gentity_t *self);
 void G_ProcessBotTutorialQueue(gentity_t *ent);
 qboolean G_HandleBotPromptReply(gentity_t *player, const char *reply);
+void G_StartBotTutorial(gentity_t *player);
 qboolean G_IsBotChatMuted(int clientNum);
 void G_ClearTrackedDuelIfMismatched(gentity_t *ent, gentity_t *opponent);
 void G_ClearTrackedDuelClientState(int clientNum);
@@ -2113,6 +2124,10 @@ void WP_InitForcePowers( gentity_t *ent );
 void WP_SpawnInitForcePowers( gentity_t *ent );
 void WP_ForcePowersUpdate( gentity_t *self, usercmd_t *ucmd );
 void WP_ForceInputUpdate( gentity_t *self, usercmd_t *ucmd );
+qboolean G_InputDebugActive( const gentity_t *ent );
+void QDECL G_InputDebugTrace( gentity_t *ent, const char *fmt, ... );
+qboolean WP_ForcePowerUsable(gentity_t *self, forcePowers_t forcePower);
+int G_DuelTraceTarget(gentity_t *ent);
 int ForcePowerUsableOn(gentity_t *attacker, gentity_t *other, forcePowers_t forcePower);
 void ForceHeal( gentity_t *self );
 void ForceSpeed( gentity_t *self, int forceDuration );

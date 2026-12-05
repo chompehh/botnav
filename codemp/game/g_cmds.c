@@ -32,6 +32,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 //rww - for getting bot commands...
 int AcceptBotCommand(char *cmd, gentity_t *pl);
+static void G_CastVote(gentity_t *ent, const char *msg);
 //end rww
 
 void WP_SetSaber( int entNum, saberInfo_t *sabers, int saberNum, const char *saberName );
@@ -2478,6 +2479,15 @@ void G_Say( gentity_t *ent, gentity_t *target, int mode, const char *chatText ) 
 	//	mode = SAY_ALL;
 	//}
 
+	if (mode == SAY_ALL && G_HandleBotPromptReply(ent, chatText))
+		return;
+	if (mode == SAY_ALL && level.voteTime && !(ent->r.svFlags & SVF_BOT) &&
+		(!Q_stricmp(chatText, "yes") || !Q_stricmp(chatText, "/yes") ||
+		 !Q_stricmp(chatText, "no") || !Q_stricmp(chatText, "/no")))
+	{
+		G_CastVote(ent, chatText[0] == '/' ? chatText + 1 : chatText);
+		return;
+	}
 	if (g_forceLogin.integer > 1 && !(ent->r.svFlags & SVF_BOT) && !ent->client->pers.userName[0]) {
 		trap->SendServerCommand(ent - g_entities, "print \"^1You must login to chat!\n\"");
 		return;
@@ -2493,8 +2503,6 @@ void G_Say( gentity_t *ent, gentity_t *target, int mode, const char *chatText ) 
 	Q_strncpyz( text, chatText, sizeof(text) );
 
 	Q_strstrip( text, "\n\r", "  " );
-	if (mode == SAY_ALL && G_HandleBotPromptReply(ent, text))
-		return;
 	if (G_DuelCapturePublicChat(mode, SAY_ALL, target != NULL))
 		G_RecordPublicLearningChat(ent, text);
 
@@ -2625,6 +2633,37 @@ static void Cmd_BotReply_f(gentity_t *ent) {
 	trap->Argv(1, reply, sizeof(reply));
 	if (!G_HandleBotPromptReply(ent, reply))
 		trap->SendServerCommand(ent->s.number, "print \"No pending bot prompt, or reply with yes/no.\n\"");
+}
+
+static void Cmd_BotYes_f(gentity_t *ent) {
+	if (!G_HandleBotPromptReply(ent, "yes"))
+	{
+		if (level.voteTime) G_CastVote(ent, "yes");
+		else trap->SendServerCommand(ent->s.number, "print \"No pending bot prompt.\n\"");
+	}
+}
+
+static void Cmd_BotNo_f(gentity_t *ent) {
+	if (!G_HandleBotPromptReply(ent, "no"))
+	{
+		if (level.voteTime) G_CastVote(ent, "no");
+		else trap->SendServerCommand(ent->s.number, "print \"No pending bot prompt.\n\"");
+	}
+}
+
+static void Cmd_Tutorial_f(gentity_t *ent) {
+	G_StartBotTutorial(ent);
+}
+
+static void Cmd_InputDebug_f(gentity_t *ent) {
+	if (g_inputDebug.integer <= 0) {
+		trap->SendServerCommand(ent->s.number, "print \"Input tracing is disabled on this server (g_inputDebug 0).\n\"");
+		return;
+	}
+	ent->client->pers.inputDebug = !ent->client->pers.inputDebug;
+	trap->SendServerCommand(ent->s.number, va("print \"Input trace %s.%s\n\"",
+		ent->client->pers.inputDebug ? "^2on^7" : "^1off^7",
+		ent->client->pers.inputDebug ? " Each line shows the server's view of a press, release or force/duel command and why it did or did not happen." : ""));
 }
 
 static void Cmd_Clansay_f( gentity_t *ent ) {
@@ -3696,8 +3735,7 @@ validVote:
 Cmd_Vote_f
 ==================
 */
-void Cmd_Vote_f( gentity_t *ent ) {
-	char		msg[64] = {0};
+static void G_CastVote(gentity_t *ent, const char *msg) {
 	int i;
 
 	if ( !level.voteTime ) {
@@ -3754,8 +3792,6 @@ void Cmd_Vote_f( gentity_t *ent ) {
 
 	ent->client->mGameFlags |= PSG_VOTED;
 
-	trap->Argv( 1, msg, sizeof( msg ) );
-
 	if ( tolower( msg[0] ) == 'y' || msg[0] == '1' ) {
 		level.voteYes++;
 		ent->client->pers.vote = 1;
@@ -3780,6 +3816,12 @@ void Cmd_Vote_f( gentity_t *ent ) {
 
 	// a majority will be determined in CheckVote, which will also account
 	// for players entering or leaving
+}
+
+void Cmd_Vote_f(gentity_t *ent) {
+	char msg[64] = {0};
+	trap->Argv(1, msg, sizeof(msg));
+	G_CastVote(ent, msg);
 }
 
 qboolean G_TeamVoteLeader( gentity_t *ent, int cs_offset, team_t team, int numArgs, const char *arg1, const char *arg2 ) {
@@ -4539,11 +4581,24 @@ void Cmd_GunDuel_f(gentity_t *ent)
 }
 
 void Weapon_HookFree (gentity_t *ent);
-void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullforce Duels
+int G_DuelTraceTarget(gentity_t *ent)
 {
 	trace_t tr;
-	vec3_t forward, fwdOrg;
+	vec3_t forward, end;
 
+	AngleVectors(ent->client->ps.viewangles, forward, NULL, NULL);
+	end[0] = ent->client->ps.origin[0] + forward[0] * 256;
+	end[1] = ent->client->ps.origin[1] + forward[1] * 256;
+	end[2] = ent->client->ps.origin[2] + ent->client->ps.viewheight + forward[2] * 256;
+	JP_Trace(&tr, ent->client->ps.origin, NULL, NULL, end, ent->s.number, MASK_PLAYERSOLID, qfalse, 0, 0);
+	return tr.fraction != 1 && tr.entityNum < MAX_CLIENTS ? tr.entityNum : ENTITYNUM_NONE;
+}
+
+void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullforce Duels
+{
+	int targetNum;
+
+	ent->client->inputDebugReason = "g_privateDuel 0";
 	if (!g_privateDuel.integer)
 		return;
 
@@ -4554,41 +4609,56 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 			trap->SendServerCommand( ent-g_entities, va("print \"%s\n\"", G_GetStringEdString("MP_SVGAME", "NODUEL_GAMETYPE")) );
 		else
 			trap->SendServerCommand(ent-g_entities, "print \"This gametype does not support gun dueling.\n\"");
+		ent->client->inputDebugReason = "gametype";
 		return;
 	}
 
+	ent->client->inputDebugReason = "own duel request still locked (2s after offering)";
 	if (ent->client->ps.duelTime >= level.time)
 		return;
 
+	ent->client->inputDebugReason = "gun duel in JOM";
 	if (level.gametype == GT_JOM && dueltype > 1)
 		return;
 
 	if ((dueltype == 0 || dueltype == 1) && ent->client->ps.weapon != WP_SABER &&
 		!(JVM_DuelAllowsGuns(level.gametype, dueltype) &&
 		 JVM_ReplicatedClass(ent->client->ps.stats[STAT_RESTRICTIONS]) == JVM_MERC))
+	{
+		ent->client->inputDebugReason = "not holding a saber";
 		return;
+	}
 
 	if ((dueltype == 0 || dueltype == 1) && (ent->client->ps.stats[STAT_HOLDABLE_ITEMS] & (1 << HI_JETPACK)))//JAPRO - Disallow jetpack in NF,FF duels?
+	{
+		ent->client->inputDebugReason = "jetpack";
 		return;
+	}
 
+	ent->client->inputDebugReason = "saber thrown";
 	if (ent->client->ps.saberInFlight)
 		return;
 
+	ent->client->inputDebugReason = "spectator";
 	if (ent->client->sess.sessionTeam == TEAM_SPECTATOR) // Does this stop spectating someone and challenging them to a duel?
 		return;
 
+	ent->client->inputDebugReason = "knocked down";
 	if (ent->client->ps.forceHandExtend == HANDEXTEND_KNOCKDOWN)
 		return;
 
+	ent->client->inputDebugReason = "carrying a flag";
 	if (ent->client->ps.powerups[PW_NEUTRALFLAG])
 		return;
 	if (JVM_IsCTFMode(level.gametype) &&
 		(ent->client->ps.powerups[PW_REDFLAG] || ent->client->ps.powerups[PW_BLUEFLAG]))
 		return;
 
+	ent->client->inputDebugReason = "already in a duel";
 	if (ent->client->ps.duelInProgress)
 		return;
 
+	ent->client->inputDebugReason = "race mode";
 	if (ent->client->sess.raceMode)
 		return;
 
@@ -4597,17 +4667,11 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 		Weapon_HookFree(ent->client->hook);
 #endif
 
-	AngleVectors( ent->client->ps.viewangles, forward, NULL, NULL );
-
-	fwdOrg[0] = ent->client->ps.origin[0] + forward[0]*256;
-	fwdOrg[1] = ent->client->ps.origin[1] + forward[1]*256;
-	fwdOrg[2] = (ent->client->ps.origin[2]+ent->client->ps.viewheight) + forward[2]*256;
-
-	JP_Trace(&tr, ent->client->ps.origin, NULL, NULL, fwdOrg, ent->s.number, MASK_PLAYERSOLID, qfalse, 0, 0);
-
-	if (tr.fraction != 1 && tr.entityNum < MAX_CLIENTS)
+	targetNum = G_DuelTraceTarget(ent);
+	ent->client->inputDebugReason = "duel trace hit no player (256u from origin along view)";
+	if (targetNum != ENTITYNUM_NONE)
 	{
-		gentity_t *challenged = &g_entities[tr.entityNum];
+		gentity_t *challenged = &g_entities[targetNum];
 
 		if (!challenged || !challenged->client || !challenged->inuse ||
 			challenged->health < 1 || challenged->client->ps.stats[STAT_HEALTH] < 1 ||
@@ -4617,19 +4681,25 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 			   JVM_ReplicatedClass(challenged->client->ps.stats[STAT_RESTRICTIONS]) == JVM_MERC)) || challenged->client->ps.duelInProgress ||
 			challenged->client->ps.saberInFlight)
 		{
+			ent->client->inputDebugReason = "target cannot duel (dead, weapon, saber thrown or already dueling)";
 			return;
 		}
 
 		if (BG_IsTeamGame(level.gametype) && OnSameTeam(ent, challenged))
 		{
+			ent->client->inputDebugReason = "target is a teammate";
 			return;
 		}
 		if (JVM_IsCTFMode(level.gametype) &&
 			(challenged->client->ps.powerups[PW_REDFLAG] ||
 			 challenged->client->ps.powerups[PW_BLUEFLAG] ||
 			 challenged->client->ps.powerups[PW_NEUTRALFLAG]))
+		{
+			ent->client->inputDebugReason = "target carries a flag";
 			return;
+		}
 
+		ent->client->inputDebugReason = NULL;
 		ent->client->ps.forceHandExtend = HANDEXTEND_DUELCHALLENGE;
 		ent->client->ps.forceHandExtendTime = level.time + 1000; //Moved this up here
 
@@ -9375,6 +9445,10 @@ command_t commands[] = {
 	{ "blink",				Cmd_Blink_f,				CMD_NOINTERMISSION },//change for admin?
 	{ "bnduelhud",			Cmd_BnDuelHud_f,			0 },
 	{ "botreply",			Cmd_BotReply_f,				0 },
+	{ "yes",				Cmd_BotYes_f,				0 },
+	{ "no",					Cmd_BotNo_f,				0 },
+	{ "tutorial",			Cmd_Tutorial_f,				0 },
+	{ "inputdebug",			Cmd_InputDebug_f,			0 },
 
 	{ "callteamvote",		Cmd_CallTeamVote_f,			CMD_NOINTERMISSION },
 	{ "callvote",			Cmd_CallVote_f,				CMD_NOINTERMISSION },

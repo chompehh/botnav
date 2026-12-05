@@ -514,7 +514,6 @@ typedef struct bot_state_s
 	int					saberParryCounterUntil;
 	int					passiveWalkTarget;
 	int					passiveWalkRange;
-	int					passiveWalkHolsterAt;
 	int					humanDuelAttemptTarget;
 	int					humanDuelAttemptTime;
 	int					passiveMeditateAction;	// NEWBOTAI_MEDITATE_* chosen this frame (applied to the ucmd)
@@ -602,6 +601,7 @@ typedef struct bot_state_s
 	int					navObstacleUntil; // stay in waypoint nav mode until this time when an obstacle blocks path to enemy
 	int					combatNavHoldUntil; // remain in combat for 1500ms before returning to waypoint navigation
 	int					lastHurtTime;     // level.time when this bot last took damage (set in BotDamageNotification)
+	int					passiveSaberDefenseUntil;
 	int					lastHurtMod;      // means of death of that damage (MOD_*)
 	int					lastHardHitTime;  // level.time of the last push/pull/grip/knockdown or saber/melee hit
 	int					enemyWaypointFallbackIndex; // cached nearest visible waypoint for currentEnemy when enemy->waypoint is unavailable

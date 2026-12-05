@@ -3271,6 +3271,71 @@ static qboolean G_TutorialIsBeginner(gentity_t *player)
 		player->client->ps.fd.forcePowerLevel[FP_TELEPATHY]);
 }
 
+static qboolean G_TutorialLoadPrompt(gentity_t *player)
+{
+	duel_tutorial_session_t *session = &g_tutorialSessions[player->s.number];
+	sqlite3 *db = NULL;
+	unsigned char seen[DUEL_CURRICULUM_COUNT];
+	int exists, duels, lastDuels, resume, rc, i, storedDuels = 0, storedWins = 0;
+
+	if (session->promptLoaded)
+		return qtrue;
+	if (!session->activeIdentity[0] ||
+		(session->activeIdentityKind != DUEL_TRACK_ID_LOGIN &&
+		 session->activeIdentityKind != DUEL_TRACK_ID_IP))
+		return qfalse;
+	if (!G_OpenTrackedLocalDB(&db, NULL, 0))
+	{
+		trap->Print("Tutorial: unable to open prompt history.\n");
+		return qfalse;
+	}
+	rc = G_DuelTutorialPromptLoad(db, session->activeIdentity, session->activeIdentityKind,
+		&exists, &duels, &lastDuels, &resume);
+	if (rc == SQLITE_OK && !exists)
+		rc = G_DuelTutorialLessonRead(db, session->activeIdentity, session->activeIdentityKind,
+			seen, DUEL_CURRICULUM_COUNT);
+	if (rc == SQLITE_OK && !exists)
+	{
+		for (i = 0; i < DUEL_CURRICULUM_COUNT; i++)
+			if (seen[i]) { resume = 1; break; }
+		rc = G_DuelTutorialStoredDuels(db, session->activeIdentity,
+			session->activeIdentityKind, &storedDuels, &storedWins);
+	}
+	if (rc == SQLITE_OK && !exists)
+		rc = G_DuelTutorialPromptSave(db, session->activeIdentity, session->activeIdentityKind,
+			0, 0, resume);
+	if (rc != SQLITE_OK)
+		G_TrackedDBError("load tutorial prompt", db, rc);
+	sqlite3_close(db);
+	if (rc != SQLITE_OK)
+		return qfalse;
+	session->promptDuels = duels;
+	session->promptLastDuels = lastDuels;
+	session->promptResume = resume;
+	session->promptSpacing = (session->activeIdentityKind == DUEL_TRACK_ID_IP &&
+		!exists && !storedDuels) ? 8 : 20;
+	session->promptLoaded = 1;
+	return qtrue;
+}
+
+static qboolean G_TutorialSavePrompt(duel_tutorial_session_t *session)
+{
+	sqlite3 *db = NULL;
+	int rc;
+
+	if (!G_OpenTrackedLocalDB(&db, NULL, 0))
+	{
+		trap->Print("Tutorial: unable to save prompt history.\n");
+		return qfalse;
+	}
+	rc = G_DuelTutorialPromptSave(db, session->activeIdentity, session->activeIdentityKind,
+		session->promptDuels, session->promptLastDuels, session->promptResume);
+	if (rc != SQLITE_OK)
+		G_TrackedDBError("save tutorial prompt", db, rc);
+	sqlite3_close(db);
+	return rc == SQLITE_OK;
+}
+
 static void G_TutorialQueueBatch(bot_tutorial_queue_t *queue, int botClientNum, int targetClientNum,
 	const char *identity, int kind, int cursorKind, char messages[][MAX_SAY_TEXT],
 	const int *indices, int count)
@@ -3301,7 +3366,7 @@ static void G_QueueBasicForceTutorial(gentity_t *player, gentity_t *bot)
 	int indices[TRACKED_DUEL_TUTORIAL_MAX_MESSAGES];
 	qboolean preferBasics;
 
-	if (!session->pendingForceLoss || session->tutorialConsent != 1 || !bot_tutorial.integer ||
+	if (!session->pendingForceLoss || !G_DuelTutorialEnabled(bot_tutorial.integer, session->tutorialConsent) ||
 		bot_nochat.integer || queue->queuedCount > queue->nextMessageIndex ||
 		G_TutorialTargetHasQueuedMessage(player->s.number))
 		return;
@@ -3366,12 +3431,12 @@ static void G_QueueBasicForceTutorial(gentity_t *player, gentity_t *bot)
 	if (queue->queuedCount > queue->nextMessageIndex)
 	{
 		queue->clearsPendingLoss = qtrue;
-		queue->publicBroadcast = bot_tutorial.integer >= 2 ? qtrue : qfalse;
+		queue->publicBroadcast = G_DuelTutorialPublic(bot_tutorial.integer) ? qtrue : qfalse;
 		G_SetBotTutorialInitialDelay(queue);
 	}
 }
 
-static gentity_t *G_FindTutorialSpeaker(void)
+static gentity_t *G_FindTutorialSpeaker(gentity_t *player)
 {
 	int i;
 	for (i = 0; i < level.maxclients; i++)
@@ -3381,6 +3446,8 @@ static gentity_t *G_FindTutorialSpeaker(void)
 		if (bot->inuse && bot->client && (bot->r.svFlags & SVF_BOT) &&
 			bot->client->pers.connected == CON_CONNECTED &&
 			bot->client->sess.sessionTeam != TEAM_SPECTATOR &&
+			player->client->sess.ignore != 0xffffffffu &&
+			(i >= 32 || !(player->client->sess.ignore & (1u << i))) &&
 			queue->queuedCount <= queue->nextMessageIndex)
 			return bot;
 	}
@@ -3400,11 +3467,11 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 	int indices[TRACKED_DUEL_TUTORIAL_MAX_MESSAGES];
 	int kind, storedDuels = 0, storedWins = 0, count = 0, rc;
 
-	if (session->welcomePromptPending && level.time >= session->welcomePromptExpireTime)
+	if (session->welcomePromptPending &&
+		(level.time >= session->welcomePromptExpireTime ||
+		 (bot_tutorial.integer != -1 && bot_tutorial.integer != -2)))
 	{
 		session->welcomePromptPending = 0;
-		session->tutorialConsent = -1;
-		session->welcomeComplete = 1;
 	}
 	if (player->client->pers.connected == CON_CONNECTED)
 	{
@@ -3417,9 +3484,10 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 			session->welcomePrompted = 0;
 			session->welcomePromptPending = 0;
 			session->tutorialConsent = 0;
+			session->promptLoaded = 0;
 		}
 	}
-	if (!bot_tutorial.integer || bot_nochat.integer || level.intermissiontime ||
+	if (bot_nochat.integer || G_IsBotChatMuted(player->s.number) || level.intermissiontime ||
 		player->client->pers.connected != CON_CONNECTED ||
 		player->client->sess.sessionTeam == TEAM_SPECTATOR ||
 		player->client->sess.raceMode || level.time < session->nextWelcomeCheck ||
@@ -3428,8 +3496,38 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 		G_TutorialTargetHasQueuedMessage(player->s.number))
 		return;
 	session->nextWelcomeCheck = level.time + 2000;
-	speaker = G_FindTutorialSpeaker();
+	speaker = G_FindTutorialSpeaker(player);
 	if (!speaker)
+		return;
+	if ((bot_tutorial.integer == -1 || bot_tutorial.integer == -2) &&
+		!G_TutorialLoadPrompt(player))
+		return;
+	if (!session->welcomePromptPending && player->health > 0 &&
+		!player->client->ps.duelInProgress &&
+		(!g_botChatMutePromptPending[player->s.number] ||
+		 g_botChatMutePromptExpireTime[player->s.number] <= level.time) &&
+		G_DuelTutorialPromptDue(bot_tutorial.integer, session->tutorialConsent,
+			session->promptResume && !session->welcomePrompted,
+			session->promptDuels, session->promptLastDuels,
+			session->promptSpacing))
+	{
+		const int continuing = session->promptResume;
+		const int previousPromptDuels = session->promptLastDuels;
+		session->promptLastDuels = session->promptDuels;
+		if (!G_TutorialSavePrompt(session))
+		{
+			session->promptLastDuels = previousPromptDuels;
+			return;
+		}
+		G_Say(speaker, player, SAY_TELL, continuing ?
+			"Would you like to continue the duel tutorial? Type yes or no, or use /yes or /no." :
+			"Would you like to begin the duel tutorial? Type yes or no, or use /yes or /no.");
+		session->welcomePrompted = 1;
+		session->welcomePromptPending = 1;
+		session->welcomePromptExpireTime = level.time + 45000;
+		return;
+	}
+	if (!G_DuelTutorialEnabled(bot_tutorial.integer, session->tutorialConsent))
 		return;
 	if (!session->welcomeComplete && player->health > 0)
 	{
@@ -3463,28 +3561,11 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 			session->welcomeComplete = 1;
 		if (count)
 		{
-			if (session->tutorialConsent < 0)
-			{
-				session->welcomeComplete = 1;
-				return;
-			}
-			if (!session->tutorialConsent)
-			{
-				if (!session->welcomePrompted)
-				{
-					G_Say(speaker, player, SAY_TELL,
-						"Would you like to begin the duel tutorial? Reply yes or no in chat, or use /botreply yes|no.");
-					session->welcomePrompted = 1;
-					session->welcomePromptPending = 1;
-					session->welcomePromptExpireTime = level.time + 30000;
-				}
-				return;
-			}
 			queue = &g_botTutorialQueues[speaker->s.number];
 			G_TutorialQueueBatch(queue, speaker->s.number, player->s.number,
 				identity, kind, 1, batch, indices, count);
 			queue->beginnerOnly = qtrue;
-			queue->publicBroadcast = bot_tutorial.integer >= 2 ? qtrue : qfalse;
+			queue->publicBroadcast = G_DuelTutorialPublic(bot_tutorial.integer) ? qtrue : qfalse;
 			G_SetBotTutorialInitialDelay(queue);
 			return;
 		}
@@ -3496,12 +3577,14 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 qboolean G_HandleBotPromptReply(gentity_t *player, const char *reply)
 {
 	duel_tutorial_session_t *session;
-	int answer;
+	int answer, previousResume, previousPromptDuels;
 
 	if (!player || !player->client || player->s.number < 0 ||
 		player->s.number >= MAX_CLIENTS || !reply)
 		return qfalse;
 	session = &g_tutorialSessions[player->s.number];
+	if (session->welcomePromptPending && level.time >= session->welcomePromptExpireTime)
+		session->welcomePromptPending = 0;
 	if (g_botChatMutePromptPending[player->s.number] &&
 		level.time >= g_botChatMutePromptExpireTime[player->s.number])
 		g_botChatMutePromptPending[player->s.number] = qfalse;
@@ -3522,23 +3605,61 @@ qboolean G_HandleBotPromptReply(gentity_t *player, const char *reply)
 	answer = G_DuelTutorialPromptAnswer(reply);
 	if (!answer)
 		return qfalse;
-	if (!bot_tutorial.integer)
+	if (bot_tutorial.integer != -1 && bot_tutorial.integer != -2)
 	{
 		session->welcomePromptPending = 0;
-		session->tutorialConsent = -1;
-		session->welcomeComplete = 1;
 		trap->SendServerCommand(player->s.number,
-			"print \"Tutorials are currently disabled by the server.\n\"");
+			"print \"The tutorial prompt is no longer active.\n\"");
+		return qtrue;
+	}
+	previousResume = session->promptResume;
+	previousPromptDuels = session->promptLastDuels;
+	session->promptResume = answer > 0;
+	session->promptLastDuels = session->promptDuels;
+	if (!G_TutorialSavePrompt(session))
+	{
+		session->promptResume = previousResume;
+		session->promptLastDuels = previousPromptDuels;
+		trap->SendServerCommand(player->s.number, "print \"Unable to save tutorial response; please try again.\n\"");
 		return qtrue;
 	}
 	session->welcomePromptPending = 0;
 	session->welcomePromptExpireTime = 0;
 	session->tutorialConsent = answer;
-	if (answer < 0)
-		session->welcomeComplete = 1;
+	if (answer > 0)
+		session->welcomeComplete = 0;
 	trap->SendServerCommand(player->s.number, va("print \"%s\n\"",
 		answer > 0 ? "Tutorial enabled for this connection." : "Tutorial declined."));
 	return qtrue;
+}
+
+void G_StartBotTutorial(gentity_t *player)
+{
+	duel_tutorial_session_t *session;
+	int previousResume;
+
+	if (!player || !player->client || player->s.number < 0 ||
+		player->s.number >= MAX_CLIENTS || (player->r.svFlags & SVF_BOT))
+		return;
+	session = &g_tutorialSessions[player->s.number];
+	G_UpdateTutorialWelcome(player);
+	if (!G_TutorialLoadPrompt(player))
+	{
+		trap->SendServerCommand(player->s.number, "print \"Unable to load tutorial history.\n\"");
+		return;
+	}
+	previousResume = session->promptResume;
+	session->promptResume = 1;
+	if (!G_TutorialSavePrompt(session))
+	{
+		session->promptResume = previousResume;
+		trap->SendServerCommand(player->s.number, "print \"Unable to save tutorial preference.\n\"");
+		return;
+	}
+	session->tutorialConsent = 1;
+	session->welcomeComplete = 0;
+	session->welcomePromptPending = 0;
+	trap->SendServerCommand(player->s.number, "print \"Tutorial enabled for this connection.\n\"");
 }
 
 void G_RecordTutorialHeal(gentity_t *self)
@@ -3839,8 +3960,8 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 		currentLabel, sizeof(currentLabel), &currentKind);
 	canCoach = canCoach && !humanWon && currentKind == runtime->identityKind &&
 		!Q_stricmp(currentIdentity, runtime->identityKey) &&
-		(opponent->r.svFlags & SVF_BOT) && session->tutorialConsent == 1 &&
-		bot_tutorial.integer && !bot_nochat.integer;
+		(opponent->r.svFlags & SVF_BOT) &&
+		G_DuelTutorialEnabled(bot_tutorial.integer, session->tutorialConsent) && !bot_nochat.integer;
 	if (canCoach)
 	{
 		queue = &g_botTutorialQueues[opponent->s.number];
@@ -4060,7 +4181,7 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 	{
 		if (!humanWon)
 			queue->clearsPendingLoss = qtrue;
-		queue->publicBroadcast = bot_tutorial.integer >= 2 ? qtrue : qfalse;
+		queue->publicBroadcast = G_DuelTutorialPublic(bot_tutorial.integer) ? qtrue : qfalse;
 		G_SetBotTutorialInitialDelay(queue);
 	}
 }
@@ -4078,7 +4199,7 @@ static void G_FinishBotTutorialQueue(gentity_t *ent, gentity_t *target,
 			!session->welcomePromptPending)
 		{
 			G_Say(ent, target, SAY_TELL,
-				"Would you like to silence bot chat for this connection? Reply yes or no, or use /botreply yes|no.");
+				"Would you like to silence bot chat for this connection? Reply yes or no, or use /yes or /no.");
 			g_botChatMutePrompted[clientNum] = qtrue;
 			g_botChatMutePromptPending[clientNum] = qtrue;
 			g_botChatMutePromptExpireTime[clientNum] = level.time + 30000;
@@ -4120,7 +4241,7 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 	queue = &g_botTutorialQueues[ent->s.number];
 	if (queue->queuedCount <= 0 || queue->nextMessageIndex >= queue->queuedCount)
 		return;
-	if ((!bot_tutorial.integer && (!queue->hintOnly || !bot_hints.integer)) ||
+	if ((queue->hintOnly && !bot_hints.integer) ||
 		bot_nochat.integer || queue->nextSendTime > level.time)
 		return;
 	if (queue->targetClientNum < 0 || queue->targetClientNum >= MAX_CLIENTS)
@@ -4138,6 +4259,11 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 		return;
 	}
 	session = &g_tutorialSessions[queue->targetClientNum];
+	if (!queue->hintOnly && !G_DuelTutorialEnabled(bot_tutorial.integer, session->tutorialConsent))
+	{
+		G_ClearBotTutorialQueue(ent->s.number);
+		return;
+	}
 	if (queue->hintOnly)
 	{
 		G_GetDuelTrackingIdentity(target, identity, sizeof(identity), label, sizeof(label), &kind);
@@ -4177,7 +4303,7 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 	if (!queue->hintOnly && !target->client->pers.userName[0] && !session->registerReminderSent)
 	{
 		sayMode = queue->publicBroadcast &&
-			(queue->hintOnly ? bot_hints.integer >= 2 : bot_tutorial.integer >= 2) ?
+			(queue->hintOnly ? bot_hints.integer >= 2 : G_DuelTutorialPublic(bot_tutorial.integer)) ?
 			SAY_ALL : SAY_TELL;
 		G_Say(ent, (sayMode == SAY_ALL) ? NULL : target, sayMode, TUTORIAL_REGISTER_REMINDER);
 		session->registerReminderSent = 1;
@@ -4253,7 +4379,7 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 		sqlite3_close(db);
 	}
 	sayMode = queue->publicBroadcast &&
-		(queue->hintOnly ? bot_hints.integer >= 2 : bot_tutorial.integer >= 2) ?
+		(queue->hintOnly ? bot_hints.integer >= 2 : G_DuelTutorialPublic(bot_tutorial.integer)) ?
 		SAY_ALL : SAY_TELL;
 	G_Say(ent, (sayMode == SAY_ALL) ? NULL : target, sayMode, queue->messages[queue->nextMessageIndex]);
 	if (!Q_stricmp(queue->messages[queue->nextMessageIndex], TUTORIAL_PERSONAL_ADVICE_REMINDER))
@@ -6570,9 +6696,19 @@ void G_FinishTrackedDuel(gentity_t *winner, gentity_t *loser, int duelType, qboo
 			duel_tutorial_session_t *session = &g_tutorialSessions[player->s.number];
 			if (player->r.svFlags & SVF_BOT)
 				continue;
+			if (duelType == 0 && (opponent->r.svFlags & SVF_BOT))
+			{
+				G_UpdateTutorialWelcome(player);
+				if (G_TutorialLoadPrompt(player))
+				{
+					session->promptDuels++;
+					G_TutorialSavePrompt(session);
+				}
+			}
 			if (G_DuelTutorialSessionFinish(session, duelType, i == 0, draw))
 			{
-				if ((opponent->r.svFlags & SVF_BOT) && bot_tutorial.integer && !bot_nochat.integer &&
+				if ((opponent->r.svFlags & SVF_BOT) &&
+					G_DuelTutorialEnabled(bot_tutorial.integer, session->tutorialConsent) && !bot_nochat.integer &&
 					G_TutorialIsBeginner(player))
 				{
 					bot_tutorial_queue_t *queue = &g_botTutorialQueues[opponent->s.number];
@@ -6588,7 +6724,7 @@ void G_FinishTrackedDuel(gentity_t *winner, gentity_t *loser, int duelType, qboo
 							session->saberReminderSent = 1;
 							queue->beginnerOnly = qtrue;
 							queue->saberReminder = qtrue;
-							queue->publicBroadcast = bot_tutorial.integer >= 2 ? qtrue : qfalse;
+							queue->publicBroadcast = G_DuelTutorialPublic(bot_tutorial.integer) ? qtrue : qfalse;
 							G_SetBotTutorialInitialDelay(queue);
 						}
 					}
