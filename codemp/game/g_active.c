@@ -3459,6 +3459,9 @@ void ClientThink_real( gentity_t *ent ) {
 	int			msec;
 	int			commandTimeBefore;
 	int			groundBefore;
+	int			genericCmd;
+	qboolean	bufferedCmd;
+	qboolean	bufferEnabled;
 	usercmd_t	*ucmd;
 	qboolean	isNPC = qfalse;
 	qboolean	controlledByPlayer = qfalse;
@@ -5324,8 +5327,20 @@ void ClientThink_real( gentity_t *ent ) {
 		pmove.checkDuelLoss = 0;
 	}
 
-	//if (pmove.cmd.generic_cmd && (pmove.cmd.generic_cmd != ent->client->lastGenCmd || ent->client->lastGenCmdTime < level.time))
-	if (pmove.cmd.generic_cmd)
+	bufferEnabled = g_inputBufferMs.integer > 0 && !isNPC && !(ent->r.svFlags & SVF_BOT) &&
+		ent->health > 0 && ent->client->sess.sessionTeam != TEAM_SPECTATOR &&
+		!(ent->client->ps.pm_flags & PMF_FOLLOW) && level.pause.state == PAUSE_NONE &&
+		!level.intermissiontime;
+	genericCmd = G_InputBufferNext(&client->inputBuffer, pmove.cmd.generic_cmd, level.time, bufferEnabled);
+	bufferedCmd = genericCmd && !pmove.cmd.generic_cmd;
+	if (bufferedCmd && client->inputBuffer.duelInProgress != client->ps.duelInProgress)
+	{
+		G_InputBufferClear(&client->inputBuffer);
+		genericCmd = 0;
+	}
+	else if (bufferedCmd && client->ps.commandTime <= commandTimeBefore)
+		genericCmd = 0;
+	if (genericCmd)
 	{
 		//ent->client->lastGenCmd = pmove.cmd.generic_cmd;
 		//if (pmove.cmd.generic_cmd != GENCMD_FORCE_THROW && pmove.cmd.generic_cmd != GENCMD_FORCE_PULL)
@@ -5333,7 +5348,7 @@ void ClientThink_real( gentity_t *ent ) {
 		//	ent->client->lastGenCmdTime = level.time + 300; //default 100ms debounce between issuing the same command.
 		//}
 
-		switch(pmove.cmd.generic_cmd)
+		switch(genericCmd)
 		{
 		case 0:
 			break;
@@ -5351,15 +5366,25 @@ void ClientThink_real( gentity_t *ent ) {
 				Cmd_RaceTele_f(ent, qtrue);
 			}
 			else {
+				int previousDuelTime;
+				int previousDuelIndex;
+				int previousDuelInProgress;
+
 				if (ent->client->genCmdDebounce[GENCMD_DELAY_DUEL] > level.time - 100)
 					break;
-				ent->client->genCmdDebounce[GENCMD_DELAY_DUEL] = level.time;
 				if ( level.gametype == GT_DUEL || level.gametype == GT_POWERDUEL )
 				{//already in a duel, made it a taunt command
 				}
 				else
 				{
+					previousDuelTime = client->ps.duelTime;
+					previousDuelIndex = client->ps.duelIndex;
+					previousDuelInProgress = client->ps.duelInProgress;
 					Cmd_EngageDuel_f(ent, 0);
+					if (client->ps.duelTime != previousDuelTime ||
+						client->ps.duelIndex != previousDuelIndex ||
+						client->ps.duelInProgress != previousDuelInProgress)
+						ent->client->genCmdDebounce[GENCMD_DELAY_DUEL] = level.time;
 				}
 				break;
 			}
@@ -5376,10 +5401,33 @@ void ClientThink_real( gentity_t *ent ) {
 			ForceSpeed(ent, 0);
 			break;
 		case GENCMD_FORCE_THROW:
-			ForceThrow(ent, qfalse);
-			break;
 		case GENCMD_FORCE_PULL:
-			ForceThrow(ent, qtrue);
+			{
+				const qboolean pull = genericCmd == GENCMD_FORCE_PULL;
+				const int power = pull ? FP_PULL : FP_PUSH;
+				const int oldCooldown = client->ps.powerups[PW_DISINT_4];
+				const qboolean temporarilyBlocked =
+					client->ps.forceHandExtend != HANDEXTEND_NONE ||
+					client->ps.weaponTime - client->saberDelay > 0 ||
+					oldCooldown > level.time;
+				const qboolean usable = bufferEnabled &&
+					(!client->ps.saberInFlight || g_useWhileThrowing.integer) &&
+					WP_ForcePowerUsable(ent, (forcePowers_t)power);
+
+				if (bufferedCmd && !usable)
+				{
+					G_InputBufferClear(&client->inputBuffer);
+					break;
+				}
+				ForceThrow(ent, pull);
+				if (bufferedCmd && (!temporarilyBlocked ||
+					G_ForceThrowStarted(oldCooldown, client->ps.powerups[PW_DISINT_4], level.time)))
+					G_InputBufferClear(&client->inputBuffer);
+				else if (!bufferedCmd && usable && temporarilyBlocked &&
+					(oldCooldown > level.time || client->ps.powerups[PW_DISINT_4] <= level.time))
+					G_InputBufferQueue(&client->inputBuffer, genericCmd, level.time,
+						g_inputBufferMs.integer, client->ps.duelInProgress);
+			}
 			break;
 		case GENCMD_FORCE_DISTRACT:
 			if (ent->client->genCmdDebounce[GENCMD_DELAY_TRICK] > level.time - 300)

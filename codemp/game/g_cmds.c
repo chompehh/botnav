@@ -32,6 +32,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 //rww - for getting bot commands...
 int AcceptBotCommand(char *cmd, gentity_t *pl);
+static void G_CastVote(gentity_t *ent, const char *msg);
 //end rww
 
 void WP_SetSaber( int entNum, saberInfo_t *sabers, int saberNum, const char *saberName );
@@ -2478,6 +2479,15 @@ void G_Say( gentity_t *ent, gentity_t *target, int mode, const char *chatText ) 
 	//	mode = SAY_ALL;
 	//}
 
+	if (mode == SAY_ALL && G_HandleBotPromptReply(ent, chatText))
+		return;
+	if (mode == SAY_ALL && level.voteTime && !(ent->r.svFlags & SVF_BOT) &&
+		(!Q_stricmp(chatText, "yes") || !Q_stricmp(chatText, "/yes") ||
+		 !Q_stricmp(chatText, "no") || !Q_stricmp(chatText, "/no")))
+	{
+		G_CastVote(ent, chatText[0] == '/' ? chatText + 1 : chatText);
+		return;
+	}
 	if (g_forceLogin.integer > 1 && !(ent->r.svFlags & SVF_BOT) && !ent->client->pers.userName[0]) {
 		trap->SendServerCommand(ent - g_entities, "print \"^1You must login to chat!\n\"");
 		return;
@@ -2493,8 +2503,6 @@ void G_Say( gentity_t *ent, gentity_t *target, int mode, const char *chatText ) 
 	Q_strncpyz( text, chatText, sizeof(text) );
 
 	Q_strstrip( text, "\n\r", "  " );
-	if (mode == SAY_ALL && G_HandleBotPromptReply(ent, text))
-		return;
 	if (G_DuelCapturePublicChat(mode, SAY_ALL, target != NULL))
 		G_RecordPublicLearningChat(ent, text);
 
@@ -2625,6 +2633,26 @@ static void Cmd_BotReply_f(gentity_t *ent) {
 	trap->Argv(1, reply, sizeof(reply));
 	if (!G_HandleBotPromptReply(ent, reply))
 		trap->SendServerCommand(ent->s.number, "print \"No pending bot prompt, or reply with yes/no.\n\"");
+}
+
+static void Cmd_BotYes_f(gentity_t *ent) {
+	if (!G_HandleBotPromptReply(ent, "yes"))
+	{
+		if (level.voteTime) G_CastVote(ent, "yes");
+		else trap->SendServerCommand(ent->s.number, "print \"No pending bot prompt.\n\"");
+	}
+}
+
+static void Cmd_BotNo_f(gentity_t *ent) {
+	if (!G_HandleBotPromptReply(ent, "no"))
+	{
+		if (level.voteTime) G_CastVote(ent, "no");
+		else trap->SendServerCommand(ent->s.number, "print \"No pending bot prompt.\n\"");
+	}
+}
+
+static void Cmd_Tutorial_f(gentity_t *ent) {
+	G_StartBotTutorial(ent);
 }
 
 static void Cmd_Clansay_f( gentity_t *ent ) {
@@ -3696,8 +3724,7 @@ validVote:
 Cmd_Vote_f
 ==================
 */
-void Cmd_Vote_f( gentity_t *ent ) {
-	char		msg[64] = {0};
+static void G_CastVote(gentity_t *ent, const char *msg) {
 	int i;
 
 	if ( !level.voteTime ) {
@@ -3754,8 +3781,6 @@ void Cmd_Vote_f( gentity_t *ent ) {
 
 	ent->client->mGameFlags |= PSG_VOTED;
 
-	trap->Argv( 1, msg, sizeof( msg ) );
-
 	if ( tolower( msg[0] ) == 'y' || msg[0] == '1' ) {
 		level.voteYes++;
 		ent->client->pers.vote = 1;
@@ -3780,6 +3805,12 @@ void Cmd_Vote_f( gentity_t *ent ) {
 
 	// a majority will be determined in CheckVote, which will also account
 	// for players entering or leaving
+}
+
+void Cmd_Vote_f(gentity_t *ent) {
+	char msg[64] = {0};
+	trap->Argv(1, msg, sizeof(msg));
+	G_CastVote(ent, msg);
 }
 
 qboolean G_TeamVoteLeader( gentity_t *ent, int cs_offset, team_t team, int numArgs, const char *arg1, const char *arg2 ) {
@@ -4539,10 +4570,22 @@ void Cmd_GunDuel_f(gentity_t *ent)
 }
 
 void Weapon_HookFree (gentity_t *ent);
-void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullforce Duels
+int G_DuelTraceTarget(gentity_t *ent)
 {
 	trace_t tr;
-	vec3_t forward, fwdOrg;
+	vec3_t forward, end;
+
+	AngleVectors(ent->client->ps.viewangles, forward, NULL, NULL);
+	end[0] = ent->client->ps.origin[0] + forward[0] * 256;
+	end[1] = ent->client->ps.origin[1] + forward[1] * 256;
+	end[2] = ent->client->ps.origin[2] + ent->client->ps.viewheight + forward[2] * 256;
+	JP_Trace(&tr, ent->client->ps.origin, NULL, NULL, end, ent->s.number, MASK_PLAYERSOLID, qfalse, 0, 0);
+	return tr.fraction != 1 && tr.entityNum < MAX_CLIENTS ? tr.entityNum : ENTITYNUM_NONE;
+}
+
+void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullforce Duels
+{
+	int targetNum;
 
 	if (!g_privateDuel.integer)
 		return;
@@ -4597,17 +4640,10 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 		Weapon_HookFree(ent->client->hook);
 #endif
 
-	AngleVectors( ent->client->ps.viewangles, forward, NULL, NULL );
-
-	fwdOrg[0] = ent->client->ps.origin[0] + forward[0]*256;
-	fwdOrg[1] = ent->client->ps.origin[1] + forward[1]*256;
-	fwdOrg[2] = (ent->client->ps.origin[2]+ent->client->ps.viewheight) + forward[2]*256;
-
-	JP_Trace(&tr, ent->client->ps.origin, NULL, NULL, fwdOrg, ent->s.number, MASK_PLAYERSOLID, qfalse, 0, 0);
-
-	if (tr.fraction != 1 && tr.entityNum < MAX_CLIENTS)
+	targetNum = G_DuelTraceTarget(ent);
+	if (targetNum != ENTITYNUM_NONE)
 	{
-		gentity_t *challenged = &g_entities[tr.entityNum];
+		gentity_t *challenged = &g_entities[targetNum];
 
 		if (!challenged || !challenged->client || !challenged->inuse ||
 			challenged->health < 1 || challenged->client->ps.stats[STAT_HEALTH] < 1 ||
@@ -9375,6 +9411,9 @@ command_t commands[] = {
 	{ "blink",				Cmd_Blink_f,				CMD_NOINTERMISSION },//change for admin?
 	{ "bnduelhud",			Cmd_BnDuelHud_f,			0 },
 	{ "botreply",			Cmd_BotReply_f,				0 },
+	{ "yes",				Cmd_BotYes_f,				0 },
+	{ "no",					Cmd_BotNo_f,				0 },
+	{ "tutorial",			Cmd_Tutorial_f,				0 },
 
 	{ "callteamvote",		Cmd_CallTeamVote_f,			CMD_NOINTERMISSION },
 	{ "callvote",			Cmd_CallVote_f,				CMD_NOINTERMISSION },

@@ -2757,11 +2757,6 @@ static inline int NewBotAI_TargetModeDuelOnly(int mode)
 		mode == NEWBOTAI_TARGET_PREFER_HUMANS_SABER_DUEL;
 }
 
-static inline int NewBotAI_ExpandDuelTargetSearch(int mode, int crowdedHuman)
-{
-	return NewBotAI_TargetModeDuelOnly(mode) && crowdedHuman;
-}
-
 static inline int NewBotAI_DuelStyleTarget(int currentStyle, int enemyStyle,
 	int enemyComboEnding)
 {
@@ -2851,6 +2846,11 @@ static inline int NewBotAI_DuelOpeningChoice(int roll, float aggression)
 static inline int NewBotAI_PassiveDuelMode(int mode, int duelInProgress)
 {
 	return NewBotAI_TargetModeDuelOnly(mode) && !duelInProgress;
+}
+
+static inline int NewBotAI_PassiveSaberDefense(int damage, int otherPlayer)
+{
+	return otherPlayer && damage > 9;
 }
 
 static inline int NewBotAI_DuelOnlyInputFlags(int flags, int attackMask, int forceMask,

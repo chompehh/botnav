@@ -5232,23 +5232,33 @@ int WP_DoSpecificPower( gentity_t *self, usercmd_t *ucmd, forcePowers_t forcepow
 		ForceLightning(self);
 		break;
 	case FP_PUSH:
+	{
+		const int oldCooldown = self->client->ps.powerups[PW_DISINT_4];
 		powerSucceeded = 0; //always 0 for nonhold powers
 		if (self->client->ps.fd.forceButtonNeedRelease && !(self->r.svFlags & SVF_BOT))
 		{ //need to release before we can use nonhold powers again
 			break;
 		}
 		ForceThrow(self, qfalse);
-		self->client->ps.fd.forceButtonNeedRelease = 1;
+		if ((self->r.svFlags & SVF_BOT) || self->s.number >= MAX_CLIENTS ||
+			G_ForceThrowStarted(oldCooldown, self->client->ps.powerups[PW_DISINT_4], level.time))
+			self->client->ps.fd.forceButtonNeedRelease = 1;
 		break;
+	}
 	case FP_PULL:
+	{
+		const int oldCooldown = self->client->ps.powerups[PW_DISINT_4];
 		powerSucceeded = 0; //always 0 for nonhold powers
 		if (self->client->ps.fd.forceButtonNeedRelease)
 		{ //need to release before we can use nonhold powers again
 			break;
 		}
 		ForceThrow(self, qtrue);
-		self->client->ps.fd.forceButtonNeedRelease = 1;
+		if ((self->r.svFlags & SVF_BOT) || self->s.number >= MAX_CLIENTS ||
+			G_ForceThrowStarted(oldCooldown, self->client->ps.powerups[PW_DISINT_4], level.time))
+			self->client->ps.fd.forceButtonNeedRelease = 1;
 		break;
+	}
 	case FP_TELEPATHY:
 		powerSucceeded = 0; //always 0 for nonhold powers
 		if (self->client->ps.fd.forceButtonNeedRelease)
@@ -6269,7 +6279,10 @@ void WP_ForcePowersUpdate( gentity_t *self, usercmd_t *ucmd )
 			 self->client->ps.fd.forcePowerSelected != FP_PULL))
 			WP_DoSpecificPower( self, ucmd, self->client->ps.fd.forcePowerSelected );
 	}
-	else
+	else if (!(ucmd->buttons & BUTTON_FORCEPOWER) ||
+		(self->r.svFlags & SVF_BOT) || self->s.number >= MAX_CLIENTS ||
+		(self->client->ps.fd.forcePowerSelected != FP_PUSH &&
+		 self->client->ps.fd.forcePowerSelected != FP_PULL))
 	{
 		self->client->ps.fd.forceButtonNeedRelease = 0;
 	}

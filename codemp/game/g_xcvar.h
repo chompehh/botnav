@@ -410,6 +410,7 @@ XCVAR_DEF( bot_strafetrack_bots, "0", NULL, CVAR_ARCHIVE, qtrue )
 // 1 keeps current saber hit checks; higher values sample saber arcs more finely.
 XCVAR_DEF( g_hitDetectionSubsteps, "1", NULL, CVAR_ARCHIVE, qtrue )
 XCVAR_DEF( g_forceInputDebug, "0", NULL, CVAR_ARCHIVE, qtrue )
+XCVAR_DEF( g_inputBufferMs, "0", NULL, CVAR_ARCHIVE, qtrue )
 XCVAR_DEF( bot_strafe_minledge, "200", NULL, CVAR_ARCHIVE, qtrue )
 XCVAR_DEF( bot_strafe_wallmargin, "32", NULL, CVAR_ARCHIVE, qtrue )
 XCVAR_DEF( bot_strafe_tolerance, "80", NULL, CVAR_ARCHIVE, qtrue )

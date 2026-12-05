@@ -9,6 +9,7 @@
 #include "ai_combat_tuning.h"
 #include "bg_backstab.h"
 #include "g_hit_detection.h"
+#include "g_input_buffer.h"
 #include "g_spawnpoint.h"
 #include "ai_strafejump.h"
 #include "ai_traversal.h"
@@ -53,6 +54,36 @@ BOOST_AUTO_TEST_CASE(duel_preparation_waits_until_aim_is_settled)
 	BOOST_CHECK(!NewBotAI_DuelPreparationReady(100, 5.0f, 0.0f));
 	BOOST_CHECK(!NewBotAI_DuelPreparationReady(100, 0.0f, -5.0f));
 	BOOST_CHECK(NewBotAI_DuelPreparationReady(100, -4.9f, 4.9f));
+}
+
+BOOST_AUTO_TEST_CASE(passive_saber_defense_requires_real_player_damage)
+{
+	BOOST_CHECK(!NewBotAI_PassiveSaberDefense(9, 1));
+	BOOST_CHECK(NewBotAI_PassiveSaberDefense(10, 1));
+	BOOST_CHECK(!NewBotAI_PassiveSaberDefense(100, 0));
+}
+
+BOOST_AUTO_TEST_CASE(input_buffer_expires_and_new_commands_replace_pending)
+{
+	g_input_buffer_t buffer = {};
+	G_InputBufferQueue(&buffer, 3, 1000, 150, 0);
+	BOOST_CHECK_EQUAL(G_InputBufferNext(&buffer, 0, 1150, 1), 3);
+	BOOST_CHECK_EQUAL(G_InputBufferNext(&buffer, 0, 1151, 1), 0);
+	G_InputBufferQueue(&buffer, 3, 2000, 150, 0);
+	BOOST_CHECK_EQUAL(G_InputBufferNext(&buffer, 4, 2010, 1), 4);
+	BOOST_CHECK_EQUAL(G_InputBufferNext(&buffer, 0, 2011, 1), 0);
+	G_InputBufferQueue(&buffer, 3, 3000, 150, 0);
+	BOOST_CHECK_EQUAL(G_InputBufferNext(&buffer, 0, 3001, 0), 0);
+	G_InputBufferQueue(&buffer, 3, 4000, 1000, 1);
+	BOOST_CHECK_EQUAL(G_InputBufferNext(&buffer, 0, 4250, 1), 3);
+	BOOST_CHECK_EQUAL(G_InputBufferNext(&buffer, 0, 4251, 1), 0);
+}
+
+BOOST_AUTO_TEST_CASE(force_press_only_latches_after_a_cast_starts)
+{
+	BOOST_CHECK(!G_ForceThrowStarted(1200, 1200, 1000));
+	BOOST_CHECK(!G_ForceThrowStarted(0, 0, 1000));
+	BOOST_CHECK(G_ForceThrowStarted(1000, 1600, 1000));
 }
 
 BOOST_AUTO_TEST_CASE(approach_kicks_without_overriding_defense)
@@ -3206,14 +3237,6 @@ BOOST_AUTO_TEST_CASE( saber_duel_mode_preserves_force_mode_behavior_and_preferen
 	BOOST_CHECK_EQUAL( NewBotAI_DuelOfferType(-5, 0, 2), 1 );
 	BOOST_CHECK_EQUAL( NewBotAI_DuelOfferType(-4, 0, 1), 0 );
 	BOOST_CHECK_EQUAL( NewBotAI_DuelOfferType(-5, 1, 2), 0 );
-}
-
-BOOST_AUTO_TEST_CASE( duel_target_search_expands_when_humans_are_overchallenged )
-{
-	BOOST_CHECK(NewBotAI_ExpandDuelTargetSearch(-4, 1));
-	BOOST_CHECK(NewBotAI_ExpandDuelTargetSearch(-5, 1));
-	BOOST_CHECK(!NewBotAI_ExpandDuelTargetSearch(-3, 1));
-	BOOST_CHECK(!NewBotAI_ExpandDuelTargetSearch(-4, 0));
 }
 
 BOOST_AUTO_TEST_CASE( duel_style_selection_respects_matchup_and_combo_phase )

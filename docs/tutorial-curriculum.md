@@ -1,5 +1,21 @@
 # Duel tutorial curriculum
 
+`bot_tutorial 1` and `2` enable coaching globally (private and public);
+`-1` and `-2` offer the same modes by individual opt-in, and `0` sends no
+automatic prompts or coaching. In opt-in modes, new guests are prompted after
+8 saber duels against bots, returning guests and logged-in players after 20.
+Prior opt-ins are prompted on reconnect until they decline; declining or
+allowing the 45-second prompt to expire waits another interval in the current
+connection. Reply `yes` or `no` in chat, or use
+`/yes` or `/no` in chat or console. `/tutorial` opts in without waiting,
+including when the cvar is 0. `bot_nochat` still disables bot messages.
+If no bot prompt is pending, `yes`/`no` casts an active public vote instead.
+Prompt counts and decisions persist by account or guest identity, including
+when detailed duel tracking is disabled. Guest prompt history is not merged
+into an account on login. A server may also define a `tutorial` vstr and
+enable vstr voting so players can use `/callvote vstr tutorial` to enable
+coaching server-wide.
+
 The catalog contains 150 beginner and 150 advanced original messages, plus
 100 evidence-selected, personalized long-chain messages in **Group C** below. The
 Force duels activate loss coaching. Players with at least ten saber or Force

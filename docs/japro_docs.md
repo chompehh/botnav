@@ -29,6 +29,7 @@
 #### Force 
 	g_tweakForce		0	//Configured with /tweakForce command.
 	g_forceInputDebug	0	//1=Server-console force input diagnostics, limited to one message/client/second. 0=off.
+	g_inputBufferMs	0	//Optional human generic push/pull input buffer in ms (max 250); 0=off.
 	g_fixSaberInGrip	0	//1=Grip does not turn off lightsaber. 2=Same as 1 and also target can toggle lightsaber in grip. 3=Same as 2 and also target can switch saberstyle in grip.
 	g_fixLightning		0	//1=Lightning gives forcepoints to target. 2=Same as 1 with reduced damage. 3=Same as 2 with no melee bonus.
 	g_fixGetups			0  //1=Allow grip during knockdown recovery. 2=Allow grip/push/pull during knockdown recovery.
@@ -49,6 +50,9 @@ rather than polling a later frame's buttons/aim. Dedicated push/pull generic com
 already use post-movement aim and have no generic-command flood debounce here.
 A cast animation/sound does not guarantee a legal target: empty casts, blocked sight,
 range/cone rejection, teams, absorb and counter-force remain normal gameplay.
+For human selected push/pull, holding `+forcepower` retries while blocked and latches
+only once a cast starts; releasing the key cancels the retry. This is independent of
+the optional generic-command buffer, which is disabled by default.
 `g_forceInputDebug 1` distinguishes lockouts, unusable powers, missing legal targets,
 grip acquisition and applied client impulses; it reports resolved command/server times
 and aim without sending chat messages. Disable it after investigation.

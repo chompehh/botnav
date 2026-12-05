@@ -14182,7 +14182,7 @@ void BotSaberPressureDamage(gentity_t *target, gentity_t *attacker, int damage, 
 }
 
 //Notifies the bot that he has taken damage from "attacker".
-void BotDamageNotification(gclient_t *bot, gentity_t *attacker, int mod)
+void BotDamageNotification(gclient_t *bot, gentity_t *attacker, int mod, int damage)
 {
 	bot_state_t *bs;
 	bot_state_t *bs_a;
@@ -14250,6 +14250,10 @@ void BotDamageNotification(gclient_t *bot, gentity_t *attacker, int mod)
 	bs->lastHurt = attacker;
 	bs->lastHurtTime = level.time;
 	bs->lastHurtMod = mod;
+	if (NewBotAI_PassiveDuelMode(BotGetNewBotAITargetMode(), bot->ps.duelInProgress) &&
+		NewBotAI_PassiveSaberDefense(damage,
+		attacker->s.number != bot->ps.clientNum && attacker->s.number < level.maxclients))
+		bs->passiveSaberDefenseUntil = level.time + 3000;
 	/* Saber, melee and stun hits physically engage the bot; lightning and projectiles do not. */
 	if (mod == MOD_SABER || mod == MOD_MELEE || mod == MOD_STUN_BATON)
 		bs->lastHardHitTime = level.time;
@@ -25772,10 +25776,10 @@ static qboolean NewBotAI_InFFAExploreWindow(bot_state_t *bs, int targetMode)
 }
 
 //Bots may only request a duel once every 7 seconds by default; bot-initiated bot-vs-bot
-//offers are throttled much harder (2 minutes) in -3/-4/-5 target modes so human duel
+//offers are throttled longer in -3/-4/-5 target modes so human duel
 //opportunities are not crowded out by rapid bot challenge loops.
 #define NEWBOTAI_DUEL_REQUEST_COOLDOWN_MS 7000
-#define NEWBOTAI_DUEL_REQUEST_BOT_VS_BOT_COOLDOWN_MS 120000
+#define NEWBOTAI_DUEL_REQUEST_BOT_VS_BOT_COOLDOWN_MS 15000
 #define NEWBOTAI_DUEL_REQUEST_MIN_INTERVAL_MS 1000
 #define NEWBOTAI_DUEL_OFFER_HOLD_MS 3000
 #define NEWBOTAI_DUEL_OFFER_HOLD_DAMAGE_CANCEL 30
@@ -25797,6 +25801,11 @@ static qboolean NewBotAI_PrepareDuelTarget(bot_state_t *bs, gentity_t *target)
 		bs->duelPrepareHealth = self->health;
 		VectorCopy(self->client->ps.viewangles, bs->duelPrepareStartAngles);
 	}
+	if (bs->cur_ps.groundEntityNum == ENTITYNUM_NONE || bs->navHazardUntil > level.time)
+	{
+		bs->duelPrepareSince = level.time;
+		VectorCopy(self->client->ps.viewangles, bs->duelPrepareStartAngles);
+	}
 	if (self->health <= bs->duelPrepareHealth - NEWBOTAI_DUEL_OFFER_HOLD_DAMAGE_CANCEL ||
 		(level.time - bs->duelPrepareSince > 2000 && bs->duelOfferHoldUntil <= level.time))
 	{
@@ -25812,7 +25821,8 @@ static qboolean NewBotAI_PrepareDuelTarget(bot_state_t *bs, gentity_t *target)
 	toTarget[2] -= self->client->ps.viewheight * VectorLength(toTarget) / 256.0f;
 	vectoangles(toTarget, bs->duelPrepareAimAngles);
 	VectorCopy(bs->duelPrepareAimAngles, bs->ideal_viewangles);
-	if (self->client->ps.weapon == WP_SABER && self->client->ps.saberHolstered < 2 &&
+	if (!NewBotAI_PassiveDuelMode(BotGetNewBotAITargetMode(), self->client->ps.duelInProgress) &&
+		self->client->ps.weapon == WP_SABER && self->client->ps.saberHolstered < 2 &&
 		!self->client->ps.saberInFlight && self->client->ps.weaponTime <= 0)
 		Cmd_ToggleSaber_f(self);
 	return NewBotAI_DuelPreparationReady(level.time - bs->duelPrepareSince,
@@ -25914,13 +25924,11 @@ static qboolean NewBotAI_TryIssueBotDuelChallenge(bot_state_t *bs, int targetMod
 	if (!NewBotAI_PrepareDuelTarget(bs, bs->currentEnemy))
 		return qtrue;
 
+	if (G_DuelTraceTarget(&g_entities[bs->client]) != bs->currentEnemy->s.number)
+		return qtrue;
+
 	duelType = NewBotAI_DuelOfferType(targetMode,
 		(bs->currentEnemy->r.svFlags & SVF_BOT) != 0, bs->humanDuelTypePref);
-	if (!(bs->currentEnemy->r.svFlags & SVF_BOT))
-	{
-		bs->humanDuelAttemptTarget = bs->currentEnemy->s.number + 1;
-		bs->humanDuelAttemptTime = level.time;
-	}
 	Cmd_EngageDuel_f(&g_entities[bs->client], duelType);
 
 	bs->botDuelRequestThrottleUntil = level.time + NEWBOTAI_DUEL_REQUEST_MIN_INTERVAL_MS;
@@ -25932,6 +25940,11 @@ static qboolean NewBotAI_TryIssueBotDuelChallenge(bot_state_t *bs, int targetMod
 		return qfalse;
 	}
 	bs->botDuelRetryUntil = 0;
+	if (!(bs->currentEnemy->r.svFlags & SVF_BOT))
+	{
+		bs->humanDuelAttemptTarget = bs->currentEnemy->s.number + 1;
+		bs->humanDuelAttemptTime = level.time;
+	}
 	bs->botChallengingTime = level.time + NewBotAI_GetDuelRequestCooldownMs(
 		NEWBOTAI_DUEL_REQUEST_COOLDOWN_MS,
 		NEWBOTAI_DUEL_REQUEST_BOT_VS_BOT_COOLDOWN_MS,
@@ -28680,14 +28693,12 @@ static void NewBotAI_ApplyPassiveEtiquette(bot_state_t *bs, bot_input_t *bi, int
 		!bs->currentEnemy || !bs->currentEnemy->client)
 	{
 		bs->passiveWalkTarget = 0;
-		bs->passiveWalkHolsterAt = 0;
 		return;
 	}
 	if (bs->passiveWalkTarget != bs->currentEnemy->s.number + 1)
 	{
 		bs->passiveWalkTarget = bs->currentEnemy->s.number + 1;
 		bs->passiveWalkRange = Q_irand(400, 600);
-		bs->passiveWalkHolsterAt = 0;
 	}
 	targetDist = Distance(bs->origin, bs->currentEnemy->client->ps.origin);
 	if (NewBotAI_PassiveWalk(passive, bs->cur_ps.groundEntityNum != ENTITYNUM_NONE,
@@ -28695,14 +28706,6 @@ static void NewBotAI_ApplyPassiveEtiquette(bot_state_t *bs, bot_input_t *bi, int
 		(float)bs->passiveWalkRange))
 	{
 		bi->actionflags |= ACTION_WALK;
-		if (!bs->passiveWalkHolsterAt &&
-			(bi->speed > 0.0f || (bi->actionflags & (ACTION_MOVEFORWARD | ACTION_MOVEBACK |
-				ACTION_MOVELEFT | ACTION_MOVERIGHT))))
-			bs->passiveWalkHolsterAt = level.time + Q_irand(300, 2000);
-		if (bs->passiveWalkHolsterAt && bs->passiveWalkHolsterAt <= level.time &&
-			self->client->ps.weapon == WP_SABER && self->client->ps.saberHolstered < 2 &&
-			!self->client->ps.saberInFlight)
-			Cmd_ToggleSaber_f(self);
 	}
 }
 
@@ -28729,6 +28732,13 @@ static void NewBotAI_FilterDuelOnlyInput(bot_state_t *bs, bot_input_t *bi)
 	ps = &g_entities[bs->client].client->ps;
 	passive = NewBotAI_PassiveDuelMode(BotGetNewBotAITargetMode(), ps->duelInProgress);
 	saberOnly = NewBotAI_IsSaberOnlyDuel(bs);
+	if (passive && ps->weapon == WP_SABER && !ps->saberInFlight)
+	{
+		const qboolean defend = bs->passiveSaberDefenseUntil > level.time;
+		if ((defend && ps->saberHolstered == 2) ||
+			(!defend && ps->saberHolstered < 2))
+			Cmd_ToggleSaber_f(&g_entities[bs->client]);
+	}
 	if (NewBotAI_TargetModeDuelOnly(BotGetNewBotAITargetMode()))
 		NewBotAI_ApplyPassiveEtiquette(bs, bi, passive);
 	if (!passive && !saberOnly)
@@ -33879,9 +33889,7 @@ int NewBotAI_ScanForEnemies(bot_state_t* bs) {
 	int lowHangingFruitHP;
 	float lowHangingFruitDistance;
 	qboolean unattendedSaberSoak;
-	qboolean expandSearch = qfalse;
 	const float configuredTargetDistanceLimit = BotGetTargetDistanceLimit();
-	float targetDistanceLimit = configuredTargetDistanceLimit;
 	const float targetHealthFloor = 0.25f;
 	const float targetHealthCeil = 1.0f;
 	const float selfLowHealthBiasScale = 0.005f;
@@ -33889,31 +33897,6 @@ int NewBotAI_ScanForEnemies(bot_state_t* bs) {
 
 	targetMode = BotGetNewBotAITargetMode();
 	unattendedSaberSoak = BotUnattendedSaberSoak(targetMode);
-	{
-		qboolean crowdedHuman = qfalse;
-
-		if (BotTargetModeIsDuelOnly(targetMode))
-		{
-			for (i = 0; i < MAX_CLIENTS; i++)
-			{
-				gentity_t *human = &g_entities[i];
-
-				if (human->inuse && human->client &&
-					human->client->pers.connected == CON_CONNECTED &&
-					!(human->r.svFlags & SVF_BOT) &&
-					NewBotAI_HumanDuelCrowded(human))
-				{
-					crowdedHuman = qtrue;
-					break;
-				}
-			}
-		}
-		if (NewBotAI_ExpandDuelTargetSearch(targetMode, crowdedHuman))
-		{
-			expandSearch = qtrue;
-			targetDistanceLimit = 0.0f;
-		}
-	}
 	lowHangingFruitHP = BotGetLowHangingFruitHP();
 	lowHangingFruitDistance = BotGetLowHangingFruitDistance();
 	allowLowHangingFruit = ((level.gametype == GT_FFA || level.gametype == GT_TEAM) &&
@@ -34040,7 +34023,7 @@ int NewBotAI_ScanForEnemies(bot_state_t* bs) {
 			}
 
 			if (ent && ent->inuse && PassStandardEnemyChecks(bs, ent) &&
-				(expandSearch || BotPVSCheck(ent->client->ps.origin, bs->eye)) &&
+				BotPVSCheck(ent->client->ps.origin, bs->eye) &&
 				PassLovedOneCheck(bs, ent)) {
 				float normalizedHealth = 0.25 + (ent->health - 1) * (1 - 0.25) / (100 - 1); //Range .25 to 1
 				qboolean isLowHangingFruit = qfalse;
@@ -34105,7 +34088,7 @@ int NewBotAI_ScanForEnemies(bot_state_t* bs) {
 					continue;
 				}
 
-				if (targetDistanceLimit > 0.0f && enemyDist > targetDistanceLimit)
+				if (configuredTargetDistanceLimit > 0.0f && enemyDist > configuredTargetDistanceLimit)
 				{
 					continue;
 				}
@@ -34189,7 +34172,7 @@ static gentity_t *NewBotAI_GetPendingDuelChallenger(bot_state_t *bs, int targetM
 				*duelTypeOut = duelType;
 			return challenger;
 		}
-		if (botGated || botChallenger || challenger->client->ps.duelTime <= level.time)
+		if (botGated || botChallenger)
 			continue;
 		if (!BotTargetModeAllowsBotDuelChallenges(targetMode))
 			continue;
@@ -34238,13 +34221,18 @@ static qboolean NewBotAI_AcceptDuelFrom(bot_state_t *bs, gentity_t *challenger, 
 	if (VectorLength(toChallenger) > NEWBOTAI_DUEL_ACCEPT_RANGE ||
 		!OrgVisible(bs->eye, challenger->client->ps.origin, bs->client))
 	{
-		if (!human)
+		if (!human && VectorLength(toChallenger) > 512.0f)
 			return qfalse;
 		NewBotAI_GetAim(bs);
-		trap->EA_MoveForward(bs->client);
+		if (OrgVisible(bs->eye, challenger->client->ps.origin, bs->client))
+			trap->EA_MoveForward(bs->client);
+		else
+			NewBotAI_RunNavigationOrAlone(bs, 0.0f);
 		return qtrue;
 	}
 	if (!NewBotAI_PrepareDuelTarget(bs, challenger))
+		return qtrue;
+	if (G_DuelTraceTarget(self) != challenger->s.number)
 		return qtrue;
 
 	//A pending own offer blocks acceptance; human offers take priority, and
