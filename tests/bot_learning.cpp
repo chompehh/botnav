@@ -682,6 +682,21 @@ BOOST_AUTO_TEST_CASE( wall_escape_tokens_are_appended_responses )
 	BOOST_CHECK_EQUAL( (int)BOTLEARN_TOK_WALLRUN, 11 );
 	BOOST_CHECK_EQUAL( (int)BOTLEARN_TOK_HOP, 13 );
 	BOOST_CHECK_EQUAL( std::string( BotLearn_TokenName( BOTLEARN_TOK_ROLL ) ), "roll" );
+	BOOST_CHECK_EQUAL( std::string( BotLearn_TokenName( BOTLEARN_TOK_CROUCH ) ), "crouch" );
+	BOOST_CHECK( BotLearn_IsResponseToken( BOTLEARN_TOK_CROUCH ) );
+	BOOST_CHECK( BotLearn_CrouchEdge(1, 0, -127, 1, 50) );
+	BOOST_CHECK( !BotLearn_CrouchEdge(0, 0, -127, 1, 50) );
+	BOOST_CHECK( !BotLearn_CrouchEdge(1, -127, -127, 1, 50) );
+	BOOST_CHECK( !BotLearn_CrouchEdge(1, 0, -127, 0, 50) );
+	BOOST_CHECK( !BotLearn_CrouchEdge(1, 0, -127, 1, 101) );
+	BOOST_CHECK( BotLearn_CrouchAnimationAllowed(BOTH_STAND1, BOTH_STAND1, 1, 0) );
+	BOOST_CHECK( !BotLearn_CrouchAnimationAllowed(BOTH_ROLL_F, BOTH_STAND1, 1, 0) );
+	BOOST_CHECK( !BotLearn_CrouchAnimationAllowed(BOTH_GETUP_BROLL_R, BOTH_STAND1, 1, 0) );
+	BOOST_CHECK( !BotLearn_CrouchAnimationAllowed(BOTH_STAND1, BOTH_ROLL_STAB, 1, 0) );
+	BOOST_CHECK( !BotLearn_CrouchAnimationAllowed(BOTH_STAND1, BOTH_STAND1, 1, 1) );
+	BOOST_CHECK( !BotLearn_CrouchAnimationAllowed(-1, BOTH_STAND1, 1, 0) );
+	BOOST_CHECK( !BotLearn_CrouchAnimationAllowed(BOTH_STAND1, -1, 1, 0) );
+	BOOST_CHECK( !BotLearn_CrouchAnimationAllowed(BOTH_STAND1, BOTH_STAND1, 0, 0) );
 	BOOST_CHECK( BotLearn_IsResponseToken( BOTLEARN_TOK_WALLRUN ) );
 	BOOST_CHECK( BotLearn_IsResponseToken( BOTLEARN_TOK_HOP ) );
 	BOOST_CHECK( BotLearn_IsResponseToken( BOTLEARN_TOK_JUMP ) );
@@ -1112,7 +1127,8 @@ BOOST_AUTO_TEST_CASE( saber_recipe_learning_preserves_tokens_and_requires_exact_
 {
 	BOOST_CHECK_EQUAL( BOTLEARN_TOK_SWING, 7 );
 	BOOST_CHECK_EQUAL( BOTLEARN_TOK_HOP, 13 );
-	BOOST_CHECK_EQUAL( BOTLEARN_TOK_COUNT, 14 );
+	BOOST_CHECK_EQUAL( BOTLEARN_TOK_CROUCH, BOTLEARN_TOK_HOP + 1 );
+	BOOST_CHECK_EQUAL( BOTLEARN_TOK_COUNT, BOTLEARN_TOK_CROUCH + 1 );
 	BOOST_CHECK_EQUAL( BotLearn_SaberSequenceAttack( -1, 0 ), -1 );
 	BOOST_CHECK_EQUAL( BotLearn_SaberSequenceAttack( BOTLEARN_SABER_SEQUENCE_COUNT, 0 ), -1 );
 	BOOST_CHECK_EQUAL( BotLearn_SaberSequenceAttack( 0, -1 ), -1 );

@@ -4,6 +4,66 @@
 #include <math.h>
 #include "g_bot_learning.h"
 
+static inline int NewBotAI_DefenseReserve(float aggression)
+{
+	if (aggression < -1.0f) aggression = -1.0f;
+	if (aggression > 1.0f) aggression = 1.0f;
+	return 50 - (int)(aggression * 10.0f);
+}
+
+static inline int NewBotAI_DefenseCanStart(int force, int cost, int health,
+	float aggression)
+{
+	return force >= cost &&
+		(health <= 20 || force - cost >= NewBotAI_DefenseReserve(aggression));
+}
+
+static inline int NewBotAI_AbsorbCanStart(int force, int cost)
+{
+	return force >= cost;
+}
+
+static inline int NewBotAI_ShouldStopProtect(int force, int health,
+	float aggression, int threat)
+{
+	return !threat || (health > 20 && force < NewBotAI_DefenseReserve(aggression));
+}
+
+static inline int NewBotAI_ProtectCanPair(int darkEnemy, int comboEnabled, int absorbActive,
+	int absorbAvailable, int force, int protectCost, int absorbCost)
+{
+	return !darkEnemy || (comboEnabled && (absorbActive ||
+		(absorbAvailable && force >= protectCost + absorbCost)));
+}
+
+static inline int NewBotAI_AbsorbNeedsRecovery(int force, int absorbActive,
+	int absorbRemainingMs, int draining, int inDrainRange)
+{
+	if (!inDrainRange)
+		return 0;
+	return (absorbActive && (force <= 35 ||
+		(absorbRemainingMs > 0 && absorbRemainingMs <= 1000))) ||
+		(!absorbActive && force < (draining ? 40 : 20));
+}
+
+static inline int NewBotAI_ForceRecoveryReady(int force, int absorbCost,
+	int health, int canHeal, int maxForce, int maxHealth, int separated, int elapsedMs)
+{
+	if (absorbCost < 0)
+		return 0;
+	if (separated && elapsedMs < 10000)
+		return force >= maxForce && (!canHeal || health >= maxHealth);
+	return force >= absorbCost + 40 &&
+		(!canHeal || health >= 75 || elapsedMs >= 10000);
+}
+
+static inline int NewBotAI_DenyRecoveryEscape(int health, int force,
+	float distance, float fleeingSpeed)
+{
+	return (health < 75 || force < 40) && distance > 160.0f &&
+		distance < 900.0f && fleeingSpeed > 100.0f;
+}
+
 static inline float NewBotAI_AggressionBias(float base, float flagBase, int carrying,
 	float healthAdjustment, float forceAdjustment, float personality)
 {
@@ -678,6 +738,35 @@ static inline int NewBotAI_SweepChainCounterReady(newbotai_saber_tactic_context_
 		range <= NEWBOTAI_CHAIN_COUNTER_RANGE;
 }
 
+/* A linked attack's start and return are bounded openings, not permission to
+ * override a block, a recent hit, or an active safety exit. */
+static inline int NewBotAI_SweepOpeningCounterReady(newbotai_saber_tactic_context_t context,
+	int phase, int elapsed)
+{
+	return (context.saberOnlyDuel || context.saberCombat) && context.enemySwingChain >= 2 &&
+		(phase == 0 || phase == 2) && elapsed >= 0 && elapsed <= 150 &&
+		context.closingKnown && context.currentDistance <= NEWBOTAI_CHAIN_COUNTER_RANGE &&
+		(context.closingSpeed > 0.0f || context.currentDistance < 80.0f) &&
+		context.enemyDistance <= NEWBOTAI_SABER_SWING_START_MAX_RANGE &&
+		context.counterReady && !context.recentlyHurt && !context.selfAttacking &&
+		!context.selfBlocked && !NewBotAI_SaberNeedsSafetyExit(context);
+}
+
+static inline int NewBotAI_CrouchDuringSwing(int attacking, int grounded, int blocked,
+	int defense, int recovering, float range, float speedSquared, int elapsed)
+{
+	return attacking && grounded && !blocked && !defense && !recovering &&
+		range >= 0.0f && range <= 75.0f && speedSquared < 30000.0f &&
+		elapsed >= 0 && elapsed <= 150;
+}
+
+static inline int NewBotAI_CrouchSwingChoice(int preference, unsigned int swingSeed)
+{
+	if (preference < -5) preference = -5;
+	if (preference > 5) preference = 5;
+	return (int)(swingSeed % 100U) < 10 + preference;
+}
+
 // Saber-only dodge against a sweep chain: from the third linked swing on, step in rather
 // than keep backing away (the chain otherwise pushes the bot across the arena).
 static inline int NewBotAI_SweepChainStepsIn(int enemyChain, float enemyDistance2D)
@@ -1067,6 +1156,15 @@ static inline float NewBotAI_SaberApplyYawOffset(float baseYaw, float offset)
 	while (baseYaw >= 360.0f) baseYaw -= 360.0f;
 	while (baseYaw < 0.0f) baseYaw += 360.0f;
 	return baseYaw;
+}
+
+static inline float NewBotAI_SaberFootingYaw(float baseYaw, float sweepYaw, float wiggleYaw,
+	float aimScale)
+{
+	float offset = (sweepYaw + wiggleYaw) * aimScale;
+	if (offset > 60.0f) offset = 60.0f;
+	if (offset < -60.0f) offset = -60.0f;
+	return NewBotAI_SaberApplyYawOffset(baseYaw, offset);
 }
 
 static inline float NewBotAI_SaberStepYawOffset(float current, float target, int elapsedMs)
@@ -2813,6 +2911,46 @@ static inline int NewBotAI_MutualOfferBlocksAcceptance(int ownTarget, int challe
 	return ownTarget == challenger && ownUntil >= now;
 }
 
+static inline int NewBotAI_IncomingDuelOfferValid(int target, int bot, int offerTime,
+	int now, int challengerDueling, int challengerIsBot, int modeAllowsBots,
+	int offerType, int modeType)
+{
+	return !challengerDueling && target == bot && offerTime > 0 &&
+		offerTime + 2000 >= now &&
+		(!challengerIsBot || (modeAllowsBots && offerType == modeType));
+}
+
+static inline int NewBotAI_CombatDebugFollower(int connected, int spectator,
+	int following, int followFlag, int target, int bot)
+{
+	return connected && spectator && following && followFlag && target == bot;
+}
+
+/* Suppress hazards; return 2 when the next decision should summarize them. */
+static inline int NewBotAI_CombatDebugHazard(int hazard, int now,
+	int *active, int *start, int *last, int *repeats)
+{
+	int summary;
+
+	if (*active && now < *start)
+		*active = 0;
+	if (hazard)
+	{
+		if (!*active)
+		{
+			*active = 1;
+			*start = now;
+			*repeats = 0;
+		}
+		*last = now;
+		++*repeats;
+		return 0;
+	}
+	summary = *active;
+	*active = 0;
+	return summary ? 2 : 1;
+}
+
 static inline int NewBotAI_DuelPreparationReady(int elapsed, float yawError, float pitchError)
 {
 	return elapsed >= 100 && fabsf(yawError) < 5.0f && fabsf(pitchError) < 5.0f;
@@ -3096,6 +3234,21 @@ static inline int NewBotAI_JumpSwingEligible(float enemyDistance2D, int grounded
 		enemyDistance2D <= NEWBOTAI_JUMP_SWING_MAX_RANGE;
 }
 
+static inline int NewBotAI_JumpSwingPursuit(int duel, int enemyAirborne, float enemyVerticalSpeed,
+	float enemyAwaySpeed, int alreadyAttempted)
+{
+	return duel && enemyAirborne && enemyVerticalSpeed > 80.0f &&
+		enemyAwaySpeed > 100.0f && !alreadyAttempted;
+}
+
+static inline int NewBotAI_JumpSwingPursuitEligible(float distance, float height,
+	int grounded, int saberReady, int enemySwinging, int enemyDown)
+{
+	return grounded && saberReady && !enemySwinging && !enemyDown &&
+		distance >= NEWBOTAI_JUMP_SWING_MIN_RANGE && distance <= 260.0f &&
+		height >= -96.0f && height <= 96.0f;
+}
+
 // The engine only picks a DFA from forward-only movement with attack while rising fast.
 static inline int NewBotAI_InputCouldStartDFA(int strongStance, int forwardMove, int rightMove,
 	int attackOrSwinging, int airborneOrJumping)
@@ -3108,6 +3261,28 @@ static inline int NewBotAI_InputCouldStartDFA(int strongStance, int forwardMove,
 static inline int NewBotAI_JumpSwingAirAttackReady(int airborne, float verticalSpeed)
 {
 	return airborne && verticalSpeed <= NEWBOTAI_DFA_RISE_SPEED;
+}
+
+static inline int NewBotAI_JumpSwingAirPressReady(int airborne, float verticalSpeed, int jumpHeld)
+{
+	return !jumpHeld && NewBotAI_JumpSwingAirAttackReady(airborne, verticalSpeed);
+}
+
+static inline int NewBotAI_JumpSwingForward(int stage, float range, int retreat)
+{
+	if (retreat)
+		return -1;
+	return stage == NEWBOTAI_JUMP_SWING_AIR_ATTACK && range > 100.0f;
+}
+
+static inline float NewBotAI_JumpSwingYawOffset(int stage, int side, int forward)
+{
+	(void)stage;
+	if (forward < 0)
+		return 0.0f;
+	/* A/D aimed 90 degrees off the target, and WA/WD at 45 degrees,
+	 * both move toward it. Backward diagonals remain target-facing. */
+	return (side < 0 ? -1.0f : 1.0f) * (forward > 0 ? 45.0f : 90.0f);
 }
 
 // Combo gaps measured from jundon/void: pull->kick 0ms, throw->pull ~66ms, grip->throw

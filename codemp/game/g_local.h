@@ -2027,7 +2027,7 @@ qboolean G_GetDuelParticipantName(gentity_t *ent, char *name, int nameSize);
 qboolean G_GetRatedDuelParticipantNames(gentity_t *ent, gentity_t *opponent, char *entName, int entNameSize, char *opponentName, int opponentNameSize);
 int G_GetDuelBotSkillLevel(gentity_t *ent);
 float G_GetSeedEloForDuelName(const char *username);
-int G_GetBotCounterOpponentSkill(gentity_t *bot, gentity_t *human);
+int G_GetBotCounterOpponentSkill(gentity_t *bot, gentity_t *human, int *ratingSource);
 int G_ArcadeCountIngameHumans(void);
 int G_ArcadeCountReservedClientSlots(void);
 int G_ArcadeCountActiveNonSpectatorClients(void);

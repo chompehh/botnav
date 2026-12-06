@@ -520,6 +520,66 @@ static inline int G_DuelTutorialRatedDuels(sqlite3 *db, const char *name, int *d
 	return rc;
 }
 
+enum {
+	DUEL_TUTORIAL_LEGACY,
+	DUEL_TUTORIAL_INTERMEDIATE,
+	DUEL_TUTORIAL_ADVANCED
+};
+
+static inline int G_DuelTutorialForceTier(int rated, double elo)
+{
+	if (!rated || elo < 1100.0)
+		return DUEL_TUTORIAL_LEGACY;
+	return elo > 1200.0 ? DUEL_TUTORIAL_ADVANCED : DUEL_TUTORIAL_INTERMEDIATE;
+}
+
+static inline int G_DuelTutorialForceRating(sqlite3 *db, const char *name, int *tier)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc;
+	*tier = DUEL_TUTORIAL_LEGACY;
+	rc = sqlite3_prepare_v2(db,
+		"SELECT elo FROM ("
+		"SELECT winner_elo AS elo,end_time,rowid AS duel_id,1 AS side FROM LocalDuel "
+		"WHERE type=1 AND winner=?1 COLLATE NOCASE AND typeof(winner_elo) IN ('integer','real') AND winner_elo > -998 "
+		"UNION ALL SELECT loser_elo AS elo,end_time,rowid AS duel_id,0 AS side FROM LocalDuel "
+		"WHERE type=1 AND loser=?1 COLLATE NOCASE AND typeof(loser_elo) IN ('integer','real') AND loser_elo > -998) "
+		"ORDER BY end_time DESC,duel_id DESC,side DESC LIMIT 1", -1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
+	if (rc == SQLITE_OK)
+	{
+		rc = sqlite3_step(stmt);
+		if (rc == SQLITE_ROW)
+		{
+			int type = sqlite3_column_type(stmt, 0);
+			if (type == SQLITE_INTEGER || type == SQLITE_FLOAT)
+				*tier = G_DuelTutorialForceTier(1, sqlite3_column_double(stmt, 0));
+			rc = SQLITE_OK;
+		}
+		else if (rc == SQLITE_DONE)
+			rc = SQLITE_OK;
+	}
+	sqlite3_finalize(stmt);
+	return rc;
+}
+
+static inline int G_DuelTutorialUseBasics(int tier, int legacyPreferBasics)
+{
+	return tier == DUEL_TUTORIAL_LEGACY && legacyPreferBasics;
+}
+
+static inline int G_DuelTutorialStockFirst(int tier)
+{
+	return tier == DUEL_TUTORIAL_INTERMEDIATE;
+}
+
+static inline int G_DuelTutorialLessonTierAllowed(int tier, int lesson)
+{
+	if (lesson < 0 || lesson >= (int)DUEL_CURRICULUM_COUNT)
+		return 0;
+	return tier == DUEL_TUTORIAL_LEGACY || g_duelCurriculumLessons[lesson].advanced;
+}
+
 static inline int G_DuelTutorialMarkPattern(sqlite3 *db, const char *identity, int kind, int mode, int pattern, int rotation)
 {
 	sqlite3_stmt *stmt = NULL;

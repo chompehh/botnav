@@ -358,7 +358,9 @@ typedef struct bot_state_s
 	int					jumpSwingStage; // newbotai_jump_swing_stage_t
 	int					jumpSwingStageTime;
 	int					jumpSwingDir; // strafe side for the jump-swing (-1 left, 1 right)
+	int					jumpSwingRetreat;
 	int					jumpSwingNextTime; // next time a jump-swing may be rolled
+	int					jumpSwingPursuitTarget; // opponent index + 1 until landing
 	int					snipeStage; // botcombat_snipe_stage_t
 	int					snipeStageTime;
 	qboolean			snipeAirborne;
@@ -555,6 +557,11 @@ typedef struct bot_state_s
 	float				gripkickJerkPitch; // pitch (negative = up) of the current upward jerk
 	int					gripkickPitchVariant; // 0: per-sequence upward jerk pitch range 20-60, 1: per-sequence upward jerk pitch range 50-90
 	qboolean			gripkickActive;
+	int					gripDrainUntil;
+	int					gripDrainTarget;
+	int					lightRecoveryTarget; // enemy entity number + 1 while escaping to regenerate
+	int					lightRecoveryStart;
+	qboolean			lightRecoveryReentry;
 	int					gripkickAttemptTime; // level.time of the most recent gripkick flipkick attempt (success window is measured from this)
 	int					gripkickDwellUntil; // while > level.time, gripkick holds the target with aim-down/forward-only movement before the next kick approach
 	int					gripkickLookDownUntil; // while > level.time, gripkick holds aim-down and waits for grip drag before attempting flipkick
@@ -572,6 +579,9 @@ typedef struct bot_state_s
 	int					duelPrepareTarget;
 	int					duelPrepareSince;
 	int					duelPrepareUntil;
+	int					duelAcceptUntil;
+	int					duelAcceptTarget;
+	int					duelAcceptApproach;
 	int					duelPrepareHealth;
 	int					duelPrepareBlockedUntil;
 	vec3_t				duelPrepareStartAngles;
@@ -805,6 +815,10 @@ typedef struct bot_state_s
 	int					combatDebugTime;	// decision-first combat debug limiter
 	char				combatDebugLast[32];
 	int					combatDebugBeatTime;	// bot_combatdebug heartbeat
+	int					combatDebugHazardStart;
+	int					combatDebugHazardLast;
+	int					combatDebugHazardRepeats;
+	int					combatDebugHazardActive;
 	qboolean			sfjReplayActive;	// matched a recorded human sample this frame
 	int					sfjReplayCursor;	// monotonic sample cursor on the current route
 	int					sfjReplaySample;	// matched sample index (-1 none)

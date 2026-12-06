@@ -2203,6 +2203,19 @@ static inline int BotSFJ_GroundCrouchAllowed(int grounded, float horizontalSpeed
 	return horizontalSpeed <= groundSpeed;
 }
 
+/* Release recorded air crouches before a descending bot reaches the floor. */
+static inline float BotSFJ_CrouchLandingProbe(float verticalSpeed, float gravity, int commandMsec)
+{
+	float seconds;
+
+	if (verticalSpeed > 0.0f)
+		return 0.0f;
+	seconds = BotSFJ_ClampSetting((float)commandMsec + 50.0f, 50.0f, 250.0f) / 1000.0f;
+	if (gravity < 0.0f)
+		gravity = 0.0f;
+	return 8.0f - verticalSpeed * seconds + 0.5f * gravity * seconds * seconds;
+}
+
 /*
  * Wall contact: bots may hit walls directly. The arc keeps going (velocity is
  * clipped like PM_ClipVelocity) while horizontal speed after the contact stays

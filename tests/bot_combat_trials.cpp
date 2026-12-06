@@ -6,6 +6,89 @@
 
 BOOST_AUTO_TEST_SUITE(bot_combat_trials)
 
+BOOST_AUTO_TEST_CASE(counter_rating_tiers_and_soak_rotation)
+{
+	int samples[] = {2, 0, 1, 0}, total, net;
+	BOOST_CHECK_EQUAL(BotLearn_CounterRatingSource(0, 1500), 0);
+	BOOST_CHECK_EQUAL(BotLearn_CounterRatingSource(1, std::numeric_limits<float>::quiet_NaN()), 0);
+	BOOST_CHECK_EQUAL(BotLearn_CounterRatingSource(1, 1100), 0);
+	BOOST_CHECK_EQUAL(BotLearn_CounterRatingSource(1, 1101), BOTLEARN_COUNTER_RATING_HIGH);
+	BOOST_CHECK_EQUAL(BotLearn_CounterRatingSource(1, 1200), BOTLEARN_COUNTER_RATING_HIGH);
+	BOOST_CHECK_EQUAL(BotLearn_CounterRatingSource(1, 1201), BOTLEARN_COUNTER_RATING_ELITE);
+	BOOST_CHECK_EQUAL(BotLearn_CounterRatingWeight(0), 2);
+	BOOST_CHECK_EQUAL(BotLearn_CounterRatingWeight(1), 4);
+	BOOST_CHECK_EQUAL(BotLearn_CounterRatingWeight(2), 6);
+	BOOST_CHECK_EQUAL(BotLearn_CounterLeastSampled(samples, 4, 0), 1);
+	BOOST_CHECK_EQUAL(BotLearn_CounterLeastSampled(samples, 4, 2), 3);
+	BOOST_CHECK(BotLearn_CounterSoakExplore(BOTLEARN_COUNTER_SOAK_KEY, 0));
+	BOOST_CHECK(!BotLearn_CounterSoakExplore(BOTLEARN_COUNTER_SOAK_KEY, 1));
+	BOOST_CHECK(!BotLearn_CounterSoakExplore(0, 0));
+	BOOST_CHECK(!BotLearn_CounterSoakExplore(-1, 0));
+	BotLearn_CounterMergeWeighted(BotLearn_CounterRatingWeight(0), 20, 0, 0, 1, -10, &total, &net);
+	BOOST_CHECK_EQUAL(total, 3);
+	BOOST_CHECK_EQUAL(net, 10);
+	BotLearn_CounterMergeWeighted(6, 60, 0, 0, 1, -100, &total, &net);
+	BOOST_CHECK_EQUAL(total, 7);
+	BOOST_CHECK_EQUAL(net, -40);
+	BotLearn_CounterMergeWeighted(BotLearn_CounterRatingWeight(1), 40, 0, 0, 1, -10, &total, &net);
+	BOOST_CHECK_EQUAL(total, 5);
+	BOOST_CHECK_EQUAL(net, 30);
+	BotLearn_CounterMergeWeighted(BotLearn_CounterRatingWeight(2), 60, 0, 0, 1, -10, &total, &net);
+	BOOST_CHECK_EQUAL(total, 7);
+	BOOST_CHECK_EQUAL(net, 50);
+	BotLearn_CounterMergeWeighted(4, 40, 4, 40, 1, -10, &total, &net);
+	BOOST_CHECK_EQUAL(total, 5);
+	BOOST_CHECK_EQUAL(net, 30);
+	BotLearn_CounterMergeWeighted(6, 60, 6, 60, 1, -10, &total, &net);
+	BOOST_CHECK_EQUAL(total, 7);
+	BOOST_CHECK_EQUAL(net, 50);
+	BotLearn_CounterMergeWeighted(10, -100, 4, 40, 1, -10, &total, &net);
+	BOOST_CHECK_EQUAL(total, 11);
+	BOOST_CHECK_GT(net, -110);
+	BotLearn_CounterMergeWeighted(4, 40, 0, 0, 1000000, -100000000, &total, &net);
+	BOOST_CHECK_EQUAL(total, 8);
+	BOOST_CHECK_EQUAL(net, -360);
+	BotLearn_CounterMergeWeighted(6000000, 600000000, 0, 0, 1000000, -100000000, &total, &net);
+	BOOST_CHECK_EQUAL(total, 1000000);
+	BOOST_CHECK_GT(net, 99999000);
+}
+
+BOOST_AUTO_TEST_CASE(counter_rating_source_persists_without_relabeling)
+{
+	sqlite3 *db = NULL;
+	static botlearn_counter_cache_t cache, loaded, staging;
+	const int key = BotLearn_CounterKeyV3(1, 2, 3, 2, 70, 30, 600, 2);
+	const int rated = key | BOTLEARN_COUNTER_RATING_ELITE;
+	const int skillRated = key | (2 << BOTLEARN_COUNTER_SKILL_SHIFT) |
+		(2 << BOTLEARN_COUNTER_RATING_SHIFT);
+	const int skillOther = key | (3 << BOTLEARN_COUNTER_SKILL_SHIFT) |
+		(1 << BOTLEARN_COUNTER_RATING_SHIFT);
+	BOOST_CHECK_NE(skillRated, skillOther);
+	BOOST_CHECK_NE(key, rated);
+	BOOST_CHECK_NE(rated, key | BOTLEARN_COUNTER_SOAK_KEY);
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "CREATE TABLE LocalBotCounterV2("
+		"key INTEGER,choice INTEGER,samples INTEGER,net INTEGER,PRIMARY KEY(key,choice));"
+		"CREATE TABLE LocalBotCounterSkillV1("
+		"key INTEGER,choice INTEGER,samples INTEGER,net INTEGER,PRIMARY KEY(key,choice));",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE(BotCounter_Record(&cache, key, 1, -10));
+	BOOST_REQUIRE(BotCounter_Record(&cache, rated, 1, 20));
+	BOOST_REQUIRE(BotCounter_FlushTable(&cache, db, 1));
+	BOOST_REQUIRE(BotCounter_LoadTable(&loaded, &staging, db, 1));
+	BOOST_CHECK_EQUAL(BotCounter_Find(&loaded, key, 1, 0)->net, -10);
+	BOOST_CHECK_EQUAL(BotCounter_Find(&loaded, rated, 1, 0)->net, 20);
+	memset(&cache, 0, sizeof(cache));
+	memset(&loaded, 0, sizeof(loaded));
+	BOOST_REQUIRE(BotCounter_Record(&cache, skillRated, 1, 30));
+	BOOST_REQUIRE(BotCounter_Record(&cache, skillOther, 1, -40));
+	BOOST_REQUIRE(BotCounter_FlushTable(&cache, db, 2));
+	BOOST_REQUIRE(BotCounter_LoadTable(&loaded, &staging, db, 2));
+	BOOST_CHECK_EQUAL(BotCounter_Find(&loaded, skillRated, 1, 0)->net, 30);
+	BOOST_CHECK_EQUAL(BotCounter_Find(&loaded, skillOther, 1, 0)->net, -40);
+	sqlite3_close(db);
+}
+
 BOOST_AUTO_TEST_CASE(throw_live_cost_and_safety)
 {
 	BOOST_CHECK(!NewBotAI_ThrowLiveDrainThreat(1, 1, 0, 0, 60, 45, 10));
