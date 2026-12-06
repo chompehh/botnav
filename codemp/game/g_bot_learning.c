@@ -76,7 +76,7 @@ typedef struct
 	int lastSaberMove;
 	qboolean lastSaberInFlight;
 	qboolean lastGrounded;
-	qboolean lastKnockdown;
+	qboolean lastKnockdown, lastCrouch;
 	qboolean initialized;
 } botlearn_observer_t;
 
@@ -108,7 +108,7 @@ static botlearn_counter_cache_t g_counterSkillCache;
 static botlearn_counter_trial_t g_counterTrials[MAX_CLIENTS];
 typedef struct
 {
-	int valid, enemy, selfSpawn, enemySpawn, enemyConnect, band;
+	int valid, enemy, selfSpawn, enemySpawn, enemyConnect, band, ratingSource;
 } botlearn_counter_skill_t;
 static botlearn_counter_skill_t g_counterSkill[MAX_CLIENTS];
 static void G_BotLearnSaberOutcome(gentity_t *self);
@@ -164,7 +164,7 @@ static int G_BotCounterSkillBand(gentity_t *self, gentity_t *enemy)
 		cached->selfSpawn = self->client->ps.persistant[PERS_SPAWN_COUNT];
 		cached->enemySpawn = enemy->client->ps.persistant[PERS_SPAWN_COUNT];
 		cached->enemyConnect = enemy->client->pers.connectTime;
-		cached->band = G_GetBotCounterOpponentSkill(self, enemy);
+		cached->band = G_GetBotCounterOpponentSkill(self, enemy, &cached->ratingSource);
 	}
 	return cached->band;
 }
@@ -179,6 +179,20 @@ static int G_BotCounterSource(gentity_t *self, gentity_t *enemy)
 		(enemy->r.svFlags & SVF_BOT) != 0, bot_soakmode.integer, g_newBotAITarget.integer);
 }
 
+static int G_BotCounterUnattendedSoak(gentity_t *self, gentity_t *enemy)
+{
+	int i, source = G_BotCounterSource(self, enemy);
+	if (source != BOTLEARN_COUNTER_SOAK_KEY)
+		return 0;
+	for (i = 0; i < level.maxclients; i++)
+	{
+		if (level.clients[i].pers.connected != CON_DISCONNECTED &&
+			!(g_entities[i].r.svFlags & SVF_BOT))
+			return BotLearn_CounterSoakExplore(source, 1);
+	}
+	return BotLearn_CounterSoakExplore(source, 0);
+}
+
 int G_BotCounterCanPractice(gentity_t *self, gentity_t *enemy)
 {
 	return BotLearn_SaberTechniqueEnabled(bot_learning.integer, bot_learningstrength.value,
@@ -191,8 +205,9 @@ static void G_BotCounterRecord(int key, int source, int choice, int net, int ski
 	static qboolean warned;
 	if (source >= 0 && BotCounter_Record(&g_counterCache, key | source, choice, net))
 	{
-		if (source != 0 || skill < 0 ||
-			BotCounter_Record(&g_counterSkillCache, key | ((skill + 1) << BOTLEARN_COUNTER_SKILL_SHIFT), choice, net))
+		if (source == BOTLEARN_COUNTER_SOAK_KEY || skill < 0 ||
+			BotCounter_Record(&g_counterSkillCache, key | ((skill + 1) << BOTLEARN_COUNTER_SKILL_SHIFT) |
+				((source >> BOTLEARN_COUNTER_SOURCE_RATING_SHIFT) << BOTLEARN_COUNTER_RATING_SHIFT), choice, net))
 			return;
 	}
 	if (!warned || level.time < lastWarning || level.time - lastWarning >= 5000)
@@ -203,32 +218,56 @@ static void G_BotCounterRecord(int key, int source, int choice, int net, int ski
 	}
 }
 
-static void G_BotCounterAddEvidence(int key, int choice, int *humanSamples,
-	int *humanNet, int *soakSamples, int *soakNet)
+static void G_BotCounterAddEvidence(int key, int choice, long long *humanSamples,
+	long long *humanNet, long long *soakSamples, long long *soakNet)
 {
 	botlearn_counter_entry_t *human, *soak;
-	human = BotCounter_Find(&g_counterCache, key, choice, 0);
+	int tier;
+	for (tier = 0; tier < 3; tier++)
+	{
+		int weight = BotLearn_CounterRatingWeight(tier);
+		human = BotCounter_Find(&g_counterCache, key | (tier << BOTLEARN_COUNTER_SOURCE_RATING_SHIFT), choice, 0);
+		if (human) { *humanSamples += (long long)human->samples * weight; *humanNet += (long long)human->net * weight; }
+	}
 	soak = BotCounter_Find(&g_counterCache, key | BOTLEARN_COUNTER_SOAK_KEY, choice, 0);
-	if (human) { *humanSamples += human->samples; *humanNet += human->net; }
 	if (soak) { *soakSamples += soak->samples; *soakNet += soak->net; }
+}
+
+static void G_BotCounterAddRelevant(int key, int choice, int skill, long long *samples, long long *net)
+{
+	int tier;
+	if (skill < 0) return;
+	for (tier = 0; tier < 3; tier++)
+	{
+		int weight = BotLearn_CounterRatingWeight(tier);
+		botlearn_counter_entry_t *entry = BotCounter_Find(&g_counterSkillCache,
+			key | ((skill + 1) << BOTLEARN_COUNTER_SKILL_SHIFT) |
+			(tier << BOTLEARN_COUNTER_RATING_SHIFT), choice, 0);
+		if (entry) { *samples += (long long)entry->samples * weight; *net += (long long)entry->net * weight; }
+	}
 }
 
 static void G_BotCounterEvidence(int key, int choice, int skill, int *samples, int *net)
 {
-	int hs = 0, hn = 0, ss = 0, sn = 0;
-	botlearn_counter_entry_t *relevant = NULL;
+	long long hs = 0, hn = 0, ss = 0, sn = 0, rs = 0, rn = 0;
 	G_BotCounterAddEvidence(key, choice, &hs, &hn, &ss, &sn);
-	if (skill >= 0)
-		relevant = BotCounter_Find(&g_counterSkillCache,
-			key | ((skill + 1) << BOTLEARN_COUNTER_SKILL_SHIFT), choice, 0);
-	BotLearn_CounterMergeRelevant(hs, hn, relevant ? relevant->samples : 0,
-		relevant ? relevant->net : 0, ss, sn, samples, net);
+	G_BotCounterAddRelevant(key, choice, skill, &rs, &rn);
+	BotLearn_CounterMergeWeighted(hs, hn, rs, rn, ss, sn, samples, net);
 }
 
 int G_BotCounterChoice(gentity_t *self, gentity_t *enemy, int key, int roll)
 {
 	int i, samples[BOTLEARN_COUNTER_CHOICES], net[BOTLEARN_COUNTER_CHOICES];
 	const int skill = G_BotCounterSkillBand(self, enemy);
+	if (G_BotCounterUnattendedSoak(self, enemy))
+	{
+		for (i = 0; i < BOTLEARN_COUNTER_CHOICES; i++)
+		{
+			botlearn_counter_entry_t *entry = BotCounter_Find(&g_counterCache, key | BOTLEARN_COUNTER_SOAK_KEY, i, 0);
+			samples[i] = entry ? entry->samples : 0;
+		}
+		return BotLearn_CounterLeastSampled(samples, BOTLEARN_COUNTER_CHOICES, roll);
+	}
 	for (i = 0; i < BOTLEARN_COUNTER_CHOICES; i++)
 	{
 		G_BotCounterEvidence(key, i, skill, &samples[i], &net[i]);
@@ -240,31 +279,23 @@ int G_BotCounterChoice(gentity_t *self, gentity_t *enemy, int key, int roll)
 
 int G_BotCounterRecipeBonus(gentity_t *self, gentity_t *enemy, int key, int timing, int sequence)
 {
-	int motor, hs = 0, hn = 0, ss = 0, sn = 0, fhs = 0, fhn = 0, fss = 0, fsn = 0;
-	int samples, net, familySamples, familyNet, bonus, rs = 0, rn = 0, frs = 0, frn = 0;
+	int motor, samples, net, familySamples, familyNet, bonus;
+	long long hs = 0, hn = 0, ss = 0, sn = 0, fhs = 0, fhn = 0, fss = 0, fsn = 0;
+	long long rs = 0, rn = 0, frs = 0, frn = 0;
 	int skill = G_BotCounterSkillBand(self, enemy);
 	if (sequence < 0 || sequence >= BOTLEARN_SABER_SEQUENCE_COUNT)
 		return 0;
 	for (motor = 0; motor < BOTLEARN_COUNTER_MOTORS; motor++)
 	{
-		botlearn_counter_entry_t *entry;
 		G_BotCounterAddEvidence(key, BotLearn_CounterComboChoice(timing, sequence, motor),
 			&hs, &hn, &ss, &sn);
 		G_BotCounterAddEvidence(key, BotLearn_CounterFamilyChoice(timing, 6 + sequence, motor),
 			&fhs, &fhn, &fss, &fsn);
-		if (skill >= 0)
-		{
-			int skillKey = key | ((skill + 1) << BOTLEARN_COUNTER_SKILL_SHIFT);
-			entry = BotCounter_Find(&g_counterSkillCache, skillKey,
-				BotLearn_CounterComboChoice(timing, sequence, motor), 0);
-			if (entry) { rs += entry->samples; rn += entry->net; }
-			entry = BotCounter_Find(&g_counterSkillCache, skillKey,
-				BotLearn_CounterFamilyChoice(timing, 6 + sequence, motor), 0);
-			if (entry) { frs += entry->samples; frn += entry->net; }
-		}
+		G_BotCounterAddRelevant(key, BotLearn_CounterComboChoice(timing, sequence, motor), skill, &rs, &rn);
+		G_BotCounterAddRelevant(key, BotLearn_CounterFamilyChoice(timing, 6 + sequence, motor), skill, &frs, &frn);
 	}
-	BotLearn_CounterMergeRelevant(hs, hn, rs, rn, ss, sn, &samples, &net);
-	BotLearn_CounterMergeRelevant(fhs, fhn, frs, frn, fss, fsn, &familySamples, &familyNet);
+	BotLearn_CounterMergeWeighted(hs, hn, rs, rn, ss, sn, &samples, &net);
+	BotLearn_CounterMergeWeighted(fhs, fhn, frs, frn, fss, fsn, &familySamples, &familyNet);
 	bonus = BotLearn_CounterRecipeBonus(samples, net) +
 		BotLearn_CounterRecipeBonus(familySamples, familyNet);
 	return Com_Clampi(-15, 15, bonus);
@@ -274,6 +305,16 @@ int G_BotCounterMotorChoice(gentity_t *self, gentity_t *enemy, int key, int timi
 {
 	int i, samples[BOTLEARN_COUNTER_MOTORS], net[BOTLEARN_COUNTER_MOTORS];
 	const int skill = G_BotCounterSkillBand(self, enemy);
+	if (G_BotCounterUnattendedSoak(self, enemy))
+	{
+		for (i = 0; i < BOTLEARN_COUNTER_MOTORS; i++)
+		{
+			botlearn_counter_entry_t *entry = BotCounter_Find(&g_counterCache, key | BOTLEARN_COUNTER_SOAK_KEY,
+				BotLearn_CounterFamilyChoice(timing, family, i), 0);
+			samples[i] = entry ? entry->samples : 0;
+		}
+		return BotLearn_CounterLeastSampled(samples, BOTLEARN_COUNTER_MOTORS, roll);
+	}
 	for (i = 0; i < BOTLEARN_COUNTER_MOTORS; i++)
 	{
 		G_BotCounterEvidence(key, BotLearn_CounterFamilyChoice(timing, family, i),
@@ -380,8 +421,9 @@ int G_BotCounterBegin(gentity_t *self, gentity_t *enemy, int key, int choice, in
 	if (t->active) return 0;
 	memset(t, 0, sizeof(*t));
 	t->active = 1; t->enemy = enemy->s.number; t->key = key; t->choice = choice;
-	t->family = family; t->motor = motor; t->source = source;
+	t->family = family; t->motor = motor;
 	t->skill = source == 0 ? G_BotCounterSkillBand(self, enemy) : -1;
+	t->source = source == 0 ? g_counterSkill[self->s.number].ratingSource : source;
 	t->started = level.time;
 	t->accepted = choice == BOTLEARN_COUNTER_ESCAPE;
 	t->end = level.time + (t->accepted ? BOTLEARN_OUTCOME_WINDOW_MS : 400);
@@ -750,7 +792,7 @@ void G_BotLearnObserveClient(gentity_t *ent)
 {
 	botlearn_observer_t *obs;
 	playerState_t *ps;
-	qboolean grounded, knockedDown, inAttack;
+	qboolean grounded, knockedDown, inAttack, crouch;
 	int handExtend;
 
 	if (!ent || !ent->client || ent->s.number < 0 || ent->s.number >= MAX_CLIENTS)
@@ -768,6 +810,10 @@ void G_BotLearnObserveClient(gentity_t *ent)
 
 	grounded = (ps->groundEntityNum != ENTITYNUM_NONE) ? qtrue : qfalse;
 	knockedDown = BG_InKnockDown(ps->legsAnim) ? qtrue : qfalse;
+	crouch = grounded && (ps->pm_flags & PMF_DUCKED) && ent->client->pers.cmd.upmove < 0 &&
+		BotLearn_CrouchAnimationAllowed(ps->legsAnim, ps->torsoAnim,
+			ps->saberMove >= 0 && ps->saberMove < LS_MOVE_MAX,
+			ps->saberMove == LS_ROLL_STAB);
 	handExtend = (ps->forceHandExtendTime > level.time) ? ps->forceHandExtend : HANDEXTEND_NONE;
 
 	if (!obs->initialized)
@@ -780,6 +826,7 @@ void G_BotLearnObserveClient(gentity_t *ent)
 		obs->lastSaberInFlight = ps->saberInFlight ? qtrue : qfalse;
 		obs->lastGrounded = grounded;
 		obs->lastKnockdown = knockedDown;
+		obs->lastCrouch = crouch;
 		return;
 	}
 
@@ -809,6 +856,8 @@ void G_BotLearnObserveClient(gentity_t *ent)
 		G_BotLearnNoteToken(obs, BOTLEARN_TOK_JUMP);
 	if (knockedDown && !obs->lastKnockdown)
 		G_BotLearnNoteToken(obs, BOTLEARN_TOK_KNOCKDOWN);
+	if (crouch && !obs->lastCrouch)
+		G_BotLearnNoteToken(obs, BOTLEARN_TOK_CROUCH);
 
 	obs->lastHandExtend = handExtend;
 	obs->lastPowersActive = ps->fd.forcePowersActive;
@@ -816,6 +865,7 @@ void G_BotLearnObserveClient(gentity_t *ent)
 	obs->lastSaberInFlight = ps->saberInFlight ? qtrue : qfalse;
 	obs->lastGrounded = grounded;
 	obs->lastKnockdown = knockedDown;
+	obs->lastCrouch = crouch;
 }
 
 int G_BotLearnLastTokenTime(int clientNum, int token)

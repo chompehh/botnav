@@ -1,6 +1,7 @@
 #ifndef G_BOT_LEARNING_H
 #define G_BOT_LEARNING_H
 #include <math.h>
+#include "anims.h"
 
 /*
  * Pure (engine-free) helpers for the bot sequence-learning system.
@@ -31,6 +32,7 @@ typedef enum
 	BOTLEARN_TOK_WALLRUN,
 	BOTLEARN_TOK_ROLL,
 	BOTLEARN_TOK_HOP,
+	BOTLEARN_TOK_CROUCH,
 	BOTLEARN_TOK_COUNT
 } botlearn_token_t;
 
@@ -38,7 +40,7 @@ typedef enum
 #define BOTLEARN_SQL_TOKEN_CASES \
 	"WHEN 1 THEN 'idle' WHEN 2 THEN 'push' WHEN 3 THEN 'pull' WHEN 4 THEN 'grip' WHEN 5 THEN 'drain' " \
 	"WHEN 6 THEN 'throw' WHEN 7 THEN 'swing' WHEN 8 THEN 'kick' WHEN 9 THEN 'jump' WHEN 10 THEN 'knockdown' " \
-	"WHEN 11 THEN 'wallrun' WHEN 12 THEN 'roll' WHEN 13 THEN 'hop' ELSE 'none'"
+	"WHEN 11 THEN 'wallrun' WHEN 12 THEN 'roll' WHEN 13 THEN 'hop' WHEN 14 THEN 'crouch' ELSE 'none'"
 
 #define BOTLEARN_RESPONSE_WINDOW_MS 700
 #define BOTLEARN_FOLLOWUP_WINDOW_MS 1000
@@ -76,6 +78,52 @@ typedef enum
 #define BOTLEARN_COUNTER_ESCAPE 3
 #define BOTLEARN_COUNTER_SOAK_KEY (1 << 20)
 #define BOTLEARN_COUNTER_SKILL_SHIFT 21
+/* The source cache and skill cache are separate tables. In the source cache
+ * bits 21-22 encode rating; in the skill cache they encode skill and rating
+ * moves to bits 23-24. */
+#define BOTLEARN_COUNTER_SOURCE_RATING_SHIFT 21
+#define BOTLEARN_COUNTER_RATING_SHIFT 23
+#define BOTLEARN_COUNTER_RATING_HIGH (1 << BOTLEARN_COUNTER_SOURCE_RATING_SHIFT)
+#define BOTLEARN_COUNTER_RATING_ELITE (2 << BOTLEARN_COUNTER_SOURCE_RATING_SHIFT)
+
+static inline int BotLearn_CounterRatingWeight(int tier)
+{
+	return tier == 2 ? 6 : tier == 1 ? 4 : 2;
+}
+
+static inline int BotLearn_CounterRatingSource(int rated, float elo)
+{
+	if (!rated || !isfinite(elo)) return 0;
+	return elo > 1200.0f ? BOTLEARN_COUNTER_RATING_ELITE :
+		elo > 1100.0f ? BOTLEARN_COUNTER_RATING_HIGH : 0;
+}
+
+static inline int BotLearn_CounterLeastSampled(const int *samples, int count, int roll)
+{
+	int i, best, start;
+	if (count <= 0) return -1;
+	start = roll >= 0 ? roll % count : 0;
+	best = start;
+	for (i = 1; i < count; i++)
+	{
+		int candidate = (start + i) % count;
+		if (samples[candidate] < samples[best]) best = candidate;
+	}
+	return best;
+}
+
+static inline int BotLearn_CounterSoakExplore(int source, int humanConnected)
+{
+	return source == BOTLEARN_COUNTER_SOAK_KEY && !humanConnected;
+}
+
+/* Command transitions are only evidence when both adjacent samples are observed. */
+static inline int BotLearn_CrouchEdge(int previousValid, int previousUp, int up,
+	int grounded, int elapsed)
+{
+	return previousValid && previousUp >= 0 && up < 0 && grounded &&
+		elapsed >= 0 && elapsed <= 100;
+}
 #define BOTLEARN_COUNTER_RECIPE_BASE BOTLEARN_COUNTER_CHOICES
 #define BOTLEARN_COUNTER_FAMILIES (6 + BOTLEARN_SABER_SEQUENCE_COUNT)
 #define BOTLEARN_COUNTER_MOTORS 4
@@ -92,6 +140,28 @@ static inline int BotLearn_CounterSource(int ownDuel, int saberOnly, int enemyBo
 	if (!enemyBot)
 		return 0;
 	return soak && targetMode == -5 ? BOTLEARN_COUNTER_SOAK_KEY : -1;
+}
+
+/* BG_InRoll also requires a live legs timer, which the captured event lacks.
+ * Conservatively exclude roll animations even if their timer may have expired. */
+static inline int BotLearn_CrouchAnimationAllowed(int legs, int torso, int saberMoveKnown,
+	int rollStab)
+{
+	if (legs < 0 || legs >= MAX_TOTALANIMATIONS || torso < 0 ||
+		torso >= MAX_TOTALANIMATIONS || !saberMoveKnown || rollStab ||
+		legs == BOTH_ROLL_STAB || torso == BOTH_ROLL_STAB)
+		return 0;
+	switch (legs)
+	{
+	case BOTH_GETUP_BROLL_B: case BOTH_GETUP_BROLL_F:
+	case BOTH_GETUP_BROLL_L: case BOTH_GETUP_BROLL_R:
+	case BOTH_GETUP_FROLL_B: case BOTH_GETUP_FROLL_F:
+	case BOTH_GETUP_FROLL_L: case BOTH_GETUP_FROLL_R:
+	case BOTH_ROLL_F: case BOTH_ROLL_B: case BOTH_ROLL_R: case BOTH_ROLL_L:
+		return 0;
+	default:
+		return 1;
+	}
 }
 
 /* Cap aggregate soak influence, rather than merely discounting each sample:
@@ -131,6 +201,7 @@ static inline void BotLearn_CounterMergeRelevant(int humanSamples, int humanNet,
 		BotLearn_CounterMerge(humanSamples, humanNet, soakSamples, soakNet, samples, net);
 		return;
 	}
+
 	prior = humanSamples < 8 ? humanSamples : 8;
 	relevant = skillSamples < 12 ? skillSamples : 12;
 	*samples = (prior + relevant * 2) * 4 + (soakSamples < 4 ? soakSamples : 4);
@@ -139,6 +210,38 @@ static inline void BotLearn_CounterMergeRelevant(int humanSamples, int humanNet,
 	*net += (int)((double)skillNet * relevant * 8 / skillSamples);
 	if (soakSamples > 0) *net += (int)((double)soakNet * (soakSamples < 4 ? soakSamples : 4) / soakSamples);
 }
+
+static inline void BotLearn_CounterMergeWeighted(long long humanSamples, long long humanNet,
+	long long skillSamples, long long skillNet, long long soakSamples, long long soakNet,
+	int *samples, int *net)
+{
+	long long prior, relevant, soak = soakSamples < 4 ? soakSamples : 4;
+	double total, value;
+	if (skillSamples < 2)
+	{
+		total = (double)humanSamples + soak;
+		value = (double)humanNet;
+	}
+	else
+	{
+		prior = humanSamples < 8 ? humanSamples : 8;
+		relevant = skillSamples < 12 ? skillSamples : 12;
+		total = (double)humanSamples + soak;
+		value = humanSamples > 0 ?
+			((double)humanNet / humanSamples * prior +
+			 (double)skillNet / skillSamples * relevant * 2) *
+			humanSamples / (prior + relevant * 2) : 0;
+	}
+	if (soakSamples > 0) value += (double)soakNet * soak / soakSamples;
+	if (total > 1000000.0)
+	{
+		value *= 1000000.0 / total;
+		total = 1000000.0;
+	}
+	*samples = (int)total;
+	*net = (int)value;
+}
+
 static inline int BotLearn_CounterKey(int move, int stance, int enemyStance,
 	int chain, float distance, float closing)
 {
@@ -560,7 +663,7 @@ static inline const char *BotLearn_TokenName(int token)
 {
 	static const char *names[BOTLEARN_TOK_COUNT] = {
 		"none", "idle", "push", "pull", "grip", "drain", "throw", "swing", "kick", "jump", "knockdown",
-		"wallrun", "roll", "hop"
+		"wallrun", "roll", "hop", "crouch"
 	};
 	if (token < 0 || token >= BOTLEARN_TOK_COUNT)
 		return "none";
@@ -570,7 +673,7 @@ static inline const char *BotLearn_TokenName(int token)
 static inline int BotLearn_IsResponseToken(int token)
 {
 	return ((token >= BOTLEARN_TOK_PUSH && token <= BOTLEARN_TOK_JUMP) ||
-		(token >= BOTLEARN_TOK_WALLRUN && token <= BOTLEARN_TOK_HOP)) ? 1 : 0;
+		(token >= BOTLEARN_TOK_WALLRUN && token <= BOTLEARN_TOK_CROUCH)) ? 1 : 0;
 }
 
 static inline int BotLearn_HealthArmorBucket(int healthArmor)

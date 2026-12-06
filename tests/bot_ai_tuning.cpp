@@ -19,6 +19,59 @@
 
 BOOST_AUTO_TEST_SUITE( bot_ai )
 
+BOOST_AUTO_TEST_CASE(defense_reserve_and_dark_combo_budget)
+{
+	BOOST_CHECK(!NewBotAI_DefenseCanStart(99, 50, 50, 0.0f));
+	BOOST_CHECK(NewBotAI_DefenseCanStart(100, 50, 50, 0.0f));
+	BOOST_CHECK(!NewBotAI_DefenseCanStart(74, 25, 50, 0.0f));
+	BOOST_CHECK(NewBotAI_DefenseCanStart(75, 25, 50, 0.0f));
+	BOOST_CHECK(!NewBotAI_DefenseCanStart(59, 10, 50, 0.0f));
+	BOOST_CHECK(NewBotAI_DefenseCanStart(60, 10, 50, 0.0f));
+	BOOST_CHECK(NewBotAI_DefenseCanStart(60, 20, 50, 1.0f));
+	BOOST_CHECK(!NewBotAI_DefenseCanStart(79, 20, 50, -1.0f));
+	BOOST_CHECK(NewBotAI_DefenseCanStart(20, 20, 20, -1.0f));
+	BOOST_CHECK(!NewBotAI_DefenseCanStart(19, 20, 20, -1.0f));
+	BOOST_CHECK(NewBotAI_AbsorbCanStart(49, 20));
+	BOOST_CHECK(NewBotAI_AbsorbCanStart(20, 20));
+	BOOST_CHECK(!NewBotAI_AbsorbCanStart(19, 20));
+	BOOST_CHECK(NewBotAI_ShouldStopProtect(49, 21, 0.0f, 1));
+	BOOST_CHECK(!NewBotAI_ShouldStopProtect(50, 21, 0.0f, 1));
+	BOOST_CHECK(!NewBotAI_ShouldStopProtect(10, 20, 0.0f, 1));
+	BOOST_CHECK(NewBotAI_ShouldStopProtect(100, 20, 0.0f, 0));
+	BOOST_CHECK(!NewBotAI_ProtectCanPair(1, 0, 0, 1, 100, 20, 10));
+	BOOST_CHECK(!NewBotAI_ProtectCanPair(1, 0, 1, 1, 100, 20, 10));
+	BOOST_CHECK(!NewBotAI_ProtectCanPair(1, 1, 0, 0, 100, 20, 10));
+	BOOST_CHECK(!NewBotAI_ProtectCanPair(1, 1, 0, 1, 29, 20, 10));
+	BOOST_CHECK(NewBotAI_ProtectCanPair(1, 1, 0, 1, 30, 20, 10));
+	BOOST_CHECK(NewBotAI_ProtectCanPair(1, 1, 1, 0, 20, 20, 10));
+	BOOST_CHECK(NewBotAI_ProtectCanPair(0, 0, 0, 0, 20, 20, 10));
+}
+
+BOOST_AUTO_TEST_CASE(absorb_recovery_starts_before_depletion_and_waits_for_reentry_budget)
+{
+	BOOST_CHECK(NewBotAI_AbsorbNeedsRecovery(35, 1, 5000, 0, 1));
+	BOOST_CHECK(NewBotAI_AbsorbNeedsRecovery(80, 1, 1000, 0, 1));
+	BOOST_CHECK(!NewBotAI_AbsorbNeedsRecovery(80, 1, 1001, 0, 1));
+	BOOST_CHECK(NewBotAI_AbsorbNeedsRecovery(39, 0, 0, 1, 1));
+	BOOST_CHECK(!NewBotAI_AbsorbNeedsRecovery(40, 0, 0, 1, 1));
+	BOOST_CHECK(!NewBotAI_AbsorbNeedsRecovery(35, 1, 100, 1, 0));
+	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(80, 10, 100, 1, 100, 100, 1, 9999));
+	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(100, 10, 99, 1, 100, 100, 1, 9999));
+	BOOST_CHECK(NewBotAI_ForceRecoveryReady(100, 10, 100, 1, 100, 100, 1, 9999));
+	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(49, 10, 100, 1, 100, 100, 0, 1000));
+	BOOST_CHECK(NewBotAI_ForceRecoveryReady(50, 10, 75, 1, 100, 100, 0, 1000));
+	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(80, 10, 74, 1, 100, 100, 0, 1000));
+	BOOST_CHECK(NewBotAI_ForceRecoveryReady(50, 10, 30, 0, 100, 100, 0, 1000));
+	BOOST_CHECK(NewBotAI_ForceRecoveryReady(50, 10, 30, 1, 100, 100, 1, 10000));
+	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(49, 10, 100, 1, 100, 100, 1, 10000));
+	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(100, -1, 100, 1, 100, 100, 1, 1000));
+	BOOST_CHECK(NewBotAI_DenyRecoveryEscape(74, 100, 300.0f, 101.0f));
+	BOOST_CHECK(NewBotAI_DenyRecoveryEscape(100, 39, 300.0f, 101.0f));
+	BOOST_CHECK(!NewBotAI_DenyRecoveryEscape(100, 40, 300.0f, 101.0f));
+	BOOST_CHECK(!NewBotAI_DenyRecoveryEscape(30, 10, 300.0f, -101.0f));
+	BOOST_CHECK(!NewBotAI_DenyRecoveryEscape(30, 10, 900.0f, 101.0f));
+}
+
 BOOST_AUTO_TEST_CASE(backstab_requires_a_target_behind_and_in_range)
 {
 	BOOST_CHECK(BG_BackstabTargetBehind(-50, 0, 0, 1, 0, 128));
@@ -156,6 +209,47 @@ BOOST_AUTO_TEST_CASE( mutual_duel_offers_release_only_the_matching_own_offer )
 	BOOST_CHECK(NewBotAI_MutualOfferBlocksAcceptance(3, 3, 1000, 1000));
 	BOOST_CHECK(!NewBotAI_MutualOfferBlocksAcceptance(3, 2, 1000, 1000));
 	BOOST_CHECK(!NewBotAI_MutualOfferBlocksAcceptance(3, 3, 999, 1000));
+}
+
+BOOST_AUTO_TEST_CASE( incoming_duel_offer_window_and_mode_gates )
+{
+	BOOST_CHECK(NewBotAI_IncomingDuelOfferValid(3, 3, 1000, 3000, 0, 1, 1, 0, 0));
+	BOOST_CHECK(!NewBotAI_IncomingDuelOfferValid(3, 3, 1000, 3001, 0, 1, 1, 0, 0));
+	BOOST_CHECK(!NewBotAI_IncomingDuelOfferValid(2, 3, 1000, 2000, 0, 1, 1, 0, 0));
+	BOOST_CHECK(!NewBotAI_IncomingDuelOfferValid(3, 3, 1000, 2000, 1, 1, 1, 0, 0));
+	BOOST_CHECK(!NewBotAI_IncomingDuelOfferValid(3, 3, 1000, 2000, 0, 1, 0, 0, 0));
+	BOOST_CHECK(!NewBotAI_IncomingDuelOfferValid(3, 3, 1000, 2000, 0, 1, 1, 1, 0));
+	BOOST_CHECK(NewBotAI_IncomingDuelOfferValid(3, 3, 1000, 2000, 0, 0, 0, 1, 0));
+}
+
+BOOST_AUTO_TEST_CASE( combat_debug_requires_current_bot_follow )
+{
+	BOOST_CHECK(NewBotAI_CombatDebugFollower(1, 1, 1, 1, 3, 3));
+	BOOST_CHECK(!NewBotAI_CombatDebugFollower(0, 1, 1, 1, 3, 3));
+	BOOST_CHECK(!NewBotAI_CombatDebugFollower(1, 0, 1, 1, 3, 3));
+	BOOST_CHECK(!NewBotAI_CombatDebugFollower(1, 1, 0, 1, 3, 3));
+	BOOST_CHECK(!NewBotAI_CombatDebugFollower(1, 1, 1, 0, 3, 3));
+	BOOST_CHECK(!NewBotAI_CombatDebugFollower(1, 1, 1, 1, 2, 3));
+}
+
+BOOST_AUTO_TEST_CASE( combat_debug_summarizes_contiguous_hazard_repeats )
+{
+	int active = 0, start = 0, last = 0, repeats = 0;
+	BOOST_CHECK_EQUAL(NewBotAI_CombatDebugHazard(1, 100, &active, &start, &last, &repeats), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_CombatDebugHazard(1, 110, &active, &start, &last, &repeats), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_CombatDebugHazard(1, 200, &active, &start, &last, &repeats), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_CombatDebugHazard(0, 400, &active, &start, &last, &repeats), 2);
+	BOOST_CHECK_EQUAL(repeats, 3);
+	BOOST_CHECK_EQUAL(start, 100);
+	BOOST_CHECK_EQUAL(last, 200);
+	BOOST_CHECK_EQUAL(NewBotAI_CombatDebugHazard(0, 500, &active, &start, &last, &repeats), 1);
+	BOOST_CHECK_EQUAL(NewBotAI_CombatDebugHazard(1, 600, &active, &start, &last, &repeats), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_CombatDebugHazard(0, 700, &active, &start, &last, &repeats), 2);
+	BOOST_CHECK_EQUAL(repeats, 1);
+	BOOST_CHECK_EQUAL(NewBotAI_CombatDebugHazard(1, 800, &active, &start, &last, &repeats), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_CombatDebugHazard(1, 10, &active, &start, &last, &repeats), 0);
+	BOOST_CHECK_EQUAL(repeats, 1);
+	BOOST_CHECK_EQUAL(start, 10);
 }
 
 BOOST_AUTO_TEST_CASE( ppk_requires_confirmed_casts_and_weights_context )
@@ -2803,6 +2897,28 @@ BOOST_AUTO_TEST_CASE( saber_footing_world_direction_survives_final_aim_rotation 
 	BOOST_CHECK_SMALL( y, 0.001f );
 }
 
+BOOST_AUTO_TEST_CASE( poke_yaw_preserves_the_traced_world_footing )
+{
+	const float baseYaw = 350.0f;
+	const float sweep = 25.0f, wiggle = 2.0f, scale = 1.0f;
+	const float footingYaw = NewBotAI_SaberFootingYaw(baseYaw, sweep, wiggle, scale);
+	int forward, right;
+	float x, y;
+	NewBotAI_SaberAimAlignedFooting(17.0f, 90.0f, 1, &forward, &right);
+	NewBotAI_SaberWorldDirection(footingYaw, forward, right, &x, &y);
+	for (int poke = -9; poke <= 9; poke += 9)
+	{
+		const float finalYaw = NewBotAI_SaberApplyYawOffset(baseYaw, sweep + wiggle + poke);
+		const float radians = finalYaw * 0.017453292519943295f;
+		float f, r;
+		NewBotAI_ProjectWorldMovement(x, y, finalYaw, &f, &r);
+		BOOST_CHECK_SMALL(cosf(radians) * f + sinf(radians) * r - x, 0.0001f);
+		BOOST_CHECK_SMALL(sinf(radians) * f - cosf(radians) * r - y, 0.0001f);
+	}
+	BOOST_CHECK_CLOSE(NewBotAI_SaberFootingYaw(350.0f, 80.0f, 0.0f, 1.0f), 50.0f, 0.001f);
+	BOOST_CHECK_CLOSE(NewBotAI_SaberFootingYaw(10.0f, -80.0f, 0.0f, 1.0f), 310.0f, 0.001f);
+}
+
 BOOST_AUTO_TEST_CASE( saber_footing_is_held_until_a_phase_or_safety_boundary )
 {
 	BOOST_CHECK( !NewBotAI_SaberFootingNeedsUpdate( 1, 1, 1, 10, 10, 2, 2 ) );
@@ -3387,6 +3503,90 @@ BOOST_AUTO_TEST_CASE( jump_swings_never_use_dfa_input )
 	BOOST_CHECK( !NewBotAI_JumpSwingEligible( 40.0f, 1, 1, 0, 0 ) );
 	BOOST_CHECK( !NewBotAI_JumpSwingEligible( 260.0f, 1, 1, 0, 0 ) );
 	BOOST_CHECK( !NewBotAI_JumpSwingEligible( 150.0f, 1, 1, 1, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingAirPressReady( 1, 80.0f, 1 ) );
+	BOOST_CHECK( NewBotAI_JumpSwingAirPressReady( 1, 80.0f, 0 ) );
+	BOOST_CHECK_EQUAL( NewBotAI_JumpSwingForward( NEWBOTAI_JUMP_SWING_RISE, 150.0f, 0 ), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_JumpSwingForward( NEWBOTAI_JUMP_SWING_AIR_ATTACK, 100.0f, 0 ), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_JumpSwingForward( NEWBOTAI_JUMP_SWING_AIR_ATTACK, 101.0f, 0 ), 1 );
+	BOOST_CHECK_EQUAL( NewBotAI_JumpSwingForward( NEWBOTAI_JUMP_SWING_AIR_ATTACK, 101.0f, 1 ), -1 );
+	BOOST_CHECK_EQUAL( NewBotAI_JumpSwingYawOffset( NEWBOTAI_JUMP_SWING_RISE, 1, 0 ), 90.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_JumpSwingYawOffset( NEWBOTAI_JUMP_SWING_RISE, -1, 0 ), -90.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_JumpSwingYawOffset( NEWBOTAI_JUMP_SWING_AIR_ATTACK, 1, 1 ), 45.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_JumpSwingYawOffset( NEWBOTAI_JUMP_SWING_RISE, -1, -1 ), 0.0f );
+}
+
+BOOST_AUTO_TEST_CASE( jump_swing_offsets_move_toward_or_away_from_the_target )
+{
+	for (int side = -1; side <= 1; side += 2)
+	{
+		float x, y;
+		const int stages[] = { NEWBOTAI_JUMP_SWING_ATTACK_FIRST, NEWBOTAI_JUMP_SWING_RISE,
+			NEWBOTAI_JUMP_SWING_JUMP_AFTER, NEWBOTAI_JUMP_SWING_AIR_ATTACK };
+		for (unsigned int i = 0; i < sizeof(stages) / sizeof(stages[0]); ++i)
+		{
+			NewBotAI_SaberWorldDirection(NewBotAI_JumpSwingYawOffset(stages[i], side, 0),
+				0, side, &x, &y);
+			BOOST_CHECK_CLOSE(x, 1.0f, 0.001f);
+			BOOST_CHECK_SMALL(y, 0.0001f);
+		}
+		NewBotAI_SaberWorldDirection(NewBotAI_JumpSwingYawOffset(
+			NEWBOTAI_JUMP_SWING_AIR_ATTACK, side, 1), 1, side, &x, &y);
+		BOOST_CHECK_CLOSE(x, 1.0f, 0.001f);
+		BOOST_CHECK_SMALL(y, 0.0001f);
+		NewBotAI_SaberWorldDirection(NewBotAI_JumpSwingYawOffset(
+			NEWBOTAI_JUMP_SWING_AIR_ATTACK, side, -1), -1, side, &x, &y);
+		BOOST_CHECK_LT(x, 0.0f);
+		BOOST_CHECK_EQUAL(y < 0.0f, side > 0);
+	}
+}
+
+BOOST_AUTO_TEST_CASE( crouch_augments_only_a_nearby_committed_swing_without_rolling )
+{
+	BOOST_CHECK( NewBotAI_CrouchDuringSwing( 1, 1, 0, 0, 0, 75.0f, 29999.0f, 150 ) );
+	BOOST_CHECK( !NewBotAI_CrouchDuringSwing( 0, 1, 0, 0, 0, 60.0f, 0, 50 ) );
+	BOOST_CHECK( !NewBotAI_CrouchDuringSwing( 1, 1, 0, 0, 0, 76.0f, 0, 50 ) );
+	BOOST_CHECK( !NewBotAI_CrouchDuringSwing( 1, 1, 0, 0, 0, 60.0f, 30000.0f, 50 ) );
+	BOOST_CHECK( !NewBotAI_CrouchDuringSwing( 1, 0, 0, 0, 0, 60.0f, 0, 50 ) );
+	BOOST_CHECK( !NewBotAI_CrouchDuringSwing( 1, 1, 1, 0, 0, 60.0f, 0, 50 ) );
+	BOOST_CHECK( !NewBotAI_CrouchDuringSwing( 1, 1, 0, 1, 0, 60.0f, 0, 50 ) );
+	BOOST_CHECK( !NewBotAI_CrouchDuringSwing( 1, 1, 0, 0, 1, 60.0f, 0, 50 ) );
+	BOOST_CHECK( !NewBotAI_CrouchDuringSwing( 1, 1, 0, 0, 0, 60.0f, 0, 151 ) );
+	BOOST_CHECK( !NewBotAI_CrouchSwingChoice( 0, 12 ) );
+	BOOST_CHECK( NewBotAI_CrouchSwingChoice( 5, 12 ) );
+	BOOST_CHECK( !NewBotAI_CrouchSwingChoice( 100, 15 ) );
+	BOOST_CHECK( !NewBotAI_CrouchSwingChoice( -100, 5 ) );
+}
+
+BOOST_AUTO_TEST_CASE( chained_sweep_openings_end_retreat_only_when_safe_and_in_reach )
+{
+	newbotai_saber_tactic_context_t c = {};
+	c.saberOnlyDuel = c.closingKnown = c.counterReady = 1;
+	c.enemySwingChain = 2;
+	c.currentDistance = 100.0f;
+	c.enemyDistance = 65.0f;
+	c.closingSpeed = 100.0f;
+	BOOST_CHECK( NewBotAI_SweepOpeningCounterReady( c, 0, 0 ) );
+	BOOST_CHECK( NewBotAI_SweepOpeningCounterReady( c, 2, 150 ) );
+	c.saberOnlyDuel = 0;
+	c.saberCombat = 1;
+	BOOST_CHECK( NewBotAI_SweepOpeningCounterReady( c, 0, 50 ) );
+	c.ourTotalHealth = 20;
+	c.enemyTotalHealth = 100;
+	c.enemyAttacking = 1;
+	c.chainLength = 2;
+	BOOST_CHECK( !NewBotAI_SweepOpeningCounterReady( c, 0, 50 ) );
+	c.ourTotalHealth = 100;
+	c.enemyAttacking = c.chainLength = 0;
+	BOOST_CHECK( !NewBotAI_SweepOpeningCounterReady( c, 1, 50 ) );
+	BOOST_CHECK( !NewBotAI_SweepOpeningCounterReady( c, 0, 151 ) );
+	c.selfBlocked = 1;
+	BOOST_CHECK( !NewBotAI_SweepOpeningCounterReady( c, 0, 50 ) );
+	c.selfBlocked = 0;
+	c.recentlyHurt = 1;
+	BOOST_CHECK( !NewBotAI_SweepOpeningCounterReady( c, 0, 50 ) );
+	c.recentlyHurt = 0;
+	c.enemyDistance = 200.0f;
+	BOOST_CHECK( !NewBotAI_SweepOpeningCounterReady( c, 0, 50 ) );
 }
 
 BOOST_AUTO_TEST_CASE( continuous_sweeps_are_countered_early_instead_of_retreating )
@@ -4183,6 +4383,17 @@ BOOST_AUTO_TEST_CASE( no_grounded_crouch_roll_at_strafe_speed )
 	BOOST_CHECK( BotSFJ_GroundCrouchAllowed( 0, 600.0f, 250.0f, 0 ) );	// air crouch is fine
 	BOOST_CHECK( BotSFJ_GroundCrouchAllowed( 1, 450.0f, 250.0f, 1 ) );	// deliberate roll
 	BOOST_CHECK( BotSFJ_GroundCrouchAllowed( 1, 450.0f, 0.0f, 0 ) );
+}
+
+BOOST_AUTO_TEST_CASE( recorded_air_crouch_landing_probe )
+{
+	BOOST_CHECK_EQUAL( BotSFJ_CrouchLandingProbe( 100.0f, 800.0f, 50 ), 0.0f );
+	BOOST_CHECK_CLOSE( BotSFJ_CrouchLandingProbe( 0.0f, 800.0f, 50 ), 12.0f, 0.01f );
+	BOOST_CHECK_CLOSE( BotSFJ_CrouchLandingProbe( -200.0f, 800.0f, 50 ), 32.0f, 0.01f );
+	BOOST_CHECK_GT( BotSFJ_CrouchLandingProbe( -400.0f, 800.0f, 50 ),
+		BotSFJ_CrouchLandingProbe( -200.0f, 800.0f, 50 ) );
+	BOOST_CHECK_GT( BotSFJ_CrouchLandingProbe( -200.0f, 800.0f, 100 ),
+		BotSFJ_CrouchLandingProbe( -200.0f, 800.0f, 50 ) );
 }
 
 BOOST_AUTO_TEST_CASE( escape_strafes_start_outside_saber_range )

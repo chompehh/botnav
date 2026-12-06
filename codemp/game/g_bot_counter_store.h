@@ -20,7 +20,7 @@ static inline botlearn_counter_entry_t *BotCounter_Find(botlearn_counter_cache_t
 {
 	unsigned int slot;
 	int i;
-	if (key < 0 || key >= (1 << 23) || choice < 0 ||
+	if (key < 0 || key >= (1 << 25) || choice < 0 ||
 		choice >= BOTLEARN_COUNTER_STORE_CHOICES)
 		return NULL;
 	slot = ((unsigned int)key * 2654435761u + choice * 131u) & (BOTLEARN_COUNTER_CACHE_SIZE - 1);

@@ -47,7 +47,7 @@ static char LOCAL_DUELTRACK_DB_PATH[MAX_OSPATH];
 #define BOT_DUEL_SEED_ELO_DEFAULT 1000.0f
 //Duel "type" used for arcade rows, matching the arcade leaderboard type in G_AddDuel.
 #define TRACKED_ARCADE_DUEL_TYPE 21
-#define TRACKED_CAPTURE_VERSION 14
+#define TRACKED_CAPTURE_VERSION 15
 #define TRACKED_FORCE_NOTE_SELECTED_FALLBACK "selected_fallback"
 #define TRACKED_AIR_NOTE_JUMP "jump"
 #define TRACKED_DECISION_NOTE_WALL_ESCAPE "wallescape"
@@ -5025,17 +5025,29 @@ static int G_BotLearnTokenForTrackedEvent(const tracked_duel_event_t *event)
 static int G_BotLearnAppendRows(botlearn_merge_row_t *rows, int count, int maxRows,
 	const tracked_duel_runtime_t *runtime, int actor)
 {
-	int i;
+	int i, previousCommand = 0, previousUp = 0, previousTime = 0;
 
 	for (i = 0; i < runtime->eventCount && count < maxRows; i++)
 	{
 		const tracked_duel_event_t *event = &runtime->events[i];
-		const int token = G_BotLearnTokenForTrackedEvent(event);
+		int token = G_BotLearnTokenForTrackedEvent(event);
 		const int damage = (event->eventType == DUEL_TRACK_EVENT_DAMAGE_DEALT && event->amount > 0) ? event->amount : 0;
 		botlearn_merge_row_t *row;
 		const int ownHA = event->selfHealth + event->selfArmor;
 		const int otherHA = event->enemyHealth + event->enemyArmor;
 
+		if (event->eventType == DUEL_TRACK_EVENT_COMMAND_SAMPLE)
+		{
+			if (BotLearn_CrouchEdge(previousCommand, previousUp, event->upmove,
+				event->grounded, event->relTime - previousTime) &&
+				BotLearn_CrouchAnimationAllowed(event->tutorialLegsAnim, event->torsoAnim,
+					event->saberMove >= 0 && event->saberMove < LS_MOVE_MAX,
+					event->saberMove == LS_ROLL_STAB))
+				token = BOTLEARN_TOK_CROUCH;
+			previousCommand = 1;
+			previousUp = event->upmove;
+			previousTime = event->relTime;
+		}
 		if (token == BOTLEARN_TOK_NONE && !damage)
 			continue;
 		row = &rows[count++];
@@ -7841,7 +7853,7 @@ qboolean G_GetRatedDuelParticipantNames(gentity_t *ent, gentity_t *opponent, cha
 	return (entHasKey && opponentHasKey && entName[0] && opponentName[0]) ? qtrue : qfalse;
 }
 
-int G_GetBotCounterOpponentSkill(gentity_t *bot, gentity_t *human)
+int G_GetBotCounterOpponentSkill(gentity_t *bot, gentity_t *human, int *ratingSource)
 {
 	duel_tutorial_session_t *session;
 	sqlite3 *db = NULL;
@@ -7856,6 +7868,7 @@ int G_GetBotCounterOpponentSkill(gentity_t *bot, gentity_t *human)
 		"WHERE type=0 AND loser=? AND loser_elo > -998) "
 		"ORDER BY end_time DESC LIMIT 3";
 
+	if (ratingSource) *ratingSource = 0;
 	if (!bot || !human || !human->client || human->s.number < 0 ||
 		human->s.number >= MAX_CLIENTS || (human->r.svFlags & SVF_BOT))
 		return -1;
@@ -7889,6 +7902,7 @@ int G_GetBotCounterOpponentSkill(gentity_t *bot, gentity_t *human)
 			sqlite3_close(db);
 		}
 	}
+	if (ratingSource) *ratingSource = BotLearn_CounterRatingSource(count > 0 && rc == SQLITE_DONE, elo);
 	return BotLearn_CounterSkillBand(rated, elo, session->saberDuels, session->saberWins);
 }
 

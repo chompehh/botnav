@@ -1,6 +1,6 @@
 # Combat sequence recording
 
-Duel capture version 14 records every resolved Pmove command during an active tracked duel,
+Duel capture version 14 and later records every resolved Pmove command during an active tracked duel,
 including idle commands between actions. `span_start` and `span_end` identify saber
 action/recovery, saber-flight and force-active windows. Idle samples outside a window have
 `span_id=0`. A span ID is local to that participant's duel; `sequence_id` remains the broader
@@ -28,6 +28,15 @@ The Shades FF manual describes steering a thrown saber by changing aim during fl
 samples preserve those changes and exact button transitions; they are evidence, not replay
 instructions. Historical releases do not contain this complete stream and cannot establish
 uninterrupted holds from throw airtime or occasional held-button observations.
+
+Version 15 appends action token 14 (`crouch`) without changing existing token IDs or
+context keys. Sequence extraction records a grounded negative-upmove edge only when
+two consecutive resolved command samples are at most 100ms apart. This is a crouch
+input, not proof the engine entered a crouch. Known rolls, rollstabs and unknown
+animation/move states are excluded; absent captured leg timers mean roll animations
+are excluded even when their timer may have expired. Live stimulus observation
+additionally requires the ducked player-state flag. Old captures
+and aggregates are not backfilled, and their absence of crouch is not negative evidence.
 
 ## Durable evidence and confidence
 
@@ -60,7 +69,7 @@ All database work happens during cache refresh, not during combat.
 
 ## Counter trials and throw continuation
 
-`LocalBotCounterV1` aggregates bot counter trials separately from human motor
+`LocalBotCounterV2` aggregates bot counter trials separately from human motor
 and coarse sequence evidence. Its version-3 keys separate start, active attack, return,
 and transition phases and include the observed directional move, both stances, chain,
 distance, closing-speed, and observed duration bands. Earlier keys remain stored but are
@@ -70,8 +79,12 @@ bounded remaining-time estimate, particularly if observation began late.
 
 Grounded saber-only trials explore three entry delays per observed phase. Active-attack
 delays preserve the old early prior; starts and transitions allow later entries, and returns
-also try 35% and 70% of the observed remaining duration. Thirty percent of timing choices
-explore, including at skill 10. Four samples are required for an option to compete on
+also try 35% and 70% of the observed remaining duration. Human-opponent timing choices
+explore 20%; unattended soak selects a least-sampled timing, with random tie-breaking,
+and likewise balances motors within each timing/family. Only realized opportunities
+are sampled, so coverage is not guaranteed. A connecting or spectating human also
+disables systematic exploration; bot-opponent evidence retains its soak source.
+Four effective samples are required to compete on
 observed net damage; among negative options the least-bad eligible one can win. Existing
 blocking, recovery, engine acceptance, attack restrictions and footing safety remain
 authoritative.
