@@ -216,6 +216,86 @@ BOOST_AUTO_TEST_CASE(rated_history_counts_both_modes_but_not_unrated_duels)
 	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
 }
 
+BOOST_AUTO_TEST_CASE(force_rating_uses_latest_valid_force_row_and_exact_thresholds)
+{
+	sqlite3 *db = NULL;
+	int tier = -1;
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "CREATE TABLE LocalDuel("
+		"type INTEGER,winner TEXT,loser TEXT,winner_elo DECIMAL(6,2),"
+		"loser_elo DECIMAL(6,2),end_time INTEGER);"
+		"INSERT INTO LocalDuel VALUES"
+		"(0,'Player','x',1800,1000,90),"
+		"(1,'Player','x',1099.99,1000,10),"
+		"(1,'x','PLAYER',1000,1100,20),"
+		"(1,'player','x',1200,1000,20),"
+		"(1,'player','x',-999,-999,30),"
+		"(1,'player','x',NULL,1000,40),"
+		"(1,'player','x','invalid',1000,50),"
+		"(1,'iphash:1234','x',1200.01,1000,60),"
+		"(0,'saberonly','x',1700,1000,60),"
+		"(1,'unrated','x',-999,-999,60)",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialForceRating(db, "PLAYER", &tier), SQLITE_OK);
+	BOOST_CHECK_EQUAL(tier, DUEL_TUTORIAL_INTERMEDIATE);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialForceRating(db, "iphash:1234", &tier), SQLITE_OK);
+	BOOST_CHECK_EQUAL(tier, DUEL_TUTORIAL_ADVANCED);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialForceRating(db, "unrated", &tier), SQLITE_OK);
+	BOOST_CHECK_EQUAL(tier, DUEL_TUTORIAL_LEGACY);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialForceRating(db, "saberonly", &tier), SQLITE_OK);
+	BOOST_CHECK_EQUAL(tier, DUEL_TUTORIAL_LEGACY);
+	BOOST_CHECK_EQUAL(G_DuelTutorialForceTier(0, 1300), DUEL_TUTORIAL_LEGACY);
+	BOOST_CHECK_EQUAL(G_DuelTutorialForceTier(1, 1099.99), DUEL_TUTORIAL_LEGACY);
+	BOOST_CHECK_EQUAL(G_DuelTutorialForceTier(1, 1100), DUEL_TUTORIAL_INTERMEDIATE);
+	BOOST_CHECK_EQUAL(G_DuelTutorialForceTier(1, 1200), DUEL_TUTORIAL_INTERMEDIATE);
+	BOOST_CHECK_EQUAL(G_DuelTutorialForceTier(1, 1200.01), DUEL_TUTORIAL_ADVANCED);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "DROP TABLE LocalDuel", NULL, NULL, NULL), SQLITE_OK);
+	BOOST_CHECK_NE(G_DuelTutorialForceRating(db, "player", &tier), SQLITE_OK);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
+BOOST_AUTO_TEST_CASE(force_tiers_skip_without_marking_deliveries)
+{
+	sqlite3 *db = NULL;
+	unsigned char seen[DUEL_CURRICULUM_COUNT] = {};
+	duel_curriculum_inputs_t inputs = {};
+	int levels[DUEL_CURRICULUM_POWER_COUNT], indices[5], count;
+	char messages[5][150];
+	for (int i = 0; i < DUEL_CURRICULUM_POWER_COUNT; ++i)
+		levels[i] = 3;
+	inputs.validMinimums = inputs.validActionCosts = (1u << DUEL_CURRICULUM_POWER_COUNT) - 1;
+	inputs.validValues = (1u << DUEL_CURRICULUM_VALUE_COUNT) - 1;
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonMark(db, "user:player", 1, 0), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonRead(db, "user:player", 1, seen, DUEL_CURRICULUM_COUNT), SQLITE_OK);
+	BOOST_CHECK(G_DuelCurriculumStartedBasics(seen));
+	BOOST_CHECK(G_DuelTutorialUseBasics(DUEL_TUTORIAL_LEGACY, 1));
+	BOOST_CHECK(!G_DuelTutorialUseBasics(DUEL_TUTORIAL_LEGACY, 0));
+	BOOST_CHECK(!G_DuelTutorialUseBasics(DUEL_TUTORIAL_INTERMEDIATE, 1));
+	BOOST_CHECK(!G_DuelTutorialUseBasics(DUEL_TUTORIAL_ADVANCED, 1));
+	BOOST_CHECK(!G_DuelTutorialStockFirst(DUEL_TUTORIAL_LEGACY));
+	BOOST_CHECK(G_DuelTutorialStockFirst(DUEL_TUTORIAL_INTERMEDIATE));
+	BOOST_CHECK(!G_DuelTutorialStockFirst(DUEL_TUTORIAL_ADVANCED));
+	for (int i = 0; i < (int)DUEL_CURRICULUM_COUNT; ++i)
+	{
+		BOOST_CHECK(G_DuelTutorialLessonTierAllowed(DUEL_TUTORIAL_LEGACY, i));
+		BOOST_CHECK_EQUAL(G_DuelTutorialLessonTierAllowed(DUEL_TUTORIAL_INTERMEDIATE, i),
+			g_duelCurriculumLessons[i].advanced);
+		BOOST_CHECK_EQUAL(G_DuelTutorialLessonTierAllowed(DUEL_TUTORIAL_ADVANCED, i),
+			g_duelCurriculumLessons[i].advanced);
+	}
+	count = G_DuelCurriculumUnheardBatch(0, DUEL_CURRICULUM_COUNT, 1,
+		seen, inputs.validMinimums, levels, &inputs, messages, indices, 5);
+	BOOST_REQUIRE_GT(count, 0);
+	BOOST_CHECK(G_DuelTutorialLessonTierAllowed(DUEL_TUTORIAL_INTERMEDIATE, indices[0]));
+	BOOST_CHECK(G_DuelTutorialLessonTierAllowed(DUEL_TUTORIAL_ADVANCED, indices[0]));
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonRead(db, "user:player", 1, seen, DUEL_CURRICULUM_COUNT), SQLITE_OK);
+	BOOST_CHECK_EQUAL(seen[1], 0);
+	BOOST_CHECK_EQUAL(seen[DUEL_CURRICULUM_INTRO_COUNT], 0);
+	BOOST_CHECK_EQUAL(seen[indices[0]], 0);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
 BOOST_AUTO_TEST_CASE(only_connection_deliveries_merge_into_account)
 {
 	sqlite3 *db = NULL;

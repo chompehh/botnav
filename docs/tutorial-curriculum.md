@@ -27,7 +27,19 @@ Lightning, level 2+ Mind Trick, and no observed flipkick are beginner signals.
 A winning session record offsets one such signal. Advanced and personalized
 advice is only offered after a Force-duel loss, not a win or draw. A player
 who has started beginner lessons can finish eligible beginner lessons after
-losses even if later classified as experienced.
+losses even if later classified as experienced, unless their Force rating
+selects a higher tier. At a stored, rated **Force** Elo of 1100 through 1200
+inclusive, the welcome and all beginner lessons are skipped; eligible lessons
+from the existing advanced catalog are offered first, with evidence-backed
+personalized coaching available if no stock lesson is eligible. Above 1200,
+personalized sequence/chain and pattern coaching takes priority when eligible,
+falling back to the advanced catalog. There is no human-trainer annotation
+system. The latest valid rated Force duel for the
+current account or guest identity determines the tier; saber Elo, unrated
+rows and the default seed do not. Without a rated Force history, the original
+classification and selection behavior applies. Skipping does not mark a
+lesson delivered, and normal consent, availability, loss and evidence gates
+still apply.
 The catalog is scanned in order and each delivered lesson is recorded per
 account or guest identity. Unavailable or unrenderable lessons remain unheard
 and may be offered later if they become eligible; the catalog does not wrap.

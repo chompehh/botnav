@@ -3540,6 +3540,24 @@ BOOST_AUTO_TEST_CASE( jump_swing_offsets_move_toward_or_away_from_the_target )
 	}
 }
 
+BOOST_AUTO_TEST_CASE( jump_swing_pursuit_recognizes_an_escaping_takeoff_once )
+{
+	BOOST_CHECK( NewBotAI_JumpSwingPursuit( 1, 1, 200.0f, 150.0f, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingPursuit( 0, 1, 200.0f, 150.0f, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingPursuit( 1, 0, 200.0f, 150.0f, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingPursuit( 1, 1, 80.0f, 150.0f, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingPursuit( 1, 1, 200.0f, 100.0f, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingPursuit( 1, 1, 200.0f, -150.0f, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingPursuit( 1, 1, 200.0f, 150.0f, 1 ) );
+	BOOST_CHECK( NewBotAI_JumpSwingPursuitEligible( 260.0f, 96.0f, 1, 1, 0, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingPursuitEligible( 261.0f, 0.0f, 1, 1, 0, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingPursuitEligible( 150.0f, 97.0f, 1, 1, 0, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingPursuitEligible( 150.0f, 0.0f, 0, 1, 0, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingPursuitEligible( 150.0f, 0.0f, 1, 0, 0, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingPursuitEligible( 150.0f, 0.0f, 1, 1, 1, 0 ) );
+	BOOST_CHECK( !NewBotAI_JumpSwingPursuitEligible( 150.0f, 0.0f, 1, 1, 0, 1 ) );
+}
+
 BOOST_AUTO_TEST_CASE( crouch_augments_only_a_nearby_committed_swing_without_rolling )
 {
 	BOOST_CHECK( NewBotAI_CrouchDuringSwing( 1, 1, 0, 0, 0, 75.0f, 29999.0f, 150 ) );

@@ -1110,9 +1110,9 @@ static void NewBotAI_ApplyJumpSwing(bot_state_t *bs, usercmd_t *ucmd, int time)
 {
 	const playerState_t *ps;
 	const playerState_t *eps;
-	qboolean grounded, saberBusy, enemySwinging, enemyDown;
+	qboolean grounded, saberBusy, enemySwinging, enemyDown, pursuit;
 	vec3_t toEnemy;
-	float dist, moveYaw;
+	float dist, moveYaw, awaySpeed;
 	int forward;
 
 	if (!bs || !ucmd || !g_entities[bs->client].client)
@@ -1138,25 +1138,44 @@ static void NewBotAI_ApplyJumpSwing(bot_state_t *bs, usercmd_t *ucmd, int time)
 		BG_SaberInSpecial(ps->saberMove)) ? qtrue : qfalse;
 	if (bs->jumpSwingStage == NEWBOTAI_JUMP_SWING_NONE)
 	{
-		if (time < bs->jumpSwingNextTime)
-			return;
 		VectorSubtract(eps->origin, ps->origin, toEnemy);
 		dist = sqrtf(toEnemy[0] * toEnemy[0] + toEnemy[1] * toEnemy[1]);
 		enemySwinging = (BG_SaberInAttack(eps->saberMove) || PM_SaberInStart(eps->saberMove)) ?
 			qtrue : qfalse;
 		enemyDown = (BG_InKnockDown(eps->legsAnim) || NewBotAI_IsGetupAnim(eps->legsAnim)) ?
 			qtrue : qfalse;
-		if (!NewBotAI_JumpSwingEligible(dist, grounded,
+		awaySpeed = dist > 0.0f ?
+			(eps->velocity[0] * toEnemy[0] + eps->velocity[1] * toEnemy[1]) / dist : 0.0f;
+		pursuit = NewBotAI_JumpSwingPursuit(
+			(ps->duelInProgress && ps->duelIndex == bs->currentEnemy->s.number) ||
+			level.gametype == GT_DUEL || level.gametype == GT_POWERDUEL,
+			eps->groundEntityNum == ENTITYNUM_NONE, eps->velocity[2], awaySpeed,
+			bs->jumpSwingPursuitTarget == bs->currentEnemy->s.number + 1) ? qtrue : qfalse;
+		if (pursuit)
+		{
+			if (!NewBotAI_JumpSwingPursuitEligible(dist, toEnemy[2], grounded,
+				!saberBusy && !(ps->pm_flags & PMF_JUMP_HELD), enemySwinging, enemyDown))
+				return;
+		}
+		else if (!NewBotAI_JumpSwingEligible(dist, grounded,
 			!saberBusy && !(ps->pm_flags & PMF_JUMP_HELD), enemySwinging, enemyDown) ||
 			fabsf(toEnemy[2]) > 48.0f)
 			return;
-		bs->jumpSwingNextTime = time + NEWBOTAI_JUMP_SWING_ROLL_MS;
-		if (Q_irand(1, 100) > NEWBOTAI_JUMP_SWING_CHANCE)
-			return;
+		if (!pursuit)
+		{
+			if (time < bs->jumpSwingNextTime)
+				return;
+			bs->jumpSwingNextTime = time + NEWBOTAI_JUMP_SWING_ROLL_MS;
+			if (Q_irand(1, 100) > NEWBOTAI_JUMP_SWING_CHANCE)
+				return;
+		}
+		else
+			bs->jumpSwingPursuitTarget = bs->currentEnemy->s.number + 1;
 		bs->jumpSwingDir = bs->saberTacticStrafeDir ? bs->saberTacticStrafeDir :
 			(Q_irand(0, 1) ? 1 : -1);
-		bs->jumpSwingRetreat = ucmd->forwardmove < 0 || dist <= 80.0f;
-		bs->jumpSwingStage = Q_irand(0, 1) ? NEWBOTAI_JUMP_SWING_ATTACK_FIRST : NEWBOTAI_JUMP_SWING_RISE;
+		bs->jumpSwingRetreat = !pursuit && (ucmd->forwardmove < 0 || dist <= 80.0f);
+		bs->jumpSwingStage = pursuit || Q_irand(0, 1) ? NEWBOTAI_JUMP_SWING_RISE :
+			NEWBOTAI_JUMP_SWING_ATTACK_FIRST;
 		bs->jumpSwingStageTime = time;
 	}
 
@@ -1503,6 +1522,11 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 		NewBotAI_ApplyPostKickEscape(bs, &bs->lastucmd, time);
 	if (!holdCombat)
 		NewBotAI_FilterWeakVerticalAttack(bs, &bs->lastucmd, time);
+	if (bs->jumpSwingPursuitTarget &&
+		(!bs->currentEnemy || !bs->currentEnemy->client ||
+		 bs->jumpSwingPursuitTarget != bs->currentEnemy->s.number + 1 ||
+		 bs->currentEnemy->client->ps.groundEntityNum != ENTITYNUM_NONE))
+		bs->jumpSwingPursuitTarget = 0;
 	if (!elevatorEscape && !holdCombat && !duelAccept)
 		NewBotAI_ApplyJumpSwing(bs, &bs->lastucmd, time);
 	BotCombat_ApplyDisruptorSnipe(bs, &bs->lastucmd, time,

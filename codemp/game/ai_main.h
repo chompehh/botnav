@@ -360,6 +360,7 @@ typedef struct bot_state_s
 	int					jumpSwingDir; // strafe side for the jump-swing (-1 left, 1 right)
 	int					jumpSwingRetreat;
 	int					jumpSwingNextTime; // next time a jump-swing may be rolled
+	int					jumpSwingPursuitTarget; // opponent index + 1 until landing
 	int					snipeStage; // botcombat_snipe_stage_t
 	int					snipeStageTime;
 	qboolean			snipeAirborne;

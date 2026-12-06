@@ -3234,6 +3234,21 @@ static inline int NewBotAI_JumpSwingEligible(float enemyDistance2D, int grounded
 		enemyDistance2D <= NEWBOTAI_JUMP_SWING_MAX_RANGE;
 }
 
+static inline int NewBotAI_JumpSwingPursuit(int duel, int enemyAirborne, float enemyVerticalSpeed,
+	float enemyAwaySpeed, int alreadyAttempted)
+{
+	return duel && enemyAirborne && enemyVerticalSpeed > 80.0f &&
+		enemyAwaySpeed > 100.0f && !alreadyAttempted;
+}
+
+static inline int NewBotAI_JumpSwingPursuitEligible(float distance, float height,
+	int grounded, int saberReady, int enemySwinging, int enemyDown)
+{
+	return grounded && saberReady && !enemySwinging && !enemyDown &&
+		distance >= NEWBOTAI_JUMP_SWING_MIN_RANGE && distance <= 260.0f &&
+		height >= -96.0f && height <= 96.0f;
+}
+
 // The engine only picks a DFA from forward-only movement with attack while rising fast.
 static inline int NewBotAI_InputCouldStartDFA(int strongStance, int forwardMove, int rightMove,
 	int attackOrSwinging, int airborneOrJumping)
