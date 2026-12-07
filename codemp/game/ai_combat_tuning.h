@@ -46,6 +46,18 @@ static inline int NewBotAI_AbsorbNeedsRecovery(int force, int absorbActive,
 		(!absorbActive && force < (draining ? 40 : 20));
 }
 
+static inline int NewBotAI_LightHealthNeedsRecovery(int health, int maxHealth, int canHeal)
+{
+	return canHeal && maxHealth > 0 && health > 0 && health * 100 <= maxHealth * 60;
+}
+
+static inline int NewBotAI_LightRecoveryHealthReady(int health, int maxHealth, int canHeal)
+{
+	if (maxHealth <= 0)
+		maxHealth = 100;
+	return !canHeal || health * 100 >= maxHealth * 75;
+}
+
 static inline int NewBotAI_ForceRecoveryReady(int force, int absorbCost,
 	int health, int canHeal, int maxForce, int maxHealth, int separated, int elapsedMs)
 {
@@ -54,7 +66,7 @@ static inline int NewBotAI_ForceRecoveryReady(int force, int absorbCost,
 	if (separated && elapsedMs < 10000)
 		return force >= maxForce && (!canHeal || health >= maxHealth);
 	return force >= absorbCost + 40 &&
-		(!canHeal || health >= 75 || elapsedMs >= 10000);
+		NewBotAI_LightRecoveryHealthReady(health, maxHealth, canHeal);
 }
 
 static inline int NewBotAI_DenyRecoveryEscape(int health, int force,
@@ -752,6 +764,24 @@ static inline int NewBotAI_SweepOpeningCounterReady(newbotai_saber_tactic_contex
 		!context.selfBlocked && !NewBotAI_SaberNeedsSafetyExit(context);
 }
 
+static inline int NewBotAI_RushCounterReady(newbotai_saber_tactic_context_t context,
+	float enemyClosingSpeed)
+{
+	return context.saberOnlyDuel && context.skill >= 7 && context.enemyAttacking &&
+		context.enemySwingTimingKnown && context.msSinceEnemySwingStart >= 0 &&
+		context.msSinceEnemySwingStart <= 150 && context.closingKnown &&
+		context.currentDistance <= 100.0f && context.enemyDistance <= NEWBOTAI_SABER_SWING_START_MAX_RANGE &&
+		enemyClosingSpeed >= 150.0f && context.counterReady && !context.recentlyHurt &&
+		!context.selfAttacking && !context.selfBlocked && !NewBotAI_SaberNeedsSafetyExit(context);
+}
+
+static inline int NewBotAI_RushEscapeWanted(int skill, int enemyAttacking, float range,
+	float enemyClosingSpeed)
+{
+	return skill >= 7 && enemyAttacking && range >= 0.0f && range <= 160.0f &&
+		enemyClosingSpeed >= 150.0f;
+}
+
 static inline int NewBotAI_CrouchDuringSwing(int attacking, int grounded, int blocked,
 	int defense, int recovering, float range, float speedSquared, int elapsed)
 {
@@ -1100,6 +1130,25 @@ static inline float NewBotAI_SaberContactCounterYaw(newbotai_saber_yaw_phase_t p
 		scale *= (NEWBOTAI_SABER_LONG_SWING_RANGE - range) /
 			(NEWBOTAI_SABER_LONG_SWING_RANGE - NEWBOTAI_SABER_SWING_START_MAX_RANGE);
 	return NewBotAI_SaberPokeCounterYaw(phase, progress, actualDirection) * scale * 1.5f;
+}
+
+static inline float NewBotAI_ConfirmedPokeYaw(float startYaw, int sweepDirection, int elapsedMs, float skill)
+{
+	float degrees;
+	if (!sweepDirection || elapsedMs <= 0)
+		return startYaw;
+	if (elapsedMs > 150) elapsedMs = 150;
+	if (skill < 1.0f) skill = 1.0f;
+	if (skill > 10.0f) skill = 10.0f;
+	degrees = 12.0f * elapsedMs / 150.0f * (0.25f + 0.75f * (skill - 1.0f) / 9.0f);
+	return startYaw + (sweepDirection < 0 ? degrees : -degrees);
+}
+
+static inline float NewBotAI_GroundedSweepOffset(int direction, float progress)
+{
+	if (progress < 0.0f) progress = 0.0f;
+	if (progress > 1.0f) progress = 1.0f;
+	return (direction < 0 ? -1.0f : 1.0f) * (90.0f - 135.0f * progress * progress);
 }
 
 // Conservative control envelopes, not measured human animation templates.
@@ -1896,6 +1945,15 @@ static inline int NewBotAI_GetSaberThrowPTKBonus(
 	}
 
 	return enemySaberReturning ? 20 : 10;
+}
+
+static inline int NewBotAI_ReturnSaberCounterBonus(float skill, int confirmedReturning)
+{
+	if (!confirmedReturning || skill < 7.0f)
+		return 0;
+	if (skill > 10.0f)
+		skill = 10.0f;
+	return 40 + (int)((skill - 7.0f) * 20.0f);
 }
 
 // Counter-PTK (force duels, release dueltracks, pull -> puller takeoff): humans pulled the
@@ -3268,21 +3326,42 @@ static inline int NewBotAI_JumpSwingAirPressReady(int airborne, float verticalSp
 	return !jumpHeld && NewBotAI_JumpSwingAirAttackReady(airborne, verticalSpeed);
 }
 
-static inline int NewBotAI_JumpSwingForward(int stage, float range, int retreat)
+static inline void NewBotAI_JumpSwingArc(int stage, int side, int retreat, int vertical,
+	int elapsedMs, int *forward, int *right, float *yawOffset)
 {
+	float angle, f, r;
+	side = side < 0 ? -1 : 1;
+	if (stage == NEWBOTAI_JUMP_SWING_ATTACK_FIRST)
+	{
+		*forward = vertical ? 127 : 0;
+		*right = vertical ? 0 : side * 127;
+		*yawOffset = side * (vertical ? 45.0f : 90.0f);
+		return;
+	}
 	if (retreat)
-		return -1;
-	return stage == NEWBOTAI_JUMP_SWING_AIR_ATTACK && range > 100.0f;
-}
-
-static inline float NewBotAI_JumpSwingYawOffset(int stage, int side, int forward)
-{
-	(void)stage;
-	if (forward < 0)
-		return 0.0f;
-	/* A/D aimed 90 degrees off the target, and WA/WD at 45 degrees,
-	 * both move toward it. Backward diagonals remain target-facing. */
-	return (side < 0 ? -1.0f : 1.0f) * (forward > 0 ? 45.0f : 90.0f);
+	{
+		*forward = -127;
+		*right = side * 127;
+		*yawOffset = 0.0f;
+		return;
+	}
+	if (elapsedMs < 0) elapsedMs = 0;
+	if (elapsedMs > NEWBOTAI_JUMP_SWING_JUMP_MS) elapsedMs = NEWBOTAI_JUMP_SWING_JUMP_MS;
+	angle = (vertical ? 45.0f : 90.0f) -
+		(vertical ? 90.0f : 135.0f) * elapsedMs / NEWBOTAI_JUMP_SWING_JUMP_MS;
+	f = cosf(angle * 0.017453292519943295f);
+	r = sinf(angle * 0.017453292519943295f);
+	if (f >= fabsf(r))
+	{
+		*forward = 127;
+		*right = (int)(127.0f * r / f) * side;
+	}
+	else
+	{
+		*forward = (int)(127.0f * f / fabsf(r));
+		*right = (r < 0.0f ? -127 : 127) * side;
+	}
+	*yawOffset = side * angle;
 }
 
 // Combo gaps measured from jundon/void: pull->kick 0ms, throw->pull ~66ms, grip->throw

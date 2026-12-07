@@ -4042,6 +4042,16 @@ static inline int BotNav_RouteCombatPriority(int grounded, int visible, float di
 	return distance <= radius;
 }
 
+static inline int BotSFJ_RouteSoakEnabled(int mode, int humanConnected, int humanPlaying)
+{
+	return (mode == 2 && !humanConnected) || (mode == 3 && !humanPlaying);
+}
+
+static inline int BotSFJ_PostKickRetreatWindow(int elapsedMs, int sameEnemy, int laterHit)
+{
+	return sameEnemy && !laterHit && elapsedMs >= 0 && elapsedMs <= 1200;
+}
+
 static inline int BotNav_DuelRouteCombatTravel(int ffaDuelMode, int combatTravel)
 {
 	return ffaDuelMode ? 0 : combatTravel;

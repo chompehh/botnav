@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sqlite3.h"
+#include "g_duel_export.h"
 #include "ai_combat_tuning.h"
 #include "g_bot_learning.h"
 #include "g_bot_counter_store.h"
@@ -585,6 +586,9 @@ static void G_FormatArcadeLeaderboardName(const char *input, char *output, int o
 //File-name kind for tracked CSV exports: "dueltrack" normally, "strafetrack" during exportStrafeTrack.
 static const char *g_trackedExportKind = "dueltrack";
 static int g_trackedExportDuelMode = -1;
+static qboolean g_trackedExportPriority = qfalse;
+static qboolean g_trackedExportCompact = qfalse;
+static qboolean g_trackedExportManifest = qfalse;
 
 static void G_BuildTrackedExportPath(const char *dbDir, char pathSep, const char *safePrefix,
 	const char *suffix, char *outPath, int outPathSize)
@@ -11361,6 +11365,41 @@ static void G_RemoveTrackedExportParts(const char *dbDir, char pathSep, const ch
 	}
 }
 
+static qboolean G_CloseTrackedExportPart(sqlite3 *db, FILE *out, const char *safePrefix,
+	const char *baseName, const char *partName, int part, int rows)
+{
+	sqlite3_stmt *stmt = NULL;
+	char fileName[160];
+	int rc;
+	int failed = ferror(out);
+
+	if (fclose(out) != 0)
+		failed = 1;
+	if (failed)
+	{
+		trap->Print("Duel tracking: write failed for %s.\n", partName);
+		return qfalse;
+	}
+	if (!g_trackedExportManifest)
+		return qtrue;
+	G_BuildTrackedExportPath("", '/', safePrefix, partName, fileName, sizeof(fileName));
+	rc = sqlite3_prepare_v2(db,
+		"INSERT INTO temp.duel_export_manifest(kind,filename,part,rows) VALUES(?,?,?,?)",
+		-1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, baseName, -1, SQLITE_TRANSIENT);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 2, fileName, -1, SQLITE_TRANSIENT);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, part);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 4, rows);
+	if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+	if (stmt) sqlite3_finalize(stmt);
+	if (rc != SQLITE_DONE)
+	{
+		G_TrackedDBError("record export manifest part", db, rc);
+		return qfalse;
+	}
+	return qtrue;
+}
+
 static qboolean G_ExportTrackedQueryCSV(sqlite3 *db, const char *sql, const char *dbDir, char pathSep,
 	const char *safePrefix, const char *baseName, const char *exportSuffix, int *rowsWritten, int *partsWritten)
 {
@@ -11417,10 +11456,23 @@ static qboolean G_ExportTrackedQueryCSV(sqlite3 *db, const char *sql, const char
 		}
 
 		//Start a new part (with its own header) before this row would push the file over the cap.
-		if (partRows > 0 && part < TRACKED_EXPORT_MAX_PARTS &&
-			partBytes + rowBytes > G_TrackedExportPartBytes())
+		if (partRows > 0 && partBytes + rowBytes > G_TrackedExportPartBytes())
 		{
-			fclose(out);
+			if (part >= TRACKED_EXPORT_MAX_PARTS)
+			{
+				trap->Print("Duel tracking: %s exceeds the %d-part export limit.\n",
+					baseName, TRACKED_EXPORT_MAX_PARTS);
+				fclose(out);
+				CALL_SQLITE(finalize(stmt));
+				G_RemoveTrackedExportParts(dbDir, pathSep, safePrefix, baseName, exportSuffix, 1);
+				return qfalse;
+			}
+			if (!G_CloseTrackedExportPart(db, out, safePrefix, baseName, partName, part, partRows))
+			{
+				CALL_SQLITE(finalize(stmt));
+				G_RemoveTrackedExportParts(dbDir, pathSep, safePrefix, baseName, exportSuffix, 1);
+				return qfalse;
+			}
 			part++;
 			partRows = 0;
 			G_BuildTrackedExportPartName(baseName, exportSuffix, part, partName, sizeof(partName));
@@ -11448,7 +11500,12 @@ static qboolean G_ExportTrackedQueryCSV(sqlite3 *db, const char *sql, const char
 		localRows++;
 	}
 
-	fclose(out);
+	if (!G_CloseTrackedExportPart(db, out, safePrefix, baseName, partName, part, partRows))
+	{
+		CALL_SQLITE(finalize(stmt));
+		G_RemoveTrackedExportParts(dbDir, pathSep, safePrefix, baseName, exportSuffix, 1);
+		return qfalse;
+	}
 	if (s != SQLITE_DONE)
 	{
 		G_ErrorPrint("ERROR: SQL Select Failed (G_ExportTrackedQueryCSV)", s);
@@ -11692,6 +11749,7 @@ static qboolean G_ExportTrackedTable(sqlite3 *db, qboolean wantExport, const cha
 {
 	char exportFileName[96];
 	char filteredQuery[8192];
+	char priorityQuery[12288];
 	const char *query = sql;
 	int rows = 0;
 	int parts = 0;
@@ -11699,22 +11757,37 @@ static qboolean G_ExportTrackedTable(sqlite3 *db, qboolean wantExport, const cha
 	G_BuildTrackedExportPartName(baseName, exportSuffix, 1, exportFileName, sizeof(exportFileName));
 	if (!wantExport)
 	{
+		if (g_trackedExportManifest)
+		{
+			sqlite3_stmt *stmt = NULL;
+			int rc = sqlite3_prepare_v2(db,
+				"INSERT INTO temp.duel_export_manifest(kind,filename,part,rows) VALUES(?,'',0,0)",
+				-1, &stmt, NULL);
+			if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, baseName, -1, SQLITE_TRANSIENT);
+			if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+			if (stmt) sqlite3_finalize(stmt);
+			if (rc != SQLITE_DONE)
+			{
+				G_TrackedDBError("record unavailable export", db, rc);
+				return qfalse;
+			}
+		}
 		G_RemoveTrackedExportParts(dbDir, pathSep, safePrefix, baseName, exportSuffix, 1);
 		return qtrue;
 	}
-	if (g_trackedExportDuelMode >= 0)
+	if (g_trackedExportDuelMode >= 0 || (g_trackedExportPriority && !Q_stricmp(baseName, "aggregate")))
 	{
 		const int mode = g_trackedExportDuelMode;
 
-		if (!Q_stricmp(baseName, "sessions"))
+		if (mode >= 0 && !Q_stricmp(baseName, "sessions"))
 			Com_sprintf(filteredQuery, sizeof(filteredQuery),
 				"SELECT * FROM (%s) AS tracked_rows WHERE source_context='duel' AND type=%d",
 				sql, mode);
-		else if (!Q_stricmp(baseName, "participants"))
+		else if (mode >= 0 && !Q_stricmp(baseName, "participants"))
 			Com_sprintf(filteredQuery, sizeof(filteredQuery),
 				"SELECT * FROM (%s) AS tracked_rows WHERE source_context='duel' AND summary_id IN "
 				"(SELECT id FROM LocalDuelTrackSummary WHERE source_context='duel' AND type=%d)", sql, mode);
-		else if (!Q_stricmp(baseName, "events") || !Q_stricmp(baseName, "geometry"))
+		else if (mode >= 0 && (!Q_stricmp(baseName, "events") || !Q_stricmp(baseName, "geometry")))
 			Com_sprintf(filteredQuery, sizeof(filteredQuery),
 				"SELECT * FROM (%s) AS tracked_rows WHERE source_context='duel' AND parent_id IN "
 				"(SELECT id FROM LocalDuelTrackSummary WHERE source_context='duel' AND type=%d)", sql, mode);
@@ -11735,14 +11808,16 @@ static qboolean G_ExportTrackedTable(sqlite3 *db, qboolean wantExport, const cha
 				"SUM(p.force_seeing) AS force_seeing,SUM(p.force_unknown) AS force_unknown,"
 				"MAX(s.capture_version) AS capture_version,MAX(s.capture_revision) AS capture_revision "
 				"FROM LocalDuelTrackParticipant p JOIN LocalDuelTrackSummary s ON s.id=p.summary_id "
-				"WHERE s.source_context='duel' AND s.type=%d "
-				"GROUP BY p.participant_key,p.participant_kind,p.side,p.matchup", mode);
+				"WHERE s.source_context='duel' %s %s "
+				"GROUP BY p.participant_key,p.participant_kind,p.side,p.matchup",
+				mode >= 0 ? (mode == 0 ? "AND s.type=0" : "AND s.type=1") : "",
+				g_trackedExportPriority ? "AND s.id IN (SELECT id FROM temp.duel_export_selection)" : "");
 		}
-		else if (!Q_stricmp(baseName, "learned"))
+		else if (mode >= 0 && !Q_stricmp(baseName, "learned"))
 			Com_sprintf(filteredQuery, sizeof(filteredQuery),
 				"SELECT * FROM (%s) AS tracked_rows WHERE duel_mode=%d", sql, mode);
-		else if (!Q_stricmp(baseName, "learned_evidence") ||
-			!Q_stricmp(baseName, "learned_motor"))
+		else if (mode >= 0 && (!Q_stricmp(baseName, "learned_evidence") ||
+			!Q_stricmp(baseName, "learned_motor")))
 			Com_sprintf(filteredQuery, sizeof(filteredQuery),
 				"SELECT * FROM (%s) AS tracked_rows WHERE summary_id IN "
 				"(SELECT id FROM LocalDuelTrackSummary WHERE source_context='duel' AND type=%d)",
@@ -11751,9 +11826,36 @@ static qboolean G_ExportTrackedTable(sqlite3 *db, qboolean wantExport, const cha
 			Q_strncpyz(filteredQuery, sql, sizeof(filteredQuery));
 		query = filteredQuery;
 	}
+	if (g_trackedExportPriority)
+	{
+		const char *condition = NULL;
+
+		if (!Q_stricmp(baseName, "sessions"))
+			condition = "record_id IN (SELECT id FROM temp.duel_export_selection)";
+		else if (!Q_stricmp(baseName, "participants") || !Q_stricmp(baseName, "learned_evidence") ||
+			!Q_stricmp(baseName, "learned_motor"))
+			condition = "summary_id IN (SELECT id FROM temp.duel_export_selection)";
+		else if (!Q_stricmp(baseName, "events"))
+			condition = g_trackedExportCompact ?
+				"parent_id IN (SELECT id FROM temp.duel_export_selection) AND COALESCE(event_type,'')<>'command_sample'" :
+				"parent_id IN (SELECT id FROM temp.duel_export_selection)";
+		else if (!Q_stricmp(baseName, "geometry"))
+			condition = g_trackedExportCompact ?
+				"parent_id IN (SELECT id FROM temp.duel_export_selection) AND NOT EXISTS "
+				"(SELECT 1 FROM temp.duel_export_commands c WHERE c.summary_id=tracked_rows.parent_id "
+				"AND c.participant_key=tracked_rows.participant_key AND c.rel_time=tracked_rows.rel_time "
+				"AND c.event_index=tracked_rows.event_index)" :
+				"parent_id IN (SELECT id FROM temp.duel_export_selection)";
+		if (condition)
+		{
+			Com_sprintf(priorityQuery, sizeof(priorityQuery), "SELECT * FROM (%s) AS tracked_rows WHERE %s",
+				query, condition);
+			query = priorityQuery;
+		}
+	}
 	if (!G_ExportTrackedQueryCSV(db, query, dbDir, pathSep, safePrefix, baseName, exportSuffix, &rows, &parts))
 	{
-		trap->Print("Duel tracking: %s export failed, kept any previous %s.\n", baseName, exportFileName);
+		trap->Print("Duel tracking: %s export failed; %s may be missing or stale.\n", baseName, exportFileName);
 		return qfalse;
 	}
 	else if (parts > 1)
@@ -11762,6 +11864,53 @@ static qboolean G_ExportTrackedTable(sqlite3 *db, qboolean wantExport, const cha
 	else
 		trap->Print("Exported tracked %s (%d rows): %s\n", baseName, rows, exportFileName);
 	return qtrue;
+}
+
+static void G_ExportDuelPriorityManifest(sqlite3 *db, const char *dbDir, char pathSep,
+	const char *safePrefix, const char *suffix, int mode, int minElo, long afterId,
+	const char *excludeKey, qboolean compact, qboolean success, qboolean summaryOnly)
+{
+	char *query;
+	const char *modeCondition = mode < 0 ? "" :
+		(mode == 0 ? " AND s.source_context='duel' AND s.type=0" :
+			" AND s.source_context='duel' AND s.type=1");
+
+	g_trackedExportManifest = qfalse;
+	query = sqlite3_mprintf(
+		"SELECT CASE WHEN part=0 THEN 'unavailable' ELSE 'part' END AS record_type,kind,filename,part,rows,"
+		"CASE WHEN part=0 THEN 'source table unavailable' "
+		"WHEN kind='learned' THEN 'global learning; not restricted to selected sessions' "
+		"ELSE 'selected sessions' END AS note FROM temp.duel_export_manifest "
+		"UNION ALL SELECT 'status',%Q,'',0,0,%Q "
+		"UNION ALL SELECT 'config','min_elo','',0,%d,'current rating; three rated duels required' "
+		"UNION ALL SELECT 'config','after_id','',0,%ld,'exclusive summary id' "
+		"UNION ALL SELECT 'config','exclude','',0,0,%Q "
+		"UNION ALL SELECT 'config','command_samples','',0,0,%Q "
+		"UNION ALL SELECT 'selection','sessions','',0,COUNT(*),'selected summary rows' "
+		"FROM LocalDuelTrackSummary s WHERE s.id IN (SELECT id FROM temp.duel_export_selection)%s "
+		"UNION ALL SELECT 'selection','max_summary_id','',0,COALESCE(MAX(s.id),0),'selected high-water mark' "
+		"FROM LocalDuelTrackSummary s WHERE s.id IN (SELECT id FROM temp.duel_export_selection)%s "
+		"UNION ALL SELECT 'capture','event_dropped','',0,COALESCE(SUM(p.event_dropped),0),"
+		"'dropped during capture before export' FROM LocalDuelTrackParticipant p "
+		"JOIN LocalDuelTrackSummary s ON s.id=p.summary_id "
+		"WHERE s.id IN (SELECT id FROM temp.duel_export_selection)%s "
+		"UNION ALL SELECT 'capture','critical_dropped','',0,COALESCE(SUM(p.event_critical_dropped),0),"
+		"'critical events dropped during capture' FROM LocalDuelTrackParticipant p "
+		"JOIN LocalDuelTrackSummary s ON s.id=p.summary_id "
+		"WHERE s.id IN (SELECT id FROM temp.duel_export_selection)%s "
+		"UNION ALL SELECT 'selection','command_samples_omitted','',0,"
+		"CASE WHEN %d THEN COUNT(*) ELSE 0 END,'omitted by priority export' "
+		"FROM LocalDuelTrackEvent e JOIN LocalDuelTrackSummary s ON s.id=e.summary_id "
+		"WHERE s.id IN (SELECT id FROM temp.duel_export_selection) AND e.event_type='command_sample'%s",
+		success ? "complete" : "incomplete", summaryOnly ? "summary only" : "raw and learning files",
+		minElo, afterId, excludeKey, compact ? "omitted with matching geometry" : "included",
+		modeCondition, modeCondition, modeCondition, modeCondition, compact && !summaryOnly, modeCondition);
+	if (!query || !G_ExportTrackedQueryCSV(db, query, dbDir, pathSep, safePrefix,
+		"manifest", suffix, NULL, NULL))
+		trap->Print("Duel tracking: priority export manifest failed; do not treat the export as complete.\n");
+	else
+		trap->Print("Duel tracking: priority export manifest written (%s).\n", success ? "complete" : "incomplete");
+	sqlite3_free(query);
 }
 
 static void G_BuildTrackedExportSuffix(qboolean timestamped, char *out, int outSize)
@@ -12943,9 +13092,17 @@ void Svcmd_ExportDuelTrack_f(void)
 	char exportSuffix[32];
 	qboolean timestampedExport;
 	qboolean summaryOnly = qfalse;
+	qboolean priorityExport = qfalse;
+	qboolean fullCommands = qfalse;
+	qboolean priorityOptions = qfalse;
+	qboolean exportSucceeded = qtrue;
 	int exportMode = -1;
+	int minElo = 1100;
+	long afterId = 0;
+	char excludeKey[64];
 
 	optionalPrefix[0] = '\0';
+	excludeKey[0] = '\0';
 	timestampedExport = qfalse;
 	if (trap->Argc() >= 2)
 	{
@@ -12964,6 +13121,56 @@ void Svcmd_ExportDuelTrack_f(void)
 			if (!Q_stricmp(token, "-stable"))
 			{
 				timestampedExport = qfalse;
+				continue;
+			}
+			if (!Q_stricmp(token, "-priority"))
+			{
+				priorityExport = qtrue;
+				continue;
+			}
+			if (!Q_stricmp(token, "-fullcommands"))
+			{
+				fullCommands = priorityOptions = qtrue;
+				continue;
+			}
+			if (!Q_stricmp(token, "-minelo") || !Q_stricmp(token, "-after") ||
+				!Q_stricmp(token, "-exclude"))
+			{
+				char value[64];
+				char *end;
+				long number;
+				int isExclude = !Q_stricmp(token, "-exclude");
+				int isMinElo = !Q_stricmp(token, "-minelo");
+
+				priorityOptions = qtrue;
+				if (++i >= trap->Argc())
+				{
+					trap->Print("exportDuelTrack: %s requires a value.\n", token);
+					return;
+				}
+				trap->Argv(i, value, sizeof(value));
+				if (isExclude)
+				{
+					if (!value[0] || excludeKey[0])
+					{
+						trap->Print("exportDuelTrack: supply one nonempty -exclude identity.\n");
+						return;
+					}
+					Q_strncpyz(excludeKey, value, sizeof(excludeKey));
+				}
+				else
+				{
+					number = strtol(value, &end, 10);
+					if (!value[0] || *end || number < 0 || number > 2147483647L)
+					{
+						trap->Print("exportDuelTrack: %s requires a nonnegative integer.\n", token);
+						return;
+					}
+					if (isMinElo)
+						minElo = (int)number;
+					else
+						afterId = number;
+				}
 				continue;
 			}
 			if (!Q_stricmp(token, "saber"))
@@ -12994,6 +13201,18 @@ void Svcmd_ExportDuelTrack_f(void)
 	else
 	{
 		optionalPrefix[0] = '\0';
+	}
+	if (priorityOptions && !priorityExport)
+	{
+		trap->Print("exportDuelTrack: -minelo, -after, -exclude and -fullcommands require -priority.\n");
+		return;
+	}
+	if (priorityExport)
+	{
+		char priorityPrefix[64];
+		Com_sprintf(priorityPrefix, sizeof(priorityPrefix), "priority%s%s",
+			optionalPrefix[0] ? "_" : "", optionalPrefix);
+		Q_strncpyz(optionalPrefix, priorityPrefix, sizeof(optionalPrefix));
 	}
 	if (exportMode >= 0)
 	{
@@ -13058,6 +13277,49 @@ void Svcmd_ExportDuelTrack_f(void)
 	{
 		wantGeometryExport = qfalse;
 	}
+	if (priorityExport)
+	{
+		sqlite3 *accountDb = NULL;
+		sqlite3_stmt *attach = NULL;
+		int rc;
+
+		if (!wantSessionExport || !wantParticipantExport || !wantEventExport || !wantGeometryExport)
+		{
+			trap->Print("exportDuelTrack: priority export requires complete session, participant, event and geometry tables.\n");
+			sqlite3_close(db);
+			return;
+		}
+		if (!G_OpenLocalAccountDB(&accountDb))
+		{
+			trap->Print("exportDuelTrack: cannot open the rating database for priority selection.\n");
+			sqlite3_close(db);
+			return;
+		}
+		sqlite3_close(accountDb);
+		rc = sqlite3_prepare_v2(db, "ATTACH DATABASE ? AS priority_rating", -1, &attach, NULL);
+		if (rc == SQLITE_OK) rc = sqlite3_bind_text(attach, 1, LOCAL_DB_PATH, -1, SQLITE_TRANSIENT);
+		if (rc == SQLITE_OK) rc = sqlite3_step(attach);
+		if (attach) sqlite3_finalize(attach);
+		if (rc == SQLITE_DONE)
+			rc = sqlite3_exec(db, "BEGIN", NULL, NULL, NULL);
+		if (rc == SQLITE_OK)
+			rc = G_DuelExportSelect(db, afterId, minElo, excludeKey);
+		if (rc == SQLITE_OK && !fullCommands)
+			rc = G_DuelExportSelectCommands(db);
+		if (rc == SQLITE_OK)
+			rc = sqlite3_exec(db, "CREATE TEMP TABLE duel_export_manifest("
+				"kind TEXT,filename TEXT,part INTEGER,rows INTEGER)", NULL, NULL, NULL);
+		if (rc != SQLITE_OK)
+		{
+			G_TrackedDBError("prepare priority export", db, rc);
+			sqlite3_close(db);
+			return;
+		}
+		wantAggregateExport = qtrue;
+		g_trackedExportPriority = qtrue;
+		g_trackedExportCompact = !fullCommands;
+		g_trackedExportManifest = qtrue;
+	}
 
 	G_BuildTrackedExportSuffix(timestampedExport, exportSuffix, sizeof(exportSuffix));
 
@@ -13088,38 +13350,46 @@ void Svcmd_ExportDuelTrack_f(void)
 			"SUM((SELECT COUNT(*) FROM LocalDuelTrackParticipant p WHERE p.summary_id=s.id)) AS participant_rows,"
 			"SUM((SELECT COUNT(*) FROM LocalDuelTrackEvent e WHERE e.summary_id=s.id)) AS event_rows,"
 			"SUM((SELECT COUNT(*) FROM LocalDuelTrackGeometry g WHERE g.summary_id=s.id)) AS geometry_rows "
-			"FROM LocalDuelTrackSummary s WHERE s.source_context='duel'%s "
+			"FROM LocalDuelTrackSummary s WHERE s.source_context='duel'%s%s "
 			"GROUP BY s.type,s.mapname ORDER BY s.type,s.mapname",
-			exportMode >= 0 ? (exportMode == 0 ? " AND s.type=0" : " AND s.type=1") : "");
-		G_ExportTrackedTable(db, qtrue, summaryQuery, "summary",
+			exportMode >= 0 ? (exportMode == 0 ? " AND s.type=0" : " AND s.type=1") : "",
+			priorityExport ? " AND s.id IN (SELECT id FROM temp.duel_export_selection)" : "");
+		exportSucceeded = G_ExportTrackedTable(db, qtrue, summaryQuery, "summary",
 			dbDir, pathSep, safePrefix, exportSuffix);
+		if (priorityExport)
+			G_ExportDuelPriorityManifest(db, dbDir, pathSep, safePrefix, exportSuffix,
+				exportMode, minElo, afterId, excludeKey, !fullCommands, exportSucceeded, qtrue);
 		g_trackedExportDuelMode = -1;
+		g_trackedExportPriority = g_trackedExportCompact = g_trackedExportManifest = qfalse;
 		CALL_SQLITE(close(db));
 		return;
 	}
 
-	//Never delete an existing CSV up front: G_ExportTrackedQueryCSV only truncates the file
-	//once its query has prepared, so a failed export leaves the previous good file in place.
-	G_ExportTrackedTable(db, wantSessionExport, G_GetTrackedSessionExportQuery(), "sessions",
-		dbDir, pathSep, safePrefix, exportSuffix);
-	G_ExportTrackedTable(db, wantParticipantExport, G_GetTrackedParticipantExportQuery(), "participants",
-		dbDir, pathSep, safePrefix, exportSuffix);
-	G_ExportTrackedTable(db, wantEventExport, G_GetTrackedEventExportQuery(), "events",
-		dbDir, pathSep, safePrefix, exportSuffix);
-	G_ExportTrackedTable(db, wantGeometryExport, G_GetTrackedGeometryExportQuery(), "geometry",
-		dbDir, pathSep, safePrefix, exportSuffix);
-	G_ExportTrackedTable(db, wantAggregateExport, G_GetTrackedAggregateExportQuery(), "aggregate",
-		dbDir, pathSep, safePrefix, exportSuffix);
-	G_ExportTrackedTable(db, G_DoesTrackedDuelTableExist(db, "LocalBotLearnedSequence"),
-		G_GetTrackedLearnedExportQuery(), "learned", dbDir, pathSep, safePrefix, exportSuffix);
-	G_ExportTrackedTable(db, G_DoesTrackedDuelTableExist(db, "LocalBotLearnedEvidence"),
+	//Queries are prepared before opening their output files; later write failures may remove parts.
+	if (!G_ExportTrackedTable(db, wantSessionExport, G_GetTrackedSessionExportQuery(), "sessions",
+		dbDir, pathSep, safePrefix, exportSuffix)) exportSucceeded = qfalse;
+	if (!G_ExportTrackedTable(db, wantParticipantExport, G_GetTrackedParticipantExportQuery(), "participants",
+		dbDir, pathSep, safePrefix, exportSuffix)) exportSucceeded = qfalse;
+	if (!G_ExportTrackedTable(db, wantEventExport, G_GetTrackedEventExportQuery(), "events",
+		dbDir, pathSep, safePrefix, exportSuffix)) exportSucceeded = qfalse;
+	if (!G_ExportTrackedTable(db, wantGeometryExport, G_GetTrackedGeometryExportQuery(), "geometry",
+		dbDir, pathSep, safePrefix, exportSuffix)) exportSucceeded = qfalse;
+	if (!G_ExportTrackedTable(db, wantAggregateExport, G_GetTrackedAggregateExportQuery(), "aggregate",
+		dbDir, pathSep, safePrefix, exportSuffix)) exportSucceeded = qfalse;
+	if (!G_ExportTrackedTable(db, G_DoesTrackedDuelTableExist(db, "LocalBotLearnedSequence"),
+		G_GetTrackedLearnedExportQuery(), "learned", dbDir, pathSep, safePrefix, exportSuffix)) exportSucceeded = qfalse;
+	if (!G_ExportTrackedTable(db, G_DoesTrackedDuelTableExist(db, "LocalBotLearnedEvidence"),
 		"SELECT 2 AS export_format_version, 'bot_learned_evidence' AS record_type, * FROM LocalBotLearnedEvidence",
-		"learned_evidence", dbDir, pathSep, safePrefix, exportSuffix);
-	G_ExportTrackedTable(db, G_DoesTrackedDuelTableExist(db, "LocalBotLearnedMotor"),
+		"learned_evidence", dbDir, pathSep, safePrefix, exportSuffix)) exportSucceeded = qfalse;
+	if (!G_ExportTrackedTable(db, G_DoesTrackedDuelTableExist(db, "LocalBotLearnedMotor"),
 		"SELECT 1 AS export_format_version, 'bot_learned_motor' AS record_type, * FROM LocalBotLearnedMotor",
-		"learned_motor", dbDir, pathSep, safePrefix, exportSuffix);
+		"learned_motor", dbDir, pathSep, safePrefix, exportSuffix)) exportSucceeded = qfalse;
 
+	if (priorityExport)
+		G_ExportDuelPriorityManifest(db, dbDir, pathSep, safePrefix, exportSuffix,
+			exportMode, minElo, afterId, excludeKey, !fullCommands, exportSucceeded, qfalse);
 	g_trackedExportDuelMode = -1;
+	g_trackedExportPriority = g_trackedExportCompact = g_trackedExportManifest = qfalse;
 	CALL_SQLITE(close(db));
 }
 

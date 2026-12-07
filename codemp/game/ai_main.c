@@ -223,6 +223,7 @@ static qboolean NewBotAI_ShouldPressAdvantage(bot_state_t *bs);
 static qboolean NewBotAI_HasDroppedOwnSaber(bot_state_t *bs);
 static qboolean NewBotAI_IsCombatProgressStalled(bot_state_t *bs);
 static qboolean NewBotAI_IsEnemySaberReturning(bot_state_t *bs);
+static qboolean NewBotAI_IsEnemySaberInReturnPhase(bot_state_t *bs);
 static qboolean NewBotAI_GetEnemySaberFlightThreat(bot_state_t *bs, float *forwardDistOut, float *saberSpeedOut, qboolean *isReturningOut);
 static qboolean NewBotAI_IsEnemySaberThreatImminent(bot_state_t *bs);
 static qboolean NewBotAI_IsIncomingSaberThrowLethal(bot_state_t *bs);
@@ -338,6 +339,9 @@ static void QDECL BotSFJ_DebugEvent(bot_state_t *bs, int category, int tone, int
 int WaitingForNow(bot_state_t *bs, vec3_t goalpos);
 static void BotNav_ApplyElevatorBoarding(bot_state_t *bs, bot_input_t *bi);
 static void BotSFJ_SelectIntent(bot_state_t *bs);
+static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs);
+static qboolean BotSFJ_RouteSoakEnabledNow(void);
+static qboolean BotSFJ_PostKickRetreat(bot_state_t *bs);
 static void BotSFJ_ManageRouteSpeed(bot_state_t *bs);
 static void BotSFJ_FinishTrackAttempt(bot_state_t *bs, qboolean completed, qboolean stalled);
 static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int elapsedTime);
@@ -1101,8 +1105,8 @@ static void NewBotAI_EndJumpSwing(bot_state_t *bs, int time)
 ==============
 NewBotAI_ApplyJumpSwing
 
-Non-DFA jump attacks: circle toward the opponent with an oriented strafe, or add
-forward to a delayed airborne strafe attack. Never press attack with jump held.
+Non-DFA jump attacks start with an oriented strafe swing, then circle jump.
+Never press attack with jump held.
 Runs last on the final usercmd, so each altered movement is traced again.
 ==============
 */
@@ -1112,8 +1116,8 @@ static void NewBotAI_ApplyJumpSwing(bot_state_t *bs, usercmd_t *ucmd, int time)
 	const playerState_t *eps;
 	qboolean grounded, saberBusy, enemySwinging, enemyDown, pursuit;
 	vec3_t toEnemy;
-	float dist, moveYaw, awaySpeed;
-	int forward;
+	float dist, moveYaw, awaySpeed, yawOffset;
+	int forward, right;
 
 	if (!bs || !ucmd || !g_entities[bs->client].client)
 		return;
@@ -1122,6 +1126,7 @@ static void NewBotAI_ApplyJumpSwing(bot_state_t *bs, usercmd_t *ucmd, int time)
 		!bs->currentEnemy || !bs->currentEnemy->client || bs->currentEnemy->health <= 0 ||
 		bs->currentEnemy->client->ps.weapon != WP_SABER || bs->sfjOwnsInput ||
 		bs->navWallJumpUntil > time || bs->flipkickInputTime > time || bs->gripkickActive ||
+		bs->circleEscapeStart || bs->postKickEscapeUntil > time || bs->lightRecoveryTarget ||
 		bs->pullKickJumpTime != 0 || bs->saberDefenseActive || BotNav_ShouldHoldCombat(bs) ||
 		NewBotAI_GetThrowSurvivalDefense(bs) != NEWBOTAI_THROW_DEFENSE_NONE ||
 		NewBotAI_IsRecoveryMovementActive(bs) || !bs->frame_Enemy_Vis ||
@@ -1174,17 +1179,18 @@ static void NewBotAI_ApplyJumpSwing(bot_state_t *bs, usercmd_t *ucmd, int time)
 		bs->jumpSwingDir = bs->saberTacticStrafeDir ? bs->saberTacticStrafeDir :
 			(Q_irand(0, 1) ? 1 : -1);
 		bs->jumpSwingRetreat = !pursuit && (ucmd->forwardmove < 0 || dist <= 80.0f);
-		bs->jumpSwingStage = pursuit || Q_irand(0, 1) ? NEWBOTAI_JUMP_SWING_RISE :
-			NEWBOTAI_JUMP_SWING_ATTACK_FIRST;
+		bs->jumpSwingVertical = !bs->jumpSwingRetreat && ps->fd.saberAnimLevel == SS_STRONG &&
+			Q_irand(0, 4) == 0;
+		bs->jumpSwingStage = NEWBOTAI_JUMP_SWING_ATTACK_FIRST;
 		bs->jumpSwingStageTime = time;
 	}
 
 	VectorSubtract(eps->origin, ps->origin, toEnemy);
 	dist = sqrtf(toEnemy[0] * toEnemy[0] + toEnemy[1] * toEnemy[1]);
-	forward = NewBotAI_JumpSwingForward(bs->jumpSwingStage, dist, bs->jumpSwingRetreat);
-	moveYaw = AngleNormalize360(vectoyaw(toEnemy) +
-		NewBotAI_JumpSwingYawOffset(bs->jumpSwingStage, bs->jumpSwingDir, forward));
-	if (!NewBotAI_SaberSafeFootwork(bs, ps->origin, moveYaw, forward, bs->jumpSwingDir, qtrue))
+	NewBotAI_JumpSwingArc(bs->jumpSwingStage, bs->jumpSwingDir, bs->jumpSwingRetreat,
+		bs->jumpSwingVertical, time - bs->jumpSwingStageTime, &forward, &right, &yawOffset);
+	moveYaw = AngleNormalize360(vectoyaw(toEnemy) + yawOffset);
+	if (!NewBotAI_SaberSafeFootwork(bs, ps->origin, moveYaw, forward, right, qtrue))
 	{
 		ucmd->forwardmove = ucmd->rightmove = ucmd->upmove = 0;
 		ucmd->buttons &= ~(BUTTON_ATTACK | BUTTON_ALT_ATTACK);
@@ -1192,8 +1198,8 @@ static void NewBotAI_ApplyJumpSwing(bot_state_t *bs, usercmd_t *ucmd, int time)
 		return;
 	}
 	ucmd->angles[YAW] = ANGLE2SHORT(moveYaw) - ps->delta_angles[YAW];
-	ucmd->forwardmove = (signed char)(forward * 127);
-	ucmd->rightmove = (signed char)(bs->jumpSwingDir * 127);
+	ucmd->forwardmove = (signed char)forward;
+	ucmd->rightmove = (signed char)right;
 	ucmd->buttons &= ~BUTTON_ALT_ATTACK;
 	switch (bs->jumpSwingStage)
 	{
@@ -1466,6 +1472,13 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	}
 	bi.actionflags = NewBotAI_SaberDuelActionFlags(bi.actionflags, ACTION_ALT_ATTACK,
 		NewBotAI_IsSaberOnlyDuel(bs));
+	if (!duelAccept && BotSFJ_PostKickRetreat(bs) &&
+		bs->sfjRoute && bs->sfjIntent == BOT_SFJ_INTENT_RETREAT &&
+		NewBotAI_GetThrowSurvivalDefense(bs) == NEWBOTAI_THROW_DEFENSE_NONE)
+	{
+		bi.actionflags &= ~(ACTION_ATTACK | ACTION_ALT_ATTACK);
+		bs->doAttack = bs->doAltAttack = 0;
+	}
 	if (!duelAccept)
 		BotSFJ_ApplyInput(bs, &bi, time, elapsed_time);
 	else
@@ -1562,6 +1575,13 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 			bs->lastucmd.upmove = 0;
 		bs->lastucmd.buttons &= ~(BUTTON_ATTACK | BUTTON_ALT_ATTACK);
 	}
+	if (BotSFJ_RouteSoakEnabledNow() && !bs->cur_ps.duelInProgress &&
+		g_entities[bs->client].health > 0 && bs->sfjSoakState != 2)
+	{
+		bs->lastucmd.forwardmove = bs->lastucmd.rightmove = bs->lastucmd.upmove = 0;
+		bs->lastucmd.buttons = 0;
+		bs->lastucmd.generic_cmd = 0;
+	}
 	if (bs->lastucmd.buttons & BUTTON_WALKING)
 	{
 		bs->lastucmd.forwardmove = NewBotAI_WalkMove(bs->lastucmd.forwardmove);
@@ -1617,6 +1637,7 @@ int BotAI(int client, float thinktime) {
 	bot_state_t *bs;
 	char buf[1024], *args;
 	int j;
+	qboolean routeSoak;
 #ifdef _DEBUG
 	int start = 0;
 	int end = 0;
@@ -1674,11 +1695,16 @@ int BotAI(int client, float thinktime) {
 	bs->saberTechniqueCandidate = qfalse;
 	bs->saberTechniqueOwnsInputs = qfalse;
 	bs->saberTechniqueClearQueuedAttack = qfalse;
-	if (g_newBotAI.integer)
-		NewBotAI(bs, thinktime);
-	else
-		StandardBotAI(bs, thinktime);
-	if (!NewBotAI_DuelAcceptInputActive(bs, level.time))
+	routeSoak = BotSFJ_RouteSoakThink(bs);
+	if (!routeSoak)
+	{
+		if (g_newBotAI.integer)
+			NewBotAI(bs, thinktime);
+		else
+			StandardBotAI(bs, thinktime);
+	}
+	if ((!routeSoak || bs->sfjSoakState == 2) &&
+		!NewBotAI_DuelAcceptInputActive(bs, level.time))
 	{
 		BotSFJ_SelectIntent(bs);
 		BotSFJ_ManageRouteSpeed(bs);
@@ -10475,6 +10501,192 @@ static void BotSFJ_StartTrackRoute(bot_state_t *bs, const playerState_t *ps,
 		BotSFJ_GoalLabel(bs));
 }
 
+static qboolean BotSFJ_RouteSoakEnabledNow(void)
+{
+	int i;
+	int connected = 0, playing = 0;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		if (level.clients[i].pers.connected == CON_DISCONNECTED ||
+			(g_entities[i].r.svFlags & SVF_BOT))
+			continue;
+		connected = 1;
+		if (level.clients[i].pers.connected != CON_CONNECTED ||
+			level.clients[i].sess.sessionTeam != TEAM_SPECTATOR)
+			playing = 1;
+	}
+	return BotSFJ_RouteSoakEnabled(bot_soakmode.integer, connected, playing) ? qtrue : qfalse;
+}
+
+static qboolean BotSFJ_PostKickRetreat(bot_state_t *bs)
+{
+	if (!bs || !bs->currentEnemy || !bs->currentEnemy->client ||
+		bs->lastFlipkickReceivedTime <= 0 ||
+		!(bs->cur_ps.duelInProgress || level.gametype == GT_DUEL ||
+		 level.gametype == GT_POWERDUEL))
+		return qfalse;
+	return BotSFJ_PostKickRetreatWindow(level.time - bs->lastFlipkickReceivedTime,
+		bs->lastFlipkickReceivedTarget == bs->currentEnemy->s.number + 1,
+		bs->lastHurtTime > bs->lastFlipkickReceivedTime) ? qtrue : qfalse;
+}
+
+static qboolean BotSFJ_SoakStartSafe(bot_state_t *bs, const vec3_t start)
+{
+	gentity_t *ent = &g_entities[bs->client];
+	vec3_t origin, floor;
+	trace_t trace;
+	const int hazards = CONTENTS_LAVA | CONTENTS_SLIME | CONTENTS_NODROP;
+
+	VectorCopy(start, origin);
+	origin[2] += 1.0f;
+	JP_Trace(&trace, origin, ent->r.mins, ent->r.maxs, origin, bs->client,
+		MASK_PLAYERSOLID | hazards, qfalse, 0, 0);
+	if (trace.startsolid || trace.allsolid || (trace.contents & hazards) ||
+		(trap->PointContents(origin, bs->client) & hazards) ||
+		BotSFJ_TriggerAlongSegment(bs, origin, origin))
+		return qfalse;
+	VectorCopy(origin, floor);
+	floor[2] -= 16.0f;
+	JP_Trace(&trace, origin, ent->r.mins, ent->r.maxs, floor, bs->client,
+		MASK_PLAYERSOLID | hazards, qfalse, 0, 0);
+	return !trace.startsolid && !trace.allsolid && trace.fraction < 1.0f &&
+		!(trace.contents & hazards) && !BotSFJ_TriggerAlongSegment(bs, origin, trace.endpos);
+}
+
+static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs)
+{
+	static unsigned int nextRoute;
+	gentity_t *ent = &g_entities[bs->client];
+	playerState_t *ps = &ent->client->ps;
+	const bot_sfj_track_route_t *route;
+	vec3_t angles, start;
+	int index;
+
+	if (!BotSFJ_RouteSoakEnabledNow() || ps->duelInProgress)
+	{
+		if (bs->sfjSoakState)
+		{
+			if (!BotSFJ_RouteInputCommitted(bs->sfjRoute,
+				ps->groundEntityNum != ENTITYNUM_NONE, bs->sfjPhase))
+				BotSFJ_Clear(bs);
+			bs->sfjSoakState = 0;
+		}
+		return qfalse;
+	}
+	if (ent->client->sess.sessionTeam == TEAM_SPECTATOR || ent->client->pers.amfreeze ||
+		level.intermissiontime || ps->stats[STAT_RACEMODE])
+	{
+		if (bs->sfjSoakState)
+			BotSFJ_Clear(bs);
+		bs->sfjSoakState = 0;
+		return qtrue;
+	}
+	bs->currentEnemy = NULL;
+	bs->doAttack = bs->doAltAttack = 0;
+	bs->frame_Enemy_Vis = qfalse;
+	bs->sfjTravelGoalValid = qfalse;
+	bs->sfjPursuitLatched = qfalse;
+	if (ent->health <= 0)
+	{
+		if (bs->sfjSoakState)
+			BotSFJ_Clear(bs);
+		bs->sfjSoakState = 0;
+		trap->EA_Attack(bs->client);
+		return qtrue;
+	}
+	if (!bot_strafejumps.integer || bot_strafejumpfrequency.integer <= 0)
+	{
+		if (bs->sfjSoakState)
+			BotSFJ_Clear(bs);
+		bs->sfjSoakState = 0;
+		if (level.time >= bs->sfjSoakNoticeTime)
+		{
+			trap->Print("Route soak paused: enable bot_strafejumps and bot_strafejumpfrequency.\n");
+			bs->sfjSoakNoticeTime = level.time + 10000;
+		}
+		return qtrue;
+	}
+	BotSFJ_LoadRouteHints();
+	if (!g_botSfjTrackRouteCount)
+	{
+		if (level.time >= bs->sfjSoakNoticeTime)
+		{
+			trap->Print("Route soak paused: no recorded routes are loaded for this map.\n");
+			bs->sfjSoakNoticeTime = level.time + 10000;
+		}
+		return qtrue;
+	}
+	if (bs->sfjSoakState == 2)
+	{
+		if (bs->sfjRoute && level.time - bs->sfjSoakSince < 30000)
+			return qtrue;
+		BotSFJ_Clear(bs);
+		bs->sfjSoakState = 0;
+	}
+	if (!bs->sfjSoakState)
+	{
+		index = nextRoute++ % g_botSfjTrackRouteCount;
+		route = &g_botSfjTrackRoutes[index];
+		if (!BotSFJ_RouteEffectiveEnd(route) || !BotSFJ_HopAvailable(bs, ps, route, 0) ||
+			!BotSFJ_SoakStartSafe(bs, route->start))
+		{
+			if (++bs->sfjSoakUnavailable >= g_botSfjTrackRouteCount &&
+				level.time >= bs->sfjSoakNoticeTime)
+			{
+				trap->Print("Route soak: candidates are unavailable, on cooldown or have unsafe/occupied starts; retrying.\n");
+				bs->sfjSoakNoticeTime = level.time + 10000;
+				bs->sfjSoakUnavailable = 0;
+			}
+			return qtrue;
+		}
+		bs->sfjSoakUnavailable = 0;
+		BotSFJ_Clear(bs);
+		bs->sfjSoakRoute = index + 1;
+		bs->sfjSoakState = 1;
+		bs->sfjSoakSince = level.time;
+		bs->sfjSoakStillSince = 0;
+		VectorSet(angles, 1000000.0f, 0.0f, 0.0f);
+		VectorCopy(route->start, start);
+		TeleportPlayer(ent, start, angles, 0);
+		VectorClear(ps->velocity);
+		VectorCopy(ps->origin, bs->origin);
+		return qtrue;
+	}
+	if (bs->sfjSoakRoute <= 0 || bs->sfjSoakRoute > g_botSfjTrackRouteCount ||
+		level.time - bs->sfjSoakSince > 5000)
+	{
+		bs->sfjSoakState = 0;
+		return qtrue;
+	}
+	if (ps->groundEntityNum == ENTITYNUM_NONE || VectorLengthSquared(ps->velocity) != 0.0f)
+	{
+		bs->sfjSoakStillSince = 0;
+		return qtrue;
+	}
+	if (!bs->sfjSoakStillSince)
+	{
+		bs->sfjSoakStillSince = level.time;
+		return qtrue;
+	}
+	if (level.time - bs->sfjSoakStillSince < 100)
+		return qtrue;
+	index = bs->sfjSoakRoute - 1;
+	route = &g_botSfjTrackRoutes[index];
+	if (!BotSFJ_HopAvailable(bs, ps, route, 0))
+	{
+		bs->sfjSoakState = 0;
+		return qtrue;
+	}
+	BotSFJ_StartTrackRoute(bs, ps, index, 0, qfalse, "soak");
+	VectorSubtract(route->node[0], ps->origin, bs->sfjIntentDirection);
+	bs->sfjIntentDirection[2] = 0.0f;
+	VectorNormalize(bs->sfjIntentDirection);
+	bs->sfjSoakState = 2;
+	bs->sfjSoakSince = level.time;
+	return qtrue;
+}
+
 /*
  * Human replay tracking: match the bot to the recorded human path, measure how
  * far off it is and whether it still has the human's momentum there.
@@ -11031,6 +11243,11 @@ static qboolean BotSFJ_GetTrackRouteCorridor(bot_state_t *bs, const playerState_
 
 		/* Reaching the end marker before a blocked hop is this route's success. */
 		BotSFJ_FinishTrackAttempt(bs, end >= route->nodeCount || (marker > 0 && end >= marker), qfalse);
+		if (bs->sfjSoakState == 2 && BotSFJ_RouteSoakEnabledNow())
+		{
+			BotSFJ_EndTrackRoute(bs, "route soak attempt complete");
+			return qfalse;
+		}
 		if (end < route->nodeCount)
 			BotSFJ_DebugEvent(bs, BOT_SFJ_DEBUG_ROUTE, BOT_SFJ_TONE_GOOD, BOT_SFJ_DEBUG_KIND_TRUST, 0,
 				"handoff", "route %d: keeping %d reached landings; %s hop %d, seeking a connector",
@@ -12680,6 +12897,7 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 	qboolean routeCommitted;
 	qboolean airborneJump;
 	qboolean previousCorridorValid;
+	qboolean postKick;
 	float aggression;
 	bot_sfj_conflict_t conflict;
 	const char *conflictReason = NULL;
@@ -12696,6 +12914,8 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 		return;
 	}
 	ps = &g_entities[bs->client].client->ps;
+	postKick = BotSFJ_PostKickRetreat(bs) &&
+		NewBotAI_GetThrowSurvivalDefense(bs) == NEWBOTAI_THROW_DEFENSE_NONE;
 	BotSFJ_LoadRouteHints();
 	BotSFJ_UpdateConnections(bs);
 	BotSFJ_UpdateWalkGraph(bs);
@@ -12709,7 +12929,7 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 	airborneJump = BotSFJ_PhaseInProgress(bs->sfjPhase) &&
 		ps->groundEntityNum == ENTITYNUM_NONE;
 	BotSFJ_UpdatePursuit(bs);
-	if (BotNav_CombatPriority(bs, ps) ||
+	if ((!postKick && BotNav_CombatPriority(bs, ps)) ||
 		(ps->groundEntityNum != ENTITYNUM_NONE && BotNav_CarrierWaiting(bs, ps)))
 	{
 		BotSFJ_DebugReject(bs, "nearby combat or carrier waiting: no new route");
@@ -12727,6 +12947,8 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 	 * block initiation either; the arc check still has to clear the path.
 	 */
 	queued.actionflags &= ~(ACTION_JUMP | ACTION_DELAYEDJUMP | ACTION_WALK);
+	if (postKick)
+		queued.actionflags &= ~(ACTION_ATTACK | ACTION_ALT_ATTACK);
 	/* Discovery may replace incidental navigation, never an engine state or interaction. */
 	conflict = BotSFJ_GetInputConflict(bs, ps, &queued, qtrue, &conflictReason);
 	if (conflict == BOT_SFJ_CONFLICT_HARD)
@@ -12795,7 +13017,7 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 		enemyCarriesFlag = BotSFJ_ClientCarriesFlag(enemyClient);
 	}
 	/* Carrying or returning a flag counts as escape intent in CTF. */
-	retreating = (bs->combatAction == BOT_COMBAT_ACTION_RETREAT_DEFENSE ||
+	retreating = (postKick || bs->combatAction == BOT_COMBAT_ACTION_RETREAT_DEFENSE ||
 		bs->runningLikeASissy || bs->runningToEscapeThreat || carryingFlag) ? qtrue : qfalse;
 	aggression = BotGetAggressionBias(bs);
 	if (BotSFJ_DefensiveRouteEscape(aggression, enemyClient != NULL, carryingFlag,
@@ -12805,9 +13027,9 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 		retreating = qtrue;
 	if (enemyClient && !retreating && BotSFJ_CombatTravel(bs, ps))
 		bs->sfjPursuitLatched = qtrue;
-	if (!routeCommitted || carryingFlag != bs->sfjWasCarrying ||
+	if (bs->sfjSoakState != 2 && (!routeCommitted || carryingFlag != bs->sfjWasCarrying ||
 		(level.gametype == GT_FFA && BotSFJ_CombatTravel(bs, ps)) ||
-		JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY)
+		JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY))
 		BotSFJ_SetTravelGoal(bs, ps, retreating);
 	flagPickupPriority = bs->sfjTravelGoalValid &&
 		BotSFJ_FlagPickupPriority(bs->sfjTravelGoalType, carryingFlag,
@@ -12843,7 +13065,7 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 
 	/* Outside saber-only play a retreating bot may flee along a recorded route. */
 	routeRetreat = !flagPickupPriority && (routeCommitted ? bs->sfjIntent == BOT_SFJ_INTENT_RETREAT :
-		(retreating && enemyClient && !NewBotAI_IsSaberOnlyDuel(bs))) ? qtrue : qfalse;
+		(retreating && enemyClient && (postKick || !NewBotAI_IsSaberOnlyDuel(bs)))) ? qtrue : qfalse;
 	if (routeRetreat && !carryingFlag && bs->sfjRoute &&
 		!routeCommitted && !bs->sfjPlannedRetreat && !bs->sfjRouteHopLaunched)
 		BotSFJ_EndTrackRoute(bs, "replanning recorded route for defensive escape");
@@ -12858,6 +13080,10 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 		carryingFlag || routeRetreat || holdCombat) ? BotSFJ_GetTrackRouteCorridor(bs, ps, effectiveDirection,
 			routeRetreat && !routeCommitted && !carryingFlag ? enemyClient->ps.origin : NULL,
 			routeDirection, routeDestination) : qfalse;
+	if (bs->sfjSoakState == 2 && !bs->sfjRoute)
+		return;
+	if (postKick && !bs->sfjRoute)
+		return;
 	if (!haveRoute && !flagPickupPriority)
 		haveRoute = BotSFJ_GetRouteHintCorridor(bs, ps, effectiveDirection,
 			routeDirection, routeDestination);
@@ -13193,7 +13419,11 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 	}
 	ps = &g_entities[bs->client].client->ps;
 	if (ps->groundEntityNum != ENTITYNUM_NONE &&
-		(BotNav_CombatPriority(bs, ps) || BotNav_CarrierWaiting(bs, ps)))
+		((BotNav_CombatPriority(bs, ps) &&
+		  !(bs->sfjRoute && bs->sfjIntent == BOT_SFJ_INTENT_RETREAT &&
+		    BotSFJ_PostKickRetreat(bs) &&
+		    NewBotAI_GetThrowSurvivalDefense(bs) == NEWBOTAI_THROW_DEFENSE_NONE)) ||
+		 BotNav_CarrierWaiting(bs, ps)))
 	{
 		BotSFJ_YieldToCombat(bs);
 		return;
@@ -14333,6 +14563,23 @@ void BotSaberPressureDamage(gentity_t *target, gentity_t *attacker, int damage, 
 	bs = botstates[attacker->s.number];
 	if (!bs || bs->currentEnemy != target)
 		return;
+	if (bs->saberTechniqueOwnsInputs && bs->saberTechniqueAcceptedTime > 0 &&
+		bs->saberTechniqueAnimMove == attacker->client->ps.saberMove &&
+		(attacker->client->ps.saberMove == LS_A_L2R ||
+		 attacker->client->ps.saberMove == LS_A_R2L) &&
+		bs->saberSweepObservedSwing == bs->saberTechniqueAcceptedTime &&
+		bs->saberSweepObservedDirection && bs->saberSweepObservedTime > 0 &&
+		level.time - bs->saberSweepObservedTime <= 150 &&
+		bs->jumpSwingStage == NEWBOTAI_JUMP_SWING_NONE &&
+		bs->saberPokeSwingTime != bs->saberTechniqueAcceptedTime)
+	{
+		bs->saberPokeHitTime = level.time;
+		bs->saberPokeSwingTime = bs->saberTechniqueAcceptedTime;
+		bs->saberPokeTarget = target->s.number + 1;
+		bs->saberPokeSweepDirection = bs->saberSweepObservedDirection;
+		bs->saberPokeStartYaw = attacker->client->ps.viewangles[YAW];
+		bs->saberPokeStartWiggle = bs->saberTechniqueAppliedWiggle;
+	}
 	if (bs->saberPressureTarget != target->s.number + 1 ||
 		level.time - bs->saberPressureLastHit > 1800 || !bs->saberPressureLastHit)
 	{
@@ -14345,7 +14592,7 @@ void BotSaberPressureDamage(gentity_t *target, gentity_t *attacker, int damage, 
 }
 
 //Notifies the bot that he has taken damage from "attacker".
-void BotDamageNotification(gclient_t *bot, gentity_t *attacker, int mod, int damage)
+void BotDamageNotification(gclient_t *bot, gentity_t *attacker, int mod, int damage, int dflags)
 {
 	bot_state_t *bs;
 	bot_state_t *bs_a;
@@ -14413,6 +14660,12 @@ void BotDamageNotification(gclient_t *bot, gentity_t *attacker, int mod, int dam
 	bs->lastHurt = attacker;
 	bs->lastHurtTime = level.time;
 	bs->lastHurtMod = mod;
+	if (mod == MOD_MELEE && (dflags & DAMAGE_JVM_GRIPKICK) && damage > 0 &&
+		attacker->s.number != bot->ps.clientNum)
+	{
+		bs->lastFlipkickReceivedTime = level.time;
+		bs->lastFlipkickReceivedTarget = attacker->s.number + 1;
+	}
 	if (NewBotAI_PassiveDuelMode(BotGetNewBotAITargetMode(), bot->ps.duelInProgress) &&
 		NewBotAI_PassiveSaberDefense(damage,
 		attacker->s.number != bot->ps.clientNum && attacker->s.number < level.maxclients))
@@ -24783,6 +25036,8 @@ static qboolean NewBotAI_LightRecoveryReady(bot_state_t *bs)
 	const int active = bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB);
 	const int remaining = bs->cur_ps.fd.forcePowerDuration[FP_ABSORB] - level.time;
 	if (active && bs->lightRecoveryReentry && bs->cur_ps.fd.forcePower >= 40 &&
+		NewBotAI_LightRecoveryHealthReady(g_entities[bs->client].health,
+			bs->cur_ps.stats[STAT_MAX_HEALTH], NewBotAI_LightRecoveryCanHeal(bs)) &&
 		(remaining <= 0 || remaining > 1000))
 		return qtrue;
 	return (NewBotAI_ForceRecoveryReady(bs->cur_ps.fd.forcePower,
@@ -24803,6 +25058,9 @@ static qboolean NewBotAI_LightRecovery(bot_state_t *bs)
 	const int active = bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB);
 	const int remaining = bs->cur_ps.fd.forcePowerDuration[FP_ABSORB] - level.time;
 	const int draining = enemy->fd.forcePowersActive & (1 << FP_DRAIN);
+	const qboolean healthRecovery = NewBotAI_LightHealthNeedsRecovery(
+		g_entities[bs->client].health, bs->cur_ps.stats[STAT_MAX_HEALTH],
+		NewBotAI_LightRecoveryCanHeal(bs)) ? qtrue : qfalse;
 
 	if (bs->lightRecoveryTarget != bs->currentEnemy->s.number + 1)
 		bs->lightRecoveryTarget = 0;
@@ -24812,13 +25070,15 @@ static qboolean NewBotAI_LightRecovery(bot_state_t *bs)
 		(g_forcePowerDisable.integer & (1 << FP_ABSORB)) ||
 		(!bs->cur_ps.duelInProgress && (g_forcePowerDisableFFA.integer & (1 << FP_ABSORB))) ||
 		NewBotAI_IsSaberOnlyDuel(bs) ||
-		(bs->frame_Enemy_Vis && enemy->fd.forcePower < 20 && !draining))
+		(bs->frame_Enemy_Vis && enemy->fd.forcePower < 20 && !draining && !healthRecovery &&
+		 !bs->lightRecoveryTarget))
 	{
 		bs->lightRecoveryTarget = 0;
 		return qfalse;
 	}
-	if (bs->frame_Enemy_Vis && NewBotAI_AbsorbNeedsRecovery(bs->cur_ps.fd.forcePower,
-		active, remaining, draining, bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE + 128.0f))
+	if (healthRecovery || (bs->frame_Enemy_Vis &&
+		NewBotAI_AbsorbNeedsRecovery(bs->cur_ps.fd.forcePower, active, remaining, draining,
+			bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE + 128.0f)))
 	{
 		if (!bs->lightRecoveryTarget)
 		{
@@ -27305,16 +27565,14 @@ static int NewBotAI_GetPTKWeight(bot_state_t *bs)
 	{
 		const qboolean enemySaberReturning = NewBotAI_IsEnemySaberReturning(bs);
 
-		//The enemy has already committed their saber to a throw - punish the opening
-		//with PTK only once a real drainlock/free-pullkick window already exists.
-		//Before that, keep the weight modest so drain/retreat/flipkick pressure can
-		//set the force advantage first instead of yanking straight into an early pull.
 		weight += NewBotAI_GetSaberThrowPTKBonus(
 			freePullkickWindow ? 1 : 0,
 			enemySaberReturning ? 1 : 0,
 			ourHealth,
 			ourForce,
 			hisForce);
+		weight += NewBotAI_ReturnSaberCounterBonus(bs->settings.skill,
+			NewBotAI_IsEnemySaberInReturnPhase(bs));
 	}
 
 	if (NewBotAI_IsBeingPulledTowardEnemy(bs) &&
@@ -28537,6 +28795,22 @@ static qboolean NewBotAI_IsEnemySaberReturning(bot_state_t *bs)
 	VectorSubtract(bs->currentEnemy->client->ps.origin, saberEnt->s.pos.trBase, saberToEnemy);
 
 	return (DotProduct(saberEnt->s.pos.trDelta, saberToEnemy) > 0.0f) ? qtrue : qfalse;
+}
+
+static qboolean NewBotAI_IsEnemySaberInReturnPhase(bot_state_t *bs)
+{
+	int saberNum;
+	gentity_t *saber;
+
+	if (!bs || !bs->currentEnemy || !bs->currentEnemy->client ||
+		!bs->currentEnemy->client->ps.saberInFlight)
+		return qfalse;
+	saberNum = bs->currentEnemy->client->ps.saberEntityNum;
+	if (saberNum <= 0 || saberNum >= ENTITYNUM_WORLD)
+		return qfalse;
+	saber = &g_entities[saberNum];
+	return (saber->inuse && saber->r.ownerNum == bs->currentEnemy->s.number &&
+		saber->s.weapon == WP_SABER && saber->think == saberBackToOwner) ? qtrue : qfalse;
 }
 
 static qboolean NewBotAI_GetEnemySaberFlightThreat(bot_state_t *bs, float *forwardDistOut, float *saberSpeedOut, qboolean *isReturningOut)
@@ -30126,6 +30400,8 @@ int NewBotAI_GetPull(bot_state_t *bs) {
 	const int hisForce = bs->currentEnemy->client->ps.fd.forcePower;
 	const float drainlockBias = BotGetChanceBiasPercent(bot_drainlockbias.value);
 	const qboolean freePullkickWindow = NewBotAI_HasFreePullkickWindow(bs);
+	const int returnCounterBonus = NewBotAI_ReturnSaberCounterBonus(bs->settings.skill,
+		NewBotAI_IsEnemySaberInReturnPhase(bs));
 	const qboolean stabilizeVsSaberThrow = NewBotAI_ShouldStabilizeAgainstEnemySaberThrow(bs);
 	int healthDiff = ourHealth - hisHealth;
 	float weight = (float)healthDiff;
@@ -30157,7 +30433,7 @@ int NewBotAI_GetPull(bot_state_t *bs) {
 	//Same rule as push: never trade our block for a pull while a lethal throw is inbound.
 	if (NewBotAI_IsIncomingSaberThrowLethal(bs))
 		return 0;
-	if (bs->currentEnemy->client->ps.saberInFlight && !freePullkickWindow)
+	if (bs->currentEnemy->client->ps.saberInFlight && !freePullkickWindow && !returnCounterBonus)
 		return 0;
 	if (NewBotAI_ShouldPlaySafeDrainVsSaberThrow(bs) &&
 		NewBotAI_IsEnemySaberThreatImminent(bs) &&
@@ -30210,6 +30486,7 @@ int NewBotAI_GetPull(bot_state_t *bs) {
 		else {
 			weight = (ourHealth > 30 && ourForce > bs->currentEnemy->client->ps.fd.forcePower) ? 75.0f : 65.0f;
 		}
+		weight += returnCounterBonus;
 	}
 
 	if (NewBotAI_IsBeingPulledTowardEnemy(bs) && bs->frame_Enemy_Len <= NEWBOTAI_PULL_STUN_ONLY_RANGE)
@@ -31844,8 +32121,11 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 		//aggressive (PTK setup), push when defensive (break their guard). This runs after the
 		//normal force-power selection above so it can override a less useful pick.
 		{
-			const qboolean ptkWeighted = (BotGetAggressionBias(bs) > 0.0f) ? qtrue : qfalse;
-			if (ptkWeighted && NewBotAI_HasFreePullkickWindow(bs) &&
+			const qboolean returnPTK = NewBotAI_ReturnSaberCounterBonus(bs->settings.skill,
+				NewBotAI_IsEnemySaberInReturnPhase(bs)) > 0 &&
+				NewBotAI_GetPTKWeight(bs) > 0 && NewBotAI_GetPull(bs) > 0;
+			const qboolean ptkWeighted = (BotGetAggressionBias(bs) > 0.0f || returnPTK) ? qtrue : qfalse;
+			if (ptkWeighted && (NewBotAI_HasFreePullkickWindow(bs) || returnPTK) &&
 				!(g_forcePowerDisable.integer & (1 << FP_PULL)) &&
 				(bs->cur_ps.fd.forcePowersKnown & (1 << FP_PULL)) &&
 				bs->cur_ps.groundEntityNum != ENTITYNUM_NONE &&
@@ -32128,8 +32408,11 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 		//aggressive (PTK setup), push when defensive (break their guard). This runs after the
 		//normal force-power selection above so it can override a less useful pick.
 		{
-			const qboolean ptkWeighted = (BotGetAggressionBias(bs) > 0.0f) ? qtrue : qfalse;
-			if (ptkWeighted && NewBotAI_HasFreePullkickWindow(bs) &&
+			const qboolean returnPTK = NewBotAI_ReturnSaberCounterBonus(bs->settings.skill,
+				NewBotAI_IsEnemySaberInReturnPhase(bs)) > 0 &&
+				NewBotAI_GetPTKWeight(bs) > 0 && NewBotAI_GetPull(bs) > 0;
+			const qboolean ptkWeighted = (BotGetAggressionBias(bs) > 0.0f || returnPTK) ? qtrue : qfalse;
+			if (ptkWeighted && (NewBotAI_HasFreePullkickWindow(bs) || returnPTK) &&
 				!(g_forcePowerDisable.integer & (1 << FP_PULL)) &&
 				(bs->cur_ps.fd.forcePowersKnown & (1 << FP_PULL)) &&
 				bs->cur_ps.groundEntityNum != ENTITYNUM_NONE &&
@@ -32859,6 +33142,7 @@ static void NewBotAI_RunSaberTechniques(bot_state_t *bs)
 	int attackLegal;
 	int counterTrialReady = 0;
 	int counterTrialEligible = 0;
+	int rushCounterReady = 0;
 	int counterPhase = -1, counterDirection = -1;
 	qboolean escapeJumpEager;
 	newbotai_saber_yaw_phase_t phase;
@@ -33086,6 +33370,18 @@ static void NewBotAI_RunSaberTechniques(bot_state_t *bs)
 		bs->saberDefenseActive, context.selfBlocked, NewBotAI_SaberNeedsSafetyExit(context),
 		context.closingKnown ? context.currentDistance : context.enemyDistance))
 		tactic = NEWBOTAI_SABER_TACTIC_STEP_IN;
+	rushCounterReady = !bs->saberDefenseActive && bs->frame_Enemy_Vis &&
+		!NewBotAI_IsRecoveryMovementActive(bs) && ps->groundEntityNum != ENTITYNUM_NONE &&
+		ps->weaponTime <= 0 && (ps->saberMove == LS_NONE || ps->saberMove == LS_READY) &&
+		NewBotAI_RushCounterReady(context, NewBotAI_GetEnemyClosingSpeed(bs));
+	if (rushCounterReady)
+	{
+		tactic = NEWBOTAI_SABER_TACTIC_COUNTER;
+		counterTrialEligible = counterTrialReady = 0;
+		bs->saberTacticUntil = 0;
+		bs->saberTechniqueAirExitUntil = 0;
+		bs->saberTechniqueReentryUntil = 0;
+	}
 	if (!bs->saberDefenseActive && !counterTrialEligible && bs->frame_Enemy_Vis &&
 		enemy->weapon == WP_SABER && !enemy->saberInFlight &&
 		!NewBotAI_IsRecoveryMovementActive(bs) &&
@@ -33215,6 +33511,10 @@ static void NewBotAI_RunSaberTechniques(bot_state_t *bs)
 				Q_irand(0, 9999));
 			bs->saberEscapeStyleUntil = level.time + Q_irand(700, 1300);
 		}
+		if (sideAllowed && NewBotAI_RushEscapeWanted(context.skill, context.enemyAttacking,
+			context.closingKnown ? context.currentDistance : context.enemyDistance,
+			NewBotAI_GetEnemyClosingSpeed(bs)))
+			bs->saberEscapeStyle = NEWBOTAI_ESCAPE_CIRCLE_JUMP;
 		if (bs->saberEscapeStyle == NEWBOTAI_ESCAPE_DIAGONAL && sideAllowed &&
 			!bs->saberTechniqueCommand.right)
 		{
@@ -33251,6 +33551,11 @@ static void NewBotAI_RunSaberTechniques(bot_state_t *bs)
 				bs->circleEscapeJumpTime = 0;
 				bs->circleEscapeHopsLeft = NewBotAI_CircleEscapeChainHops(context.saberOnlyDuel,
 					ps->fd.forcePower);
+				if (context.saberOnlyDuel &&
+					NewBotAI_RushEscapeWanted(context.skill, context.enemyAttacking,
+						context.closingKnown ? context.currentDistance : context.enemyDistance,
+						NewBotAI_GetEnemyClosingSpeed(bs)))
+					bs->circleEscapeHopsLeft = 1;
 				bs->saberTacticStrafeDir = side;
 				bs->saberTechniqueJumpCooldown = level.time + 1400;
 				bs->saberTechniqueJumpTime = 0;
@@ -33414,6 +33719,7 @@ static void NewBotAI_ApplySaberTechniqueInput(bot_state_t *bs, bot_input_t *bi, 
 	int selectedForward, selectedRight;
 	int selecting;
 	int blockedPreparation = 0;
+	qboolean groundedSweep = qfalse;
 	float offset;
 	float pokeYaw = 0.0f;
 	float wiggleYaw = 0.0f, wigglePitch = 0.0f;
@@ -33604,6 +33910,66 @@ static void NewBotAI_ApplySaberTechniqueInput(bot_state_t *bs, bot_input_t *bi, 
 		bs->saberTechniqueYawOffset, wiggleYaw, aimScale);
 	bs->saberTechniqueAppliedYaw = Com_Clamp(-60.0f, 60.0f,
 		(bs->saberTechniqueYawOffset + pokeYaw + wiggleYaw) * aimScale);
+	if (!bs->saberDefenseActive && ps->saberBlocked == BLOCKED_NONE &&
+		ps->groundEntityNum != ENTITYNUM_NONE && bs->settings.skill >= 7.0f &&
+		bs->jumpSwingStage == NEWBOTAI_JUMP_SWING_NONE &&
+		!NewBotAI_IsRecoveryMovementActive(bs) &&
+		bs->saberTacticAction != NEWBOTAI_SABER_TACTIC_RESET &&
+		bs->saberTacticAction != NEWBOTAI_SABER_TACTIC_REPOSITION &&
+		((selecting && command.attack && !selectedForward && selectedRight) ||
+		 (phase == NEWBOTAI_SABER_YAW_ACTIVE && actualDirection &&
+		  bs->saberTechniqueAnimDuration > 0)))
+	{
+		vec3_t toTarget;
+		float targetYaw, sweepYaw, progress;
+		int sweepDirection;
+
+		VectorSubtract(bs->currentEnemy->r.currentOrigin, ps->origin, toTarget);
+		targetYaw = vectoyaw(toTarget);
+		sweepDirection = actualDirection ? actualDirection : selectedRight;
+		progress = selecting ? 0.0f :
+			NewBotAI_SaberAnimationProgress(ps->torsoTimer, bs->saberTechniqueAnimDuration);
+		sweepYaw = AngleNormalize360(targetYaw + NewBotAI_GroundedSweepOffset(sweepDirection, progress));
+		footingYaw = sweepYaw;
+		groundedSweep = qtrue;
+		bs->saberTechniqueAppliedYaw = AngleDelta(sweepYaw, bi->viewangles[YAW]) +
+			wiggleYaw * aimScale;
+	}
+	if (phase == NEWBOTAI_SABER_YAW_ACTIVE && actualDirection &&
+		bs->jumpSwingStage == NEWBOTAI_JUMP_SWING_NONE &&
+		bs->saberPokeSwingTime != bs->saberTechniqueAcceptedTime)
+	{
+		const float sweepYaw = AngleNormalize360(bi->viewangles[YAW] +
+			bs->saberTechniqueAppliedYaw - wiggleYaw * aimScale);
+
+		if (bs->saberSweepObservedSwing != bs->saberTechniqueAcceptedTime)
+		{
+			bs->saberSweepObservedSwing = bs->saberTechniqueAcceptedTime;
+			bs->saberSweepObservedTime = 0;
+			bs->saberSweepObservedDirection = 0;
+		}
+		if (bs->saberSweepObservedTime && time > bs->saberSweepObservedTime &&
+			time - bs->saberSweepObservedTime <= 250)
+		{
+			const float delta = AngleDelta(sweepYaw, bs->saberSweepObservedYaw);
+			if (fabsf(delta) >= 0.1f)
+				bs->saberSweepObservedDirection = delta > 0.0f ? 1 : -1;
+		}
+		bs->saberSweepObservedYaw = sweepYaw;
+		bs->saberSweepObservedTime = time;
+	}
+	if (phase == NEWBOTAI_SABER_YAW_ACTIVE && actualDirection && !bs->saberDefenseActive &&
+		ps->saberBlocked == BLOCKED_NONE && ps->groundEntityNum != ENTITYNUM_NONE &&
+		bs->saberPokeTarget == bs->currentEnemy->s.number + 1 &&
+		bs->saberPokeSwingTime == bs->saberTechniqueAcceptedTime &&
+		bs->saberPokeHitTime > 0 && bs->saberPokeHitTime <= time)
+	{
+		bs->saberTechniqueAppliedYaw = AngleDelta(
+			NewBotAI_ConfirmedPokeYaw(bs->saberPokeStartYaw, bs->saberPokeSweepDirection,
+				time - bs->saberPokeHitTime, bs->settings.skill) +
+			wiggleYaw * aimScale - bs->saberPokeStartWiggle, bi->viewangles[YAW]);
+	}
+	bs->saberTechniqueAppliedWiggle = wiggleYaw * aimScale;
 	bs->saberTechniqueAppliedPitch = Com_Clamp(-89.0f, 89.0f,
 		AngleNormalize180(bi->viewangles[PITCH]) + wigglePitch * aimScale) -
 		AngleNormalize180(bi->viewangles[PITCH]);
@@ -33621,12 +33987,17 @@ static void NewBotAI_ApplySaberTechniqueInput(bot_state_t *bs, bot_input_t *bi, 
 		vec3_t toEnemy;
 		VectorSubtract(bs->currentEnemy->r.currentOrigin, ps->origin, toEnemy);
 		NewBotAI_SaberAimAlignedFooting(AngleDelta(footingYaw, vectoyaw(toEnemy)),
-			NewBotAI_GetEnemyDistance2D(bs), actualDirection, &command.forward, &command.right);
-		if (g_entities[bs->client].health > 35 && !NewBotAI_IsRecoveryMovementActive(bs))
+			groundedSweep ? NEWBOTAI_SABER_COMMIT_PEAK_RANGE + 1.0f :
+				NewBotAI_GetEnemyDistance2D(bs), actualDirection, &command.forward, &command.right);
+		if (g_entities[bs->client].health > 35 && !NewBotAI_IsRecoveryMovementActive(bs) &&
+			!groundedSweep)
 			NewBotAI_SaberHorizontalPressureFooting(ps->fd.saberAnimLevel, actualDirection,
 				NewBotAI_SaberAnimationProgress(ps->torsoTimer, bs->saberTechniqueAnimDuration),
 				ps->weaponTime, &command.forward, &command.right);
-		if (bs->counterMotorUntil > time)
+		if (bs->counterMotorUntil > time && !groundedSweep &&
+			!(bs->saberPokeTarget == bs->currentEnemy->s.number + 1 &&
+			  bs->saberPokeSwingTime == bs->saberTechniqueAcceptedTime &&
+			  bs->saberPokeHitTime > 0 && bs->saberPokeHitTime <= time))
 			command.forward = BotLearn_CounterFootingForward(bs->counterMotorMode,
 				NewBotAI_GetEnemyDistance2D(bs), command.forward);
 		NewBotAI_SaberSuppressStrafe(&command, NewBotAI_IsDuelStrafeSuppressed(bs));
