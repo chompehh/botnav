@@ -3,6 +3,7 @@
 #include "g_bot_learning.h"
 #include "g_account.h"
 #include "g_duel_command_capture.h"
+#include "g_duel_export.h"
 #include "ai_combat_tuning.h"
 
 #include <boost/test/unit_test.hpp>
@@ -147,6 +148,68 @@ namespace
 }
 
 BOOST_AUTO_TEST_SUITE( bot_learning )
+
+BOOST_AUTO_TEST_CASE( priority_export_preserves_unknown_and_human_duels )
+{
+	sqlite3 *db = NULL;
+	sqlite3_stmt *stmt = NULL;
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"ATTACH ':memory:' AS priority_rating;"
+		"CREATE TABLE priority_rating.LocalDuel(type INTEGER,winner TEXT,loser TEXT,"
+		"winner_elo REAL,loser_elo REAL,end_time INTEGER);"
+		"INSERT INTO priority_rating.LocalDuel VALUES"
+		"(0,'low','bot',1050,1000,1),(0,'low','bot',1040,1000,2),(0,'low','bot',1030,1000,3),"
+		"(0,'high','bot',1250,1000,1),(0,'high','bot',1260,1000,2),(0,'high','bot',1270,1000,3),"
+		"(0,'new','bot',900,1000,1),(0,'new','bot',900,1000,2);"
+		"CREATE TABLE LocalDuelTrackSummary(id INTEGER PRIMARY KEY,type INTEGER,source_context TEXT);"
+		"INSERT INTO LocalDuelTrackSummary VALUES"
+		"(1,0,'duel'),(2,0,'duel'),(3,0,'duel'),(4,0,'duel'),(5,0,'duel'),(6,0,'arcade');"
+		"CREATE TABLE LocalDuelTrackParticipant(summary_id INTEGER,participant_key TEXT,participant_kind INTEGER,elo_key TEXT);"
+		"INSERT INTO LocalDuelTrackParticipant VALUES"
+		"(1,'user:low',1,'low'),(1,'bot:x',0,'bot'),"
+		"(2,'user:high',1,'high'),(2,'bot:x',0,'bot'),"
+		"(3,'user:new',1,'new'),(3,'bot:x',0,'bot'),"
+		"(4,'user:low',1,'low'),(4,'user:high',1,'high'),"
+		"(5,'user:iceman',1,''),(5,'bot:x',0,'bot'),"
+		"(6,'user:low',1,'low'),(6,'bot:x',0,'bot');"
+		"CREATE TABLE LocalDuelTrackEvent(summary_id INTEGER,participant_key TEXT,rel_time INTEGER,event_index INTEGER,event_type TEXT);"
+		"INSERT INTO LocalDuelTrackEvent VALUES(2,'user:high',10,1,'command_sample'),"
+		"(2,'user:high',10,2,'damage'),(1,'user:low',10,1,'command_sample');"
+		"CREATE TABLE LocalDuelTrackGeometry(summary_id INTEGER,participant_key TEXT,rel_time INTEGER,event_index INTEGER);"
+		"INSERT INTO LocalDuelTrackGeometry VALUES(2,'user:high',10,1),(2,'user:high',10,2),"
+		"(1,'user:low',10,1);",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelExportSelect(db, 0, 1100, "iceman"), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
+		"SELECT group_concat(id,',') FROM (SELECT id FROM duel_export_selection ORDER BY id)",
+		-1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0)), "2,3,4,6");
+	BOOST_REQUIRE_EQUAL(sqlite3_finalize(stmt), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelExportSelectCommands(db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db, "SELECT count(*) FROM duel_export_commands", -1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 1);
+	BOOST_REQUIRE_EQUAL(sqlite3_finalize(stmt), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
+		"SELECT count(*) FROM LocalDuelTrackGeometry g WHERE summary_id IN "
+		"(SELECT id FROM duel_export_selection) AND NOT EXISTS "
+		"(SELECT 1 FROM duel_export_commands c WHERE c.summary_id=g.summary_id "
+		"AND c.participant_key=g.participant_key AND c.rel_time=g.rel_time AND c.event_index=g.event_index)",
+		-1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 1);
+	BOOST_REQUIRE_EQUAL(sqlite3_finalize(stmt), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "DROP TABLE duel_export_selection; DROP TABLE duel_export_commands;",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelExportSelect(db, 3, 0, ""), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db, "SELECT count(*) FROM duel_export_selection", -1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 3);
+	BOOST_REQUIRE_EQUAL(sqlite3_finalize(stmt), SQLITE_OK);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
 
 BOOST_AUTO_TEST_CASE(resolved_motor_evidence_requires_complete_short_holds_and_repeated_examples)
 {

@@ -359,6 +359,7 @@ typedef struct bot_state_s
 	int					jumpSwingStageTime;
 	int					jumpSwingDir; // strafe side for the jump-swing (-1 left, 1 right)
 	int					jumpSwingRetreat;
+	int					jumpSwingVertical;
 	int					jumpSwingNextTime; // next time a jump-swing may be rolled
 	int					jumpSwingPursuitTarget; // opponent index + 1 until landing
 	int					snipeStage; // botcombat_snipe_stage_t
@@ -509,6 +510,17 @@ typedef struct bot_state_s
 	float				saberTechniqueYawOffset; // bounded offset; never fed back into base aim smoothing
 	float				saberTechniqueAppliedYaw;
 	float				saberTechniqueAppliedPitch;
+	float				saberTechniqueAppliedWiggle;
+	float				saberSweepObservedYaw;
+	int					saberSweepObservedTime;
+	int					saberSweepObservedSwing;
+	int					saberSweepObservedDirection;
+	int					saberPokeHitTime;
+	int					saberPokeSwingTime;
+	int					saberPokeTarget;
+	int					saberPokeSweepDirection;
+	float				saberPokeStartYaw;
+	float				saberPokeStartWiggle;
 	qboolean			saberDefenseActive;
 	int					saberParryMove;
 	int					saberParrySeenTime;
@@ -611,6 +623,8 @@ typedef struct bot_state_s
 	int					navObstacleUntil; // stay in waypoint nav mode until this time when an obstacle blocks path to enemy
 	int					combatNavHoldUntil; // remain in combat for 1500ms before returning to waypoint navigation
 	int					lastHurtTime;     // level.time when this bot last took damage (set in BotDamageNotification)
+	int					lastFlipkickReceivedTime;
+	int					lastFlipkickReceivedTarget;
 	int					passiveSaberDefenseUntil;
 	int					lastHurtMod;      // means of death of that damage (MOD_*)
 	int					lastHardHitTime;  // level.time of the last push/pull/grip/knockdown or saber/melee hit
@@ -660,6 +674,12 @@ typedef struct bot_state_s
 	int					wallAvoidNextTime; // gates repeat wall-avoidance jump/turn attempts so we don't spam them every think
 
 	bot_sfj_phase_t	sfjPhase;
+	int					sfjSoakState;
+	int					sfjSoakRoute;
+	int					sfjSoakSince;
+	int					sfjSoakStillSince;
+	int					sfjSoakNoticeTime;
+	int					sfjSoakUnavailable;
 	bot_sfj_intent_t	sfjIntent;
 	vec3_t				sfjIntentDirection;
 	vec3_t				sfjIntentDestination;

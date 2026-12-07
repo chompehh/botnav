@@ -36,7 +36,7 @@ extern void G_LetGoOfWall( gentity_t *ent );
 extern void BG_ClearRocketLock( playerState_t *ps );
 extern qboolean SpotWouldTelefrag3( vec3_t spot );
 //rww - pd
-void BotDamageNotification(gclient_t *bot, gentity_t *attacker, int mod, int damage);
+void BotDamageNotification(gclient_t *bot, gentity_t *attacker, int mod, int damage, int dflags);
 void BotSaberPressureDamage(gentity_t *target, gentity_t *attacker, int damage, int mod);
 //end rww
 
@@ -6032,11 +6032,11 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, vec3_
 
 		if (attacker && attacker->client)
 		{
-			BotDamageNotification(client, attacker, mod, take + asave);
+			BotDamageNotification(client, attacker, mod, take + asave, dflags);
 		}
 		else if (inflictor && inflictor->client)
 		{
-			BotDamageNotification(client, inflictor, mod, take + asave);
+			BotDamageNotification(client, inflictor, mod, take + asave, dflags);
 		}
 	}
 
