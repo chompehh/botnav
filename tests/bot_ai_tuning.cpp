@@ -276,7 +276,7 @@ BOOST_AUTO_TEST_CASE( ppk_requires_confirmed_casts_and_weights_context )
 		NewBotAI_PPKChance(0, 0, 0, 0, 0));
 	BOOST_CHECK_GT(NewBotAI_PPKChance(0, 50, 50, 60, 1),
 		NewBotAI_PPKChance(0, 0, 0, 0, 0));
-	BOOST_CHECK_EQUAL(NewBotAI_PPKChance(1, 100, 100, 100, 1), 75);
+	BOOST_CHECK_EQUAL(NewBotAI_PPKChance(1, 100, 100, 100, 1), 85);
 }
 
 BOOST_AUTO_TEST_CASE( duel_opening_randomness_tracks_aggression )
@@ -5397,10 +5397,18 @@ BOOST_AUTO_TEST_CASE( post_flipkick_route_window_requires_the_same_attacker_and_
 {
 	BOOST_CHECK( BotSFJ_PostKickRetreatWindow( 0, 1, 0 ) );
 	BOOST_CHECK( BotSFJ_PostKickRetreatWindow( 1200, 1, 0 ) );
-	BOOST_CHECK( !BotSFJ_PostKickRetreatWindow( 1201, 1, 0 ) );
+	BOOST_CHECK( BotSFJ_PostKickRetreatWindow( 1600, 1, 0 ) );
+	BOOST_CHECK( !BotSFJ_PostKickRetreatWindow( 1601, 1, 0 ) );
 	BOOST_CHECK( !BotSFJ_PostKickRetreatWindow( -1, 1, 0 ) );
 	BOOST_CHECK( !BotSFJ_PostKickRetreatWindow( 100, 0, 0 ) );
 	BOOST_CHECK( !BotSFJ_PostKickRetreatWindow( 100, 1, 1 ) );
+	BOOST_CHECK( BotSFJ_PostKickFallbackHopAllowed(1, 1, 0, 0, 0) );
+	BOOST_CHECK( BotSFJ_PostKickFallbackHopAllowed(1, 1, 0, 1, 0) );
+	BOOST_CHECK( !BotSFJ_PostKickFallbackHopAllowed(1, 1, 0, 2, 0) );
+	BOOST_CHECK( !BotSFJ_PostKickFallbackHopAllowed(1, 1, 1, 0, 0) );
+	BOOST_CHECK( !BotSFJ_PostKickFallbackHopAllowed(1, 1, 0, 0, 1) );
+	BOOST_CHECK_GT(BotSFJ_VerticalWallRunPriority(1, 1, 0, 1),
+		BotSFJ_VerticalWallRunPriority(0, 0, 1, 0));
 }
 
 BOOST_AUTO_TEST_CASE( saber_throw_range_antidrain_and_retreat )
