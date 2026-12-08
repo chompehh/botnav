@@ -99,6 +99,61 @@ static inline float NewBotAI_AggressionBias(float base, float flagBase, int carr
 	return bias;
 }
 
+/* Disposition: combined aggression below this keeps the bot at range. At and above
+ * it the older combat logic is unchanged. */
+#define NEWBOTAI_DISPOSITION_KITE_START -0.15f
+
+/* Range a negative-disposition bot tries to hold: 0 when not kiting, about 210u at
+ * -0.25, 340u at -0.5 and 600u at -1. */
+static inline float NewBotAI_DispositionKiteRange(float aggression)
+{
+	float t;
+
+	if (!isfinite(aggression) || aggression >= NEWBOTAI_DISPOSITION_KITE_START)
+		return 0.0f;
+	if (aggression < -1.0f) aggression = -1.0f;
+	t = (NEWBOTAI_DISPOSITION_KITE_START - aggression) /
+		(1.0f + NEWBOTAI_DISPOSITION_KITE_START);
+	return 160.0f + t * 440.0f;
+}
+
+/* Percent chance, rolled every few seconds, that a kiting bot commits to a short
+ * engagement anyway: 10% at -1, rising to 100% at the kite threshold. */
+static inline int NewBotAI_DispositionEngageChance(float aggression)
+{
+	float t;
+
+	if (!isfinite(aggression) || aggression >= NEWBOTAI_DISPOSITION_KITE_START)
+		return 100;
+	if (aggression < -1.0f) aggression = -1.0f;
+	t = (NEWBOTAI_DISPOSITION_KITE_START - aggression) /
+		(1.0f + NEWBOTAI_DISPOSITION_KITE_START);
+	return (int)(100.0f - t * 90.0f + 0.5f);
+}
+
+/* Back off when inside the kite range, unless the enemy is open to punishment,
+ * the bot is cornered at melee range, or an engagement window is active. */
+static inline int NewBotAI_DispositionShouldDisengage(float aggression, float distance,
+	int enemyOpen, int cornered, int engaging)
+{
+	const float range = NewBotAI_DispositionKiteRange(aggression);
+
+	if (range <= 0.0f || enemyOpen || cornered || engaging || !isfinite(distance))
+		return 0;
+	return distance < range;
+}
+
+/* Just outside the kite range the bot circles instead of walking back in. */
+static inline int NewBotAI_DispositionShouldHoldRange(float aggression, float distance,
+	int enemyOpen, int engaging)
+{
+	const float range = NewBotAI_DispositionKiteRange(aggression);
+
+	if (range <= 0.0f || enemyOpen || engaging || !isfinite(distance))
+		return 0;
+	return distance >= range && distance < range + 200.0f;
+}
+
 static inline float NewBotAI_CombatAimScale(float skill, float aimSpeed)
 {
 	float skillScale;
@@ -177,7 +232,8 @@ static inline int NewBotAI_PreferenceBonus(int prior, int learned, float categor
 {
 	float scale, lean, negScale;
 	int learnedBonus;
-	if (category < 0.0f) category = 0.0f;
+	/* -100 removes the preference; 0 is the historical half weight. */
+	if (category < -100.0f) category = -100.0f;
 	if (category > 100.0f) category = 100.0f;
 	if (aggression < -1.0f) aggression = -1.0f;
 	if (aggression > 1.0f) aggression = 1.0f;
@@ -199,7 +255,7 @@ static inline int NewBotAI_DiscretionaryWeight(int base, int bonus, float catego
 	int weight;
 	if (base <= 0)
 		return 0;
-	if (category < 0.0f) category = 0.0f;
+	if (category < -100.0f) category = -100.0f;
 	if (category > 100.0f) category = 100.0f;
 	if (aggression < -1.0f) aggression = -1.0f;
 	if (aggression > 1.0f) aggression = 1.0f;
@@ -1344,6 +1400,19 @@ static inline int NewBotAI_SaberDefensiveReset(newbotai_saber_tactic_context_t c
 {
 	return aggression < -0.25f && context.chainLength >= 2 &&
 		!context.enemyVulnerable && !context.enemyRecovering && !context.landedHit;
+}
+
+/* Saber-only duels: a kiting disposition exits instead of pressing and circles at
+ * range instead of walking back in. Counters against an opening are kept. */
+static inline newbotai_saber_tactic_t NewBotAI_DispositionSaberTactic(
+	newbotai_saber_tactic_t tactic, int disengage, int holdRange)
+{
+	if (disengage && tactic != NEWBOTAI_SABER_TACTIC_COUNTER)
+		return NEWBOTAI_SABER_TACTIC_RESET;
+	if (holdRange && (tactic == NEWBOTAI_SABER_TACTIC_ADVANCE ||
+		tactic == NEWBOTAI_SABER_TACTIC_STEP_IN))
+		return NEWBOTAI_SABER_TACTIC_REPOSITION;
+	return tactic;
 }
 
 static inline void NewBotAI_SaberSelectionInputs(newbotai_saber_family_t family,

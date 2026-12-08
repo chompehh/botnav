@@ -1171,6 +1171,27 @@ static inline int BotSFJ_UpdatePursuitLatch(int latched, float distance, float p
 		BOT_SFJ_PURSUIT_START_DISTANCE, BOT_SFJ_PURSUIT_STOP_DISTANCE);
 }
 
+/* Pursuit start distance from bot_minstrafe and disposition. Aggression only
+ * shortens it when the bot has the advantage (down to half, never under 160u);
+ * negative aggression lengthens it up to 1.5x. 0 keeps bot_minstrafe. */
+static inline float BotSFJ_PursuitStartDistance(float minStrafe, float aggression, int advantage)
+{
+	float start;
+
+	if (minStrafe <= 0.0f)
+		return 0.0f;
+	if (!isfinite(aggression))
+		aggression = 0.0f;
+	if (aggression > 1.0f) aggression = 1.0f;
+	if (aggression < -1.0f) aggression = -1.0f;
+	if (aggression > 0.0f && !advantage)
+		aggression = 0.0f;
+	start = minStrafe * (1.0f - 0.5f * aggression);
+	if (aggression > 0.0f && start < 160.0f)
+		start = minStrafe < 160.0f ? minStrafe : 160.0f;
+	return start;
+}
+
 /* Stop distance used with a configurable start distance (bot_minstrafe). */
 static inline float BotSFJ_StopDistanceFor(float startDistance)
 {
@@ -3523,12 +3544,25 @@ static inline int BotSFJ_NavigationAwake(int humansActive, int humansOnly, int s
 	return humansActive || !humansOnly || soak;
 }
 
-static inline int BotSFJ_OpponentEscaping(float distance, float minStrafe,
-	float enemySpeed, float outwardSpeed)
+static inline int BotSFJ_OpponentEscapingEx(float distance, float minStrafe,
+	float enemySpeed, float outwardSpeed, float minSpeed)
 {
 	return isfinite(distance) && isfinite(enemySpeed) && isfinite(outwardSpeed) &&
 		distance >= (minStrafe > 128.0f ? minStrafe : 128.0f) &&
-		enemySpeed >= 400.0f && outwardSpeed >= 100.0f;
+		enemySpeed >= minSpeed && outwardSpeed >= 100.0f;
+}
+
+static inline int BotSFJ_OpponentEscaping(float distance, float minStrafe,
+	float enemySpeed, float outwardSpeed)
+{
+	return BotSFJ_OpponentEscapingEx(distance, minStrafe, enemySpeed, outwardSpeed, 400.0f);
+}
+
+/* Opponent speed that counts as escaping. An aggressive bot with the advantage
+ * reacts to a run (250u/s) instead of waiting for a full strafe (400u/s). */
+static inline float BotSFJ_EscapingOpponentSpeed(float aggression, int advantage)
+{
+	return advantage && isfinite(aggression) && aggression > 0.0f ? 250.0f : 400.0f;
 }
 
 /* Exploration favors a patch until it has four resolved, uncontaminated trials. */
@@ -4065,6 +4099,30 @@ static inline int BotSFJ_RouteSoakEnabled(int mode, int humanConnected, int huma
 static inline int BotSFJ_PostKickRetreatWindow(int elapsedMs, int sameEnemy, int laterHit)
 {
 	return sameEnemy && !laterHit && elapsedMs >= 0 && elapsedMs <= 1600;
+}
+
+/* A knockdown can outlast the 1.6s window, so the escape also runs for 900ms
+ * after getting up, as long as the kick was under 4s ago. recoveredMs < 0 means
+ * still down or no recovery seen. */
+static inline int BotSFJ_PostKickRetreatWindowEx(int elapsedMs, int recoveredMs,
+	int sameEnemy, int laterHit)
+{
+	return BotSFJ_PostKickRetreatWindow(elapsedMs, sameEnemy, laterHit) ||
+		(sameEnemy && !laterHit && elapsedMs >= 0 && elapsedMs <= 4000 &&
+		 recoveredMs >= 0 && recoveredMs <= 900);
+}
+
+/* Any getup or landing from a knockdown: escape along a route unless the bot is
+ * aggressive and not behind on health, or the opponent is open to punishment. */
+static inline int BotSFJ_LandingEscapeWanted(int recoveredMs, float distance,
+	float aggression, int healthDelta, int enemyOpen)
+{
+	if (recoveredMs < 0 || recoveredMs > 900 || enemyOpen || !isfinite(distance) ||
+		distance > 600.0f)
+		return 0;
+	if (!isfinite(aggression))
+		aggression = 0.0f;
+	return aggression < 0.35f || healthDelta < 0;
 }
 
 /* A post-kick escape may improvise two backward hops only when no route is available.

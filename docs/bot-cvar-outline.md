@@ -58,11 +58,12 @@ BotGetAggressionBias = clamp(clamp(base, -1, 1) + healthComponent*bot_healthbias
 - A bot with under 20 FP retreats from nearby drain, a dark-side opponent, or, on the dark side, an absorbing opponent, subject to existing escape and hazard checks. Against a nearby dark-side opponent, a low-FP light-side bot saves for Absorb and attempts it when affordable, while retaining reactive counterpull priority. Dark-side bots may pursue a visibly healing enemy and defensive, injured bots may release an acquired grip for a legal recovery drain; the drain is revalidated after the engine releases the grip animation.
 - Light-side recovery against either side starts at 80% HP when healing is available, at the `bot_absorbFP` retreat threshold, before Absorb's final second, or below 40 FP under unabsorbed drain. Recovery uses the existing retreat/wall-escape and strafe-route intent. When safely separated it aims for full HP/FP, healing only when legal with 20 FP left afterward, including on recorded routes. Pursuit allows a smaller reentry budget (Absorb cost plus 40 FP and 90% HP); unavailable healing does not hold reentry. Absorb is retained around nearby hostile dark-side players even when the current target is light-side, and activated on approach rather than while safely regenerating. Observed nearby fleeing light-side opponents with low HP or FP also trigger dark-side pursuit before healing starts; existing defense and movement-safety gates still take priority.
 - Saber throw defense break: `preferPull = (aggression > 0)` — pull when aggressive, push when defensive.
+- **Disposition (negative aggression).** Below −0.15 the bot keeps its distance instead of always closing in. The kite range grows from 160 u at −0.15 to 600 u at −1. Every 2.5 s the bot rolls whether to engage for 1.2–2.2 s; the chance falls from 100% at −0.15 to 10% at −1. It always engages when cornered (touching a wall within 128 u) or when the enemy is open (knocked down, getting up, saber thrown, or at 25 HP+AP or less while weaker). Otherwise it retreats inside the kite range (wall escape or diagonal retreat, and strafe routes) and strafes sideways up to 200 u beyond it. In saber-only duels the saber controller resets instead of advancing; counters are kept. At −0.15 and above the old logic is unchanged.
 - Lightning: fires at/above `bot_lightningdistance` for bots that know lightning and have a usable lightning level. Each burst is held for 2–3 s (the engine stops lightning the moment the button is released and then debounces it for 1.5–3 s) and keeps going until the burst ends, the target leaves range/view, or force runs out; the 25-force cost only gates the start. While lightning is active the bot aims about 8 units above the target's head: the bolt is traced from the caster's waist, so that view line carries it through the upper body.
 
 ## Combat Behavior Biases
 
-Chance weights are clamped to 0-100 by `BotGetChanceBiasPercent()`. Legacy attack weights can also use `BotGetAggressionWeightedBonus()`; the new saber controller uses `bot_fanbias` directly to weight coordinated horizontal techniques without gating basic attacks.
+Chance weights are clamped to 0-100 by `BotGetChanceBiasPercent()`. Preference weights (saber throw, PTK, antidrain push, the force-choice category, pull/grip/drain/absorb scores and saber fan weights) use `BotGetSignedBiasPercent()` and accept −100 to 100: 0 keeps the old behaviour and negative values reduce the technique below its old floor, to a quarter of its discretionary weight and no preference bonus at −100. Legacy attack weights can also use `BotGetAggressionWeightedBonus()`; the new saber controller uses `bot_fanbias` directly to weight coordinated horizontal techniques without gating basic attacks.
 
 | Cvar | Default | Description |
 |------|---------|-------------|
@@ -1014,6 +1015,22 @@ Route choice and chaining:
   Defensive aggression and existing retreat decisions favor routes
   that gain enemy separation; carrying a flag keeps the objective destination.
   Backward-facing escape and saber-only restrictions still apply.
+- Pursuit distance follows the disposition. With the advantage (the bot's HP+AP
+  is at least the enemy's, it may press its advantage, or the enemy is knocked
+  down or has thrown its saber), positive aggression shortens the start distance
+  to `bot_minstrafe × (1 − aggression/2)` (never below 160 u) and an opponent
+  running at 250 u/s already counts as escaping. Negative aggression lengthens
+  it up to 1.5×. `bot_healthbias` and `bot_forcebias` feed aggression, so a bot
+  with health bias and aggression bias chases while it is ahead.
+- Urgent route starts skip the improvised-strafe frequency interval: escapes
+  after a flipkick, a landing escape, a disposition retreat, and latched
+  pursuit with the advantage. Hazard, landing and facing checks still apply.
+- Escapes in saber-only duels: besides the 1.6 s post-kick window, a bot that
+  gets up from a knockdown within 4 s of a flipkick escapes for 900 ms after
+  recovering. After any knockdown or getup (within 600 u) it also escapes for
+  900 ms unless its aggression is at least 0.35 and it is not behind on HP+AP,
+  or the opponent is open. A disposition retreat (`bot_aggressionbias` below
+  −0.15) may also use strafe routes in saber-only duels.
 - Bot outcomes are kept in `botroutes/<map>.botroute_stats`, matched by recording
   ID, creation time, start and last landing, and execution speed context so
   re-exports retain history without contaminating different recordings.

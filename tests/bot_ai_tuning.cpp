@@ -7168,3 +7168,89 @@ BOOST_AUTO_TEST_CASE( cluster_alternatives_get_a_turn_over_a_repeated_pick )
 	/* Once tried a few times, only the gentle novelty term remains. */
 	BOOST_CHECK_LT( BotSFJ_DiversityScore(800.0f, 0, 0, BOT_SFJ_CLUSTER_TRY_RUNS, 12), 1000.0f );
 }
+
+BOOST_AUTO_TEST_CASE( negative_aggression_kites_and_neutral_keeps_old_logic )
+{
+	/* At and above the threshold nothing changes. */
+	BOOST_CHECK_EQUAL( NewBotAI_DispositionKiteRange(0.0f), 0.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_DispositionKiteRange(-0.1f), 0.0f );
+	BOOST_CHECK( !NewBotAI_DispositionShouldDisengage(0.0f, 50.0f, 0, 0, 0) );
+	BOOST_CHECK( !NewBotAI_DispositionShouldHoldRange(0.5f, 300.0f, 0, 0) );
+	BOOST_CHECK_EQUAL( NewBotAI_DispositionEngageChance(0.0f), 100 );
+
+	/* -1 keeps about 600u and rarely commits; the range shrinks with the bias. */
+	BOOST_CHECK_CLOSE( NewBotAI_DispositionKiteRange(-1.0f), 600.0f, 0.1 );
+	BOOST_CHECK_CLOSE( NewBotAI_DispositionKiteRange(-5.0f), 600.0f, 0.1 );
+	BOOST_CHECK_LT( NewBotAI_DispositionKiteRange(-0.5f), NewBotAI_DispositionKiteRange(-1.0f) );
+	BOOST_CHECK_GT( NewBotAI_DispositionKiteRange(-0.5f), NewBotAI_DispositionKiteRange(-0.25f) );
+	BOOST_CHECK_EQUAL( NewBotAI_DispositionEngageChance(-1.0f), 10 );
+	BOOST_CHECK_GT( NewBotAI_DispositionEngageChance(-0.5f), 10 );
+
+	BOOST_CHECK( NewBotAI_DispositionShouldDisengage(-1.0f, 400.0f, 0, 0, 0) );
+	BOOST_CHECK( !NewBotAI_DispositionShouldDisengage(-1.0f, 650.0f, 0, 0, 0) );
+	BOOST_CHECK( NewBotAI_DispositionShouldHoldRange(-1.0f, 650.0f, 0, 0) );
+	BOOST_CHECK( !NewBotAI_DispositionShouldHoldRange(-1.0f, 900.0f, 0, 0) );
+	/* Openings, corners and engagement windows still fight. */
+	BOOST_CHECK( !NewBotAI_DispositionShouldDisengage(-1.0f, 100.0f, 1, 0, 0) );
+	BOOST_CHECK( !NewBotAI_DispositionShouldDisengage(-1.0f, 100.0f, 0, 1, 0) );
+	BOOST_CHECK( !NewBotAI_DispositionShouldDisengage(-1.0f, 100.0f, 0, 0, 1) );
+	BOOST_CHECK( !NewBotAI_DispositionShouldDisengage(std::numeric_limits<float>::quiet_NaN(), 100.0f, 0, 0, 0) );
+
+	BOOST_CHECK_EQUAL( NewBotAI_DispositionSaberTactic(NEWBOTAI_SABER_TACTIC_ATTACK, 1, 0),
+		NEWBOTAI_SABER_TACTIC_RESET );
+	BOOST_CHECK_EQUAL( NewBotAI_DispositionSaberTactic(NEWBOTAI_SABER_TACTIC_COUNTER, 1, 0),
+		NEWBOTAI_SABER_TACTIC_COUNTER );
+	BOOST_CHECK_EQUAL( NewBotAI_DispositionSaberTactic(NEWBOTAI_SABER_TACTIC_ADVANCE, 0, 1),
+		NEWBOTAI_SABER_TACTIC_REPOSITION );
+	BOOST_CHECK_EQUAL( NewBotAI_DispositionSaberTactic(NEWBOTAI_SABER_TACTIC_ATTACK, 0, 0),
+		NEWBOTAI_SABER_TACTIC_ATTACK );
+}
+
+BOOST_AUTO_TEST_CASE( negative_percent_biases_reduce_below_the_old_floor )
+{
+	/* 0 keeps the historical weight; negative values now go lower. */
+	BOOST_CHECK_LT( NewBotAI_DiscretionaryWeight(100, 0, -100.0f, 0.0f, 0),
+		NewBotAI_DiscretionaryWeight(100, 0, 0.0f, 0.0f, 0) );
+	BOOST_CHECK_EQUAL( NewBotAI_DiscretionaryWeight(100, 0, 0.0f, 0.0f, 0), 75 );
+	BOOST_CHECK_EQUAL( NewBotAI_PreferenceBonus(40, 0, -100.0f, 0.0f, 0), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_PreferenceBonus(40, 0, 0.0f, 0.0f, 0), 20 );
+	BOOST_CHECK_EQUAL( NewBotAI_PreferenceBonus(40, 0, -500.0f, 0.0f, 0), 0 );
+}
+
+BOOST_AUTO_TEST_CASE( duel_pursuit_and_landing_escape_start_without_hesitation )
+{
+	/* Kick escape: the 1.6s window still works, and a long knockdown extends it
+	 * for 900ms after getting up while the kick is under 4s old. */
+	BOOST_CHECK( BotSFJ_PostKickRetreatWindowEx( 1200, -1, 1, 0 ) );
+	BOOST_CHECK( !BotSFJ_PostKickRetreatWindowEx( 2500, -1, 1, 0 ) );
+	BOOST_CHECK( BotSFJ_PostKickRetreatWindowEx( 2500, 400, 1, 0 ) );
+	BOOST_CHECK( !BotSFJ_PostKickRetreatWindowEx( 2500, 1000, 1, 0 ) );
+	BOOST_CHECK( !BotSFJ_PostKickRetreatWindowEx( 4100, 100, 1, 0 ) );
+	BOOST_CHECK( !BotSFJ_PostKickRetreatWindowEx( 2500, 400, 1, 1 ) );
+
+	/* Landing escape: neutral bots run, aggressive bots stay unless behind on health,
+	 * and nobody runs from an opening or a distant opponent. */
+	BOOST_CHECK( BotSFJ_LandingEscapeWanted( 200, 300.0f, 0.0f, 0, 0 ) );
+	BOOST_CHECK( !BotSFJ_LandingEscapeWanted( 200, 300.0f, 0.6f, 10, 0 ) );
+	BOOST_CHECK( BotSFJ_LandingEscapeWanted( 200, 300.0f, 0.6f, -10, 0 ) );
+	BOOST_CHECK( !BotSFJ_LandingEscapeWanted( 200, 300.0f, 0.0f, 0, 1 ) );
+	BOOST_CHECK( !BotSFJ_LandingEscapeWanted( -1, 300.0f, 0.0f, 0, 0 ) );
+	BOOST_CHECK( !BotSFJ_LandingEscapeWanted( 1000, 300.0f, 0.0f, 0, 0 ) );
+	BOOST_CHECK( !BotSFJ_LandingEscapeWanted( 200, 700.0f, 0.0f, 0, 0 ) );
+
+	/* Pursuit start: 0 keeps bot_minstrafe, aggression only shortens it with an advantage. */
+	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, 0.0f, 1 ), 320.0f, 0.01f );
+	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, 0.5f, 1 ), 240.0f, 0.01f );
+	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, 1.0f, 1 ), 160.0f, 0.01f );
+	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, 1.0f, 0 ), 320.0f, 0.01f );
+	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, -1.0f, 0 ), 480.0f, 0.01f );
+	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 120.0f, 1.0f, 1 ), 120.0f, 0.01f );
+	BOOST_CHECK_EQUAL( BotSFJ_PursuitStartDistance( 0.0f, 1.0f, 1 ), 0.0f );
+
+	/* Escaping opponent: a run counts for an aggressive bot that is ahead. */
+	BOOST_CHECK_EQUAL( BotSFJ_EscapingOpponentSpeed( 0.5f, 1 ), 250.0f );
+	BOOST_CHECK_EQUAL( BotSFJ_EscapingOpponentSpeed( 0.5f, 0 ), 400.0f );
+	BOOST_CHECK_EQUAL( BotSFJ_EscapingOpponentSpeed( 0.0f, 1 ), 400.0f );
+	BOOST_CHECK( BotSFJ_OpponentEscapingEx( 300.0f, 240.0f, 300.0f, 200.0f, 250.0f ) );
+	BOOST_CHECK( !BotSFJ_OpponentEscaping( 300.0f, 240.0f, 300.0f, 200.0f ) );
+}
