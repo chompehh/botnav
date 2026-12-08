@@ -116,6 +116,21 @@ static inline int BotSFJ_FlagPickupPriority(int goal, int carrying, int grounded
 		priorityDistance > 0.0f && distance <= priorityDistance;
 }
 
+/* Close flag-goal directions are too noisy to use as a view heading. */
+static inline int BotSFJ_FlagGoalNear(int goal, const float *origin, const float *target)
+{
+	float dx, dy, dz;
+
+	if (goal != BOT_SFJ_GOAL_FLAG_ATTACK && goal != BOT_SFJ_GOAL_FLAG_RECOVER &&
+		goal != BOT_SFJ_GOAL_FLAG_SCORE && goal != BOT_SFJ_GOAL_FLAG_DEFEND &&
+		goal != BOT_SFJ_GOAL_FLAG_WAIT)
+		return 0;
+	dx = target[0] - origin[0];
+	dy = target[1] - origin[1];
+	dz = target[2] - origin[2];
+	return dx * dx + dy * dy <= 16.0f * 16.0f && fabsf(dz) <= 32.0f;
+}
+
 static inline int BotSFJ_DefenderGoal(int ownUnsafe, float ownCost, float teammateCost)
 {
 	if (ownUnsafe && ownCost >= 0.0f && (teammateCost < 0.0f || ownCost <= teammateCost))
@@ -158,9 +173,9 @@ static inline int BotSFJ_WallRunAllows(int navigation, int grounded, int nearbyE
 		forceAllowed && force >= 5 && !conflict && retryReady;
 }
 
-static inline int BotSFJ_LedgeRecoveryAllows(int grounded, int exclusiveMovement)
+static inline int BotSFJ_LedgeRecoveryAllows(int grounded, int exclusiveMovement, int trustedGroundInput)
 {
-	return grounded && !exclusiveMovement;
+	return grounded && !exclusiveMovement && !trustedGroundInput;
 }
 
 static inline int BotSFJ_DiscoverBeforeLedgeRecovery(int enabled, int trustHuman,

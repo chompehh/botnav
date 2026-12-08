@@ -161,6 +161,7 @@ static qboolean NewBotAI_IsSaberSwingStartWindow(bot_state_t *bs);
 static qboolean NewBotAI_CanAttemptFlipkick(bot_state_t *bs);
 static qboolean NewBotAI_IsSaberOnlyDuel(bot_state_t *bs);
 static qboolean NewBotAI_CanUseForcePowerNow(bot_state_t *bs, forcePowers_t power);
+int NewBotAI_GetPush(bot_state_t *bs);
 static qboolean NewBotAI_IsFlipkickSetupReady(bot_state_t *bs);
 qboolean BG_InRoll3(int anim);
 static void NewBotAI_RetreatStraight(bot_state_t *bs);
@@ -327,6 +328,7 @@ static void BotNav_ApplyLedgeEscape(bot_state_t *bs, bot_input_t *bi, int time);
 static void BotNav_ApplyWallGrabRecovery(bot_state_t *bs, bot_input_t *bi, int time);
 static qboolean BotSFJ_EffectiveInputDirection(const bot_input_t *bi, vec3_t direction);
 static void BotSFJ_DebugReject(bot_state_t *bs, const char *reason);
+static const char *BotSFJ_DebugTrust(const bot_state_t *bs);
 static void QDECL BotDebug_Printf(const char *fmt, ...);
 static void QDECL BotCombatDebug_Printf(bot_state_t *bs, const char *fmt, ...);
 static void BotSFJ_ResetReplay(bot_state_t *bs, int routeIndex, int entry);
@@ -1330,14 +1332,22 @@ static void BotFooting_Apply(bot_state_t *bs, usercmd_t *ucmd, int time)
 static qboolean NewBotAI_DuelPrepareInputActive(bot_state_t *bs, int time)
 {
 	return bs->duelPrepareUntil > time && !bs->cur_ps.duelInProgress &&
+		!g_entities[bs->client].client->ps.duelInProgress &&
 		!(bs->duelAcceptUntil > time && bs->duelAcceptApproach) &&
 		bs->duelPrepareTarget > 0 && bs->duelPrepareTarget <= level.maxclients &&
 		g_entities[bs->duelPrepareTarget - 1].inuse &&
 		g_entities[bs->duelPrepareTarget - 1].client &&
 		g_entities[bs->duelPrepareTarget - 1].client->pers.connected == CON_CONNECTED &&
 		g_entities[bs->duelPrepareTarget - 1].client->sess.sessionTeam != TEAM_SPECTATOR &&
+		!g_entities[bs->duelPrepareTarget - 1].client->ps.duelInProgress &&
 		g_entities[bs->duelPrepareTarget - 1].health > 0 &&
 		g_entities[bs->client].health > bs->duelPrepareHealth - 30 &&
+		(!bs->duelOfferHoldUntil || bs->duelPrepareTarget != bs->duelOfferTargetNum + 1 ||
+		 NewBotAI_DuelOfferHoldValid(time, bs->duelOfferHoldUntil,
+			g_entities[bs->client].client->ps.duelIndex, bs->duelOfferTargetNum,
+			g_entities[bs->client].client->ps.duelTime, g_entities[bs->client].health,
+			bs->duelOfferHoldHealth, 30)) &&
+		!bs->sfjWallRunStage && !bs->sfjRouteWallStage &&
 		bs->cur_ps.groundEntityNum != ENTITYNUM_NONE && bs->navHazardUntil <= time &&
 		(bs->duelAcceptUntil > time || !BotNav_ShouldHoldCombat(bs) ||
 		 NewBotAI_PassiveDuelMode(BotGetNewBotAITargetMode(), bs->cur_ps.duelInProgress)) ? qtrue : qfalse;
@@ -1365,8 +1375,11 @@ static void NewBotAI_DuelPrepareView(bot_state_t *bs, int time)
 	int axis;
 
 	for (axis = 0; axis < 2; axis++)
+	{
 		bs->viewangles[axis] = AngleNormalize360(bs->duelPrepareStartAngles[axis] +
 			AngleDelta(bs->duelPrepareAimAngles[axis], bs->duelPrepareStartAngles[axis]) * fraction);
+		bs->viewanglespeed[axis] = 0.0f;
+	}
 	VectorCopy(bs->duelPrepareAimAngles, bs->ideal_viewangles);
 }
 
@@ -1479,9 +1492,9 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 		bi.actionflags &= ~(ACTION_ATTACK | ACTION_ALT_ATTACK);
 		bs->doAttack = bs->doAltAttack = 0;
 	}
-	if (!duelAccept)
+	if (!duelAccept && !NewBotAI_DuelPrepareInputActive(bs, time))
 		BotSFJ_ApplyInput(bs, &bi, time, elapsed_time);
-	else
+	else if (duelAccept)
 	{
 		bi.actionflags &= ~(ACTION_ATTACK | ACTION_ALT_ATTACK | ACTION_FORCEPOWER |
 			ACTION_MOVEFORWARD | ACTION_MOVEBACK | ACTION_MOVELEFT | ACTION_MOVERIGHT |
@@ -1704,7 +1717,8 @@ int BotAI(int client, float thinktime) {
 			StandardBotAI(bs, thinktime);
 	}
 	if ((!routeSoak || bs->sfjSoakState == 2) &&
-		!NewBotAI_DuelAcceptInputActive(bs, level.time))
+		!NewBotAI_DuelAcceptInputActive(bs, level.time) &&
+		!NewBotAI_DuelPrepareInputActive(bs, level.time))
 	{
 		BotSFJ_SelectIntent(bs);
 		BotSFJ_ManageRouteSpeed(bs);
@@ -3431,7 +3445,8 @@ static qboolean BotNav_LedgeEscape(bot_state_t *bs, vec3_t direction)
 	if (!BotSFJ_LedgeRecoveryAllows(bs->cur_ps.groundEntityNum != ENTITYNUM_NONE,
 		NewBotAI_IsRecoveryMovementActive(bs) || NewBotAI_HasExclusiveFlipkickMovement(bs) ||
 		bs->saberTechniqueOwnsInputs || bs->forceMove_Forward || bs->forceMove_Right ||
-		bs->forceMove_Up || bs->cur_ps.forceHandExtend != HANDEXTEND_NONE))
+		bs->forceMove_Up || bs->cur_ps.forceHandExtend != HANDEXTEND_NONE,
+		BotSFJ_TrustGroundInput(bs)))
 		return qfalse;
 	if (bs->sfjLedgeUntil > level.time &&
 		!BotNav_CheckFallingHazard(bs, bs->sfjLedgeDirection, qfalse))
@@ -3536,6 +3551,11 @@ static void BotNav_ApplyLedgeEscape(bot_state_t *bs, bot_input_t *bi, int time)
 		}
 		return;
 	}
+	if (BotSFJ_TrustGroundInput(bs))
+	{
+		bs->sfjLedgeUntil = 0;
+		return;
+	}
 	/* Keep going until the edge is well behind, not just for the fixed commit time. */
 	if (bs->sfjLedgeUntil > 0 && bs->sfjLedgeUntil <= time && bs->sfjEdgeStallTime > 0 &&
 		!bs->sfjOwnsInput && bs->cur_ps.groundEntityNum != ENTITYNUM_NONE &&
@@ -3560,7 +3580,7 @@ static void BotNav_ApplyLedgeEscape(bot_state_t *bs, bot_input_t *bi, int time)
 		bs->saberTechniqueOwnsInputs || bs->saberDefenseActive ||
 		NewBotAI_IsRecoveryMovementActive(bs) || NewBotAI_HasExclusiveFlipkickMovement(bs) ||
 		bs->forceMove_Forward || bs->forceMove_Right || bs->forceMove_Up ||
-		bs->cur_ps.forceHandExtend != HANDEXTEND_NONE) ||
+		bs->cur_ps.forceHandExtend != HANDEXTEND_NONE, BotSFJ_TrustGroundInput(bs)) ||
 		BotNav_CheckFallingHazard(bs, bs->sfjLedgeDirection, qfalse))
 	{
 		bs->sfjLedgeUntil = 0;
@@ -4969,9 +4989,13 @@ static bot_sfj_conflict_t BotSFJ_GetInputConflict(bot_state_t *bs, playerState_t
 		(bs->sfjRouteWallStage || bs->sfjRouteWallDone) &&
 		(ps->legsAnim == BOTH_FORCEWALLRUNFLIP_START || ps->legsAnim == BOTH_FORCEWALLRUNFLIP_END ||
 		 ps->legsAnim == BOTH_FORCEWALLRUNFLIP_ALT);
-	reactiveForce = routeAir && (ps->fd.forcePowerSelected == FP_PUSH ||
+	reactiveForce = (bs->sfjRoute > 0 &&
+		(ps->fd.forcePowerSelected == FP_HEAL || ps->fd.forcePowerSelected == FP_ABSORB ||
+		 (ps->fd.forcePowerSelected == FP_PUSH && bs->sfjBackward &&
+		  bs->sfjIntent == BOT_SFJ_INTENT_RETREAT))) ||
+		(routeAir && (ps->fd.forcePowerSelected == FP_PUSH ||
 		ps->fd.forcePowerSelected == FP_PULL || ps->fd.forcePowerSelected == FP_HEAL ||
-		ps->fd.forcePowerSelected == FP_PROTECT || ps->fd.forcePowerSelected == FP_ABSORB);
+		ps->fd.forcePowerSelected == FP_PROTECT || ps->fd.forcePowerSelected == FP_ABSORB));
 	if (reactiveForce)
 		hardActions &= ~ACTION_FORCEPOWER;
 	client = g_entities[bs->client].client;
@@ -5103,8 +5127,11 @@ static void BotSFJ_DebugReject(bot_state_t *bs, const char *reason)
 		const char *color = BotSFJ_DebugToneColor(BotSFJ_DebugTextTone(reason, BOT_SFJ_TONE_FAIL) ==
 			BOT_SFJ_TONE_HAZARD ? BOT_SFJ_TONE_HAZARD : BOT_SFJ_TONE_FAIL);
 
-		BotDebug_Printf("%s[SFJ reject]^7 %s: %s%s%s\n", color, client ? client->pers.netname : "bot",
-			bot_onlystrafes.integer ? "safe strafe preference: " : "", color, reason);
+		BotDebug_Printf("%s[SFJ reject]^7 %s: %s%s%s ^7(%s)\n",
+			color, client ? client->pers.netname : "bot",
+			bot_onlystrafes.integer ? "safe strafe preference: " : "", color, reason,
+			bs->sfjRoute ? va("route %d node %d %s", bs->sfjRoute - 1, bs->sfjRouteNode,
+				BotSFJ_DebugTrust(bs)) : "no recorded route");
 	}
 }
 
@@ -12016,6 +12043,23 @@ static qboolean BotSFJ_RouteHopTrusted(const bot_state_t *bs, const vec3_t route
 	return qtrue;
 }
 
+static const char *BotSFJ_DebugTrust(const bot_state_t *bs)
+{
+	const bot_sfj_track_route_t *route;
+
+	if (!bot_strafe_trusthuman.integer)
+		return "trust disabled";
+	if (bs->sfjRoute <= 0 || bs->sfjRoute > g_botSfjTrackRouteCount)
+		return "invalid route";
+	if (bs->sfjRouteApproach)
+		return "approach";
+	route = &g_botSfjTrackRoutes[bs->sfjRoute - 1];
+	if (bs->sfjRouteNode < 0 || bs->sfjRouteNode >= route->nodeCount)
+		return "invalid node";
+	return BotSFJ_RouteHopTrusted(bs, route->node[bs->sfjRouteNode]) ?
+		"trusted" : "untrusted";
+}
+
 static qboolean BotSFJ_SkipHopPrediction(const bot_state_t *bs, const vec3_t destination)
 {
 	return bot_strafe_trusthuman.integer && BotSFJ_RouteHopTrusted(bs, destination);
@@ -13533,6 +13577,15 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 	{
 		float approachYaw = vectoyaw(bs->sfjIntentDirection);
 		float approachSpeed = bs->sfjRecoveryUntil > time ? 160.0f : 400.0f;
+		const qboolean nearFlagGoal = bs->sfjWalking && !bs->sfjRouteApproach &&
+			bs->sfjTravelGoalValid && bs->sfjTravelGoalClient < 0 &&
+			VectorCompare(bs->sfjIntentDestination, bs->sfjTravelGoal) &&
+			BotSFJ_FlagGoalNear(bs->sfjTravelGoalType, ps->origin, bs->sfjTravelGoal);
+		const float flagDistance = nearFlagGoal ?
+			sqrtf(BotSFJ_Dist2DSq(ps->origin, bs->sfjTravelGoal)) : 0.0f;
+
+		if (nearFlagGoal)
+			approachSpeed = flagDistance > 0.001f ? 40.0f + flagDistance * 10.0f : 0.0f;
 
 		/*
 		 * Leave a doubtful frame to normal navigation; the approach watchdog ends real stalls.
@@ -13540,10 +13593,11 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 		 * kill triggers, lethal drops): ledge lips and corners near a start the human
 		 * used are not reasons to hand the frame back to legacy navigation.
 		 */
-		if (!BotSFJ_GetCommandTiming(ps, time, elapsedTime, &commandMsec, &sliceMsec) ||
+		if ((!nearFlagGoal || flagDistance > 0.001f) &&
+			(!BotSFJ_GetCommandTiming(ps, time, elapsedTime, &commandMsec, &sliceMsec) ||
 			(bs->sfjRouteApproach && bs->sfjRoute > 0 ?
 				BotSFJ_GroundWishHazard(bs, ps, approachYaw, commandMsec) :
-				!BotSFJ_GroundWishIsSafe(bs, ps, approachYaw, commandMsec)))
+				!BotSFJ_GroundWishIsSafe(bs, ps, approachYaw, commandMsec))))
 		{
 			if (bs->sfjRouteApproach && bs->sfjRoute > 0)
 			{
@@ -13595,7 +13649,8 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 			ACTION_MOVERIGHT | ACTION_CROUCH | ACTION_JUMP | ACTION_DELAYEDJUMP | ACTION_WALK);
 		VectorCopy(bs->sfjIntentDirection, candidate.dir);
 		candidate.speed = approachSpeed;
-		candidate.viewangles[YAW] = AngleNormalize360(backward ? escapeTargetYaw : approachYaw);
+		if (!nearFlagGoal)
+			candidate.viewangles[YAW] = AngleNormalize360(backward ? escapeTargetYaw : approachYaw);
 		*bi = candidate;
 		bs->sfjOwnsInput = qtrue;
 		bs->viewangles[YAW] = candidate.viewangles[YAW];
@@ -20271,6 +20326,28 @@ static qboolean NewBotAI_EnemyCanDisplace(bot_state_t *bs)
 		  !(g_forcePowerDisable.integer & (1 << FP_PULL))))) ? qtrue : qfalse;
 }
 
+static qboolean NewBotAI_NearbyDarkThreat(bot_state_t *bs, float range)
+{
+	int i;
+	gentity_t *self = &g_entities[bs->client];
+	for (i = 0; i < level.maxclients; i++)
+	{
+		gentity_t *other = &g_entities[i];
+		if (!other->inuse || !other->client || i == bs->client ||
+			other->client->ps.fd.forceSide != FORCE_DARKSIDE ||
+			other->health <= 0 || !other->client->pers.connected ||
+			other->client->sess.sessionTeam == TEAM_SPECTATOR ||
+			other->client->sess.raceMode || other->client->ps.pm_type != PM_NORMAL ||
+			OnSameTeam(self, other) ||
+			(bs->cur_ps.duelInProgress && bs->cur_ps.duelIndex != i) ||
+			(other->client->ps.duelInProgress && other->client->ps.duelIndex != bs->client))
+			continue;
+		if (Distance(bs->cur_ps.origin, other->client->ps.origin) <= range)
+			return qtrue;
+	}
+	return qfalse;
+}
+
 int NewBotAI_GetAbsorb(bot_state_t* bs) {
 	const int ourForce = bs->cur_ps.fd.forcePower;
 	const int absorbBias = (int)BotGetChanceBiasPercent(bot_absorbbias.value);
@@ -20313,7 +20390,7 @@ int NewBotAI_GetAbsorb(bot_state_t* bs) {
 		}
 	}
 
-	if (lightsideVsDarkside && absorbBias > 0 &&
+	if (lightsideVsDarkside &&
 		NewBotAI_GetAbsorbBiasBonus(
 			absorbBias, airborne, recentFlipkickWindow,
 			bs->frame_Enemy_Len, NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE, NEWBOTAI_PULL_STUN_ONLY_RANGE) > 0)
@@ -22836,6 +22913,7 @@ static qboolean NewBotAI_Absorbing(bot_state_t *bs)
 	const qboolean recoveryApproach = bs->lightRecoveryTarget == bs->currentEnemy->s.number + 1 &&
 		bs->frame_Enemy_Vis && bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE + 256.0f;
 	if (!forceThreat && !comboExchange && !recoveryApproach &&
+		!NewBotAI_NearbyDarkThreat(bs, MAX_DRAIN_DISTANCE + 128.0f) &&
 		bs->cur_ps.forceAllowDeactivateTime < level.time) {
 		WP_ForcePowerStop(&g_entities[bs->client], FP_ABSORB);
 		return qtrue;
@@ -25048,21 +25126,80 @@ static qboolean NewBotAI_LightRecoveryCanHeal(bot_state_t *bs)
 		bs->cur_ps.fd.forcePowerLevel[FP_HEAL] < NUM_FORCE_POWER_LEVELS) ? qtrue : qfalse;
 }
 
+static qboolean NewBotAI_TryRecoveryHeal(bot_state_t *bs)
+{
+	int healLevel = bs->cur_ps.fd.forcePowerLevel[FP_HEAL];
+	int maxHealth = bs->cur_ps.stats[STAT_MAX_HEALTH];
+	if (maxHealth <= 0) maxHealth = 100;
+	if (!NewBotAI_LightRecoveryCanHeal(bs) || NewBotAI_IsSaberOnlyDuel(bs) ||
+		g_entities[bs->client].health >= maxHealth ||
+		bs->cur_ps.fd.forcePower < forcePowerNeeded[healLevel][FP_HEAL] + 20 ||
+		!NewBotAI_CanUseForcePowerNow(bs, FP_HEAL) ||
+		!WP_ForcePowerUsable(&g_entities[bs->client], FP_HEAL) ||
+		!(level.framenum % 2))
+		return qfalse;
+	level.clients[bs->client].ps.fd.forcePowerSelected = FP_HEAL;
+	trap->EA_ForcePower(bs->client);
+	return qtrue;
+}
+
+static qboolean NewBotAI_TryRouteAbsorb(bot_state_t *bs)
+{
+	if (NewBotAI_IsSaberOnlyDuel(bs) ||
+		(!bs->cur_ps.duelInProgress && (g_forcePowerDisableFFA.integer & (1 << FP_ABSORB))) ||
+		(bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB)) ||
+		(!(g_tweakForce.integer & FT_FORCECOMBO) &&
+		 (bs->cur_ps.fd.forcePowersActive & (1 << FP_PROTECT))) ||
+		!NewBotAI_NearbyDarkThreat(bs, MAX_DRAIN_DISTANCE + 128.0f) ||
+		!NewBotAI_DefenseStartLegal(bs, FP_ABSORB) || !(level.framenum % 2))
+		return qfalse;
+	level.clients[bs->client].ps.fd.forcePowerSelected = FP_ABSORB;
+	trap->EA_ForcePower(bs->client);
+	return qtrue;
+}
+
+static qboolean NewBotAI_TryRetreatPush(bot_state_t *bs)
+{
+	vec3_t toEnemy;
+	gentity_t *self = &g_entities[bs->client];
+	gentity_t *enemy = bs->currentEnemy;
+	if (!bs->sfjBackward || bs->sfjIntent != BOT_SFJ_INTENT_RETREAT ||
+		!enemy || !enemy->client || !bs->frame_Enemy_Vis ||
+		(enemy->client->invulnerableTimer > level.time) ||
+		!bot_forcepowers.integer || (g_forcePowerDisable.integer & (1 << FP_PUSH)) ||
+		!(bs->cur_ps.fd.forcePowersKnown & (1 << FP_PUSH)) ||
+		NewBotAI_IsSaberOnlyDuel(bs) || NewBotAI_GetPush(bs) <= 0 ||
+		!NewBotAI_CanUseForcePowerNow(bs, FP_PUSH) || !WP_ForcePowerUsable(self, FP_PUSH) ||
+		!ForcePowerUsableOn(self, enemy, FP_PUSH) || !(level.framenum % 2))
+		return qfalse;
+	VectorSubtract(enemy->client->ps.origin, bs->eye, toEnemy);
+	vectoangles(toEnemy, toEnemy);
+	if (!InFieldOfVision(bs->viewangles, 60, toEnemy))
+		return qfalse;
+	level.clients[bs->client].ps.fd.forcePowerSelected = FP_PUSH;
+	trap->EA_ForcePower(bs->client);
+	return qtrue;
+}
+
 static qboolean NewBotAI_LightRecoveryReady(bot_state_t *bs)
 {
 	const int active = bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB);
 	const int remaining = bs->cur_ps.fd.forcePowerDuration[FP_ABSORB] - level.time;
+	const int darkThreat = bs->currentEnemy->client->ps.fd.forceSide == FORCE_DARKSIDE ||
+		NewBotAI_NearbyDarkThreat(bs, MAX_DRAIN_DISTANCE + 128.0f);
+	const int absorbCost = darkThreat && !active ? NewBotAI_DefenseActivationCost(bs, FP_ABSORB) : 0;
 	if (active && bs->lightRecoveryReentry && bs->cur_ps.fd.forcePower >= 40 &&
 		NewBotAI_LightRecoveryHealthReady(g_entities[bs->client].health,
 			bs->cur_ps.stats[STAT_MAX_HEALTH], NewBotAI_LightRecoveryCanHeal(bs)) &&
 		(remaining <= 0 || remaining > 1000))
 		return qtrue;
 	return (NewBotAI_ForceRecoveryReady(bs->cur_ps.fd.forcePower,
-		active ? 0 : NewBotAI_DefenseActivationCost(bs, FP_ABSORB),
+		absorbCost < 0 ? 0 : absorbCost,
 		g_entities[bs->client].health, NewBotAI_LightRecoveryCanHeal(bs),
 		bs->cur_ps.fd.forcePowerMax > 0 ? bs->cur_ps.fd.forcePowerMax : 100,
 		bs->cur_ps.stats[STAT_MAX_HEALTH] > 0 ? bs->cur_ps.stats[STAT_MAX_HEALTH] : 100,
 		bs->frame_Enemy_Len > MAX_DRAIN_DISTANCE + 128.0f &&
+			!NewBotAI_NearbyDarkThreat(bs, MAX_DRAIN_DISTANCE + 128.0f) &&
 			!bs->hitSpotted && bs->lastHurtTime < level.time - 1200,
 		level.time - bs->lightRecoveryStart) &&
 		(!active || remaining <= 0 || remaining > 1000)) ? qtrue : qfalse;
@@ -25075,27 +25212,30 @@ static qboolean NewBotAI_LightRecovery(bot_state_t *bs)
 	const int active = bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB);
 	const int remaining = bs->cur_ps.fd.forcePowerDuration[FP_ABSORB] - level.time;
 	const int draining = enemy->fd.forcePowersActive & (1 << FP_DRAIN);
+	const qboolean darkThreat = (enemy->fd.forceSide == FORCE_DARKSIDE ||
+		NewBotAI_NearbyDarkThreat(bs, MAX_DRAIN_DISTANCE + 128.0f)) ? qtrue : qfalse;
+	const qboolean canAbsorb = (absorbCost >= 0 &&
+		(bs->cur_ps.fd.forcePowersKnown & (1 << FP_ABSORB)) &&
+		!(g_forcePowerDisable.integer & (1 << FP_ABSORB)) &&
+		(bs->cur_ps.duelInProgress || !(g_forcePowerDisableFFA.integer & (1 << FP_ABSORB)))) ? qtrue : qfalse;
 	const qboolean healthRecovery = NewBotAI_LightHealthNeedsRecovery(
 		g_entities[bs->client].health, bs->cur_ps.stats[STAT_MAX_HEALTH],
 		NewBotAI_LightRecoveryCanHeal(bs)) ? qtrue : qfalse;
 
 	if (bs->lightRecoveryTarget != bs->currentEnemy->s.number + 1)
 		bs->lightRecoveryTarget = 0;
-	if (bs->cur_ps.fd.forceSide != FORCE_LIGHTSIDE || enemy->fd.forceSide != FORCE_DARKSIDE ||
-		!bot_forcepowers.integer || absorbCost < 0 ||
-		!(bs->cur_ps.fd.forcePowersKnown & (1 << FP_ABSORB)) ||
-		(g_forcePowerDisable.integer & (1 << FP_ABSORB)) ||
-		(!bs->cur_ps.duelInProgress && (g_forcePowerDisableFFA.integer & (1 << FP_ABSORB))) ||
-		NewBotAI_IsSaberOnlyDuel(bs) ||
-		(bs->frame_Enemy_Vis && enemy->fd.forcePower < 20 && !draining && !healthRecovery &&
-		 !bs->lightRecoveryTarget))
+	if (bs->cur_ps.fd.forceSide != FORCE_LIGHTSIDE || !bot_forcepowers.integer ||
+		NewBotAI_IsSaberOnlyDuel(bs) || (!canAbsorb && !NewBotAI_LightRecoveryCanHeal(bs)))
 	{
 		bs->lightRecoveryTarget = 0;
 		return qfalse;
 	}
-	if (healthRecovery || (bs->frame_Enemy_Vis &&
+	if (healthRecovery || ((canAbsorb || NewBotAI_LightRecoveryCanHeal(bs)) &&
 		NewBotAI_AbsorbNeedsRecovery(bs->cur_ps.fd.forcePower, active, remaining, draining,
-			bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE + 128.0f)))
+			enemy->fd.forceSide == FORCE_DARKSIDE ?
+				bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE + 128.0f :
+				(darkThreat || bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE + 128.0f),
+			NewBotAI_AbsorbRetreatForce(bot_absorbFP.integer, BotGetAggressionBias(bs)))))
 	{
 		if (!bs->lightRecoveryTarget)
 		{
@@ -25104,8 +25244,9 @@ static qboolean NewBotAI_LightRecovery(bot_state_t *bs)
 		}
 		bs->lightRecoveryTarget = bs->currentEnemy->s.number + 1;
 	}
-	if (bs->lightRecoveryTarget && active && NewBotAI_LightRecoveryReady(bs) &&
-		bs->frame_Enemy_Vis && bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE + 128.0f &&
+	if (bs->lightRecoveryTarget && (!darkThreat || !canAbsorb || active) &&
+		NewBotAI_LightRecoveryReady(bs) &&
+		bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE + 128.0f &&
 		(remaining <= 0 || remaining > 1000))
 		bs->lightRecoveryTarget = 0;
 	return bs->lightRecoveryTarget ? qtrue : qfalse;
@@ -26456,6 +26597,9 @@ static qboolean NewBotAI_PrepareDuelTarget(bot_state_t *bs, gentity_t *target)
 		bs->duelPrepareBlockedUntil = level.time + NEWBOTAI_DUEL_REQUEST_MIN_INTERVAL_MS;
 		return qfalse;
 	}
+	if (bs->cur_ps.groundEntityNum != ENTITYNUM_NONE && bs->navHazardUntil <= level.time &&
+		bs->sfjOwnsInput && !bs->sfjWallRunStage && !bs->sfjRouteWallStage)
+		BotSFJ_Abort(bs, level.time);
 	bs->duelPrepareUntil = level.time + 300;
 	bs->currentEnemy = target;
 	bs->doAttack = bs->doAltAttack = 0;
@@ -29401,7 +29545,8 @@ static void NewBotAI_FilterDuelOnlyInput(bot_state_t *bs, bot_input_t *bi)
 	}
 	if (NewBotAI_TargetModeDuelOnly(BotGetNewBotAITargetMode()))
 	{
-		if (NewBotAI_DuelAcceptInputActive(bs, level.time))
+		if (NewBotAI_DuelAcceptInputActive(bs, level.time) ||
+			NewBotAI_DuelPrepareInputActive(bs, level.time))
 		{
 			if (NewBotAI_ClientMeditating(&g_entities[bs->client]))
 				bs->passiveMeditateAction = NEWBOTAI_MEDITATE_STOP;
@@ -30705,7 +30850,8 @@ static void NewBotAI_UpdateHealDrainlockState(bot_state_t *bs)
 	ourHealth = g_entities[bs->client].health;
 	enemyNum = bs->currentEnemy->s.number;
 
-	if (ourHealth >= 100)
+	if (ourHealth >= (bs->cur_ps.stats[STAT_MAX_HEALTH] > 0 ?
+		bs->cur_ps.stats[STAT_MAX_HEALTH] : 100))
 	{
 		bs->healDrainlockActive = qfalse;
 		bs->healDrainlockTargetNum = ENTITYNUM_NONE;
@@ -32285,36 +32431,50 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 	if (bs->lightRecoveryTarget == bs->currentEnemy->s.number + 1)
 	{
 		const int active = bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB);
-		const int healLevel = bs->cur_ps.fd.forcePowerLevel[FP_HEAL];
+		const qboolean darkThreat = bs->currentEnemy->client->ps.fd.forceSide == FORCE_DARKSIDE ||
+			NewBotAI_NearbyDarkThreat(bs, MAX_DRAIN_DISTANCE + 128.0f);
 		bs->ppkStage = 0;
 		if (!NewBotAI_LightRecoveryReady(bs) &&
-			bs->frame_Enemy_Len > MAX_DRAIN_DISTANCE + 128.0f)
+			(!darkThreat || bs->frame_Enemy_Len > MAX_DRAIN_DISTANCE + 128.0f) &&
+			!NewBotAI_NearbyDarkThreat(bs, MAX_DRAIN_DISTANCE + 128.0f))
 		{
 			if (active && bs->cur_ps.forceAllowDeactivateTime < level.time)
 				WP_ForcePowerStop(&g_entities[bs->client], FP_ABSORB);
 			if ((bs->cur_ps.fd.forcePowersActive & (1 << FP_PROTECT)) &&
+				bs->frame_Enemy_Len > MAX_DRAIN_DISTANCE + 128.0f &&
 				bs->cur_ps.forceAllowDeactivateTime < level.time)
 				WP_ForcePowerStop(&g_entities[bs->client], FP_PROTECT);
-			if (!active && !bs->hitSpotted &&
-				g_entities[bs->client].health < bs->cur_ps.stats[STAT_MAX_HEALTH] &&
-				NewBotAI_LightRecoveryCanHeal(bs) && healLevel < NUM_FORCE_POWER_LEVELS &&
-				bs->cur_ps.fd.forcePower >= forcePowerNeeded[healLevel][FP_HEAL] + 20 &&
-				WP_ForcePowerUsable(&g_entities[bs->client], FP_HEAL) &&
-				(level.framenum % 2))
-			{
-				level.clients[bs->client].ps.fd.forcePowerSelected = FP_HEAL;
-				trap->EA_ForcePower(bs->client);
-			}
+			if (!active && !bs->hitSpotted && !NewBotAI_IsEnemySaberThreatImminent(bs))
+				NewBotAI_TryRecoveryHeal(bs);
 		}
-		else if (!active && bs->frame_Enemy_Vis &&
-			bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE + 256.0f &&
-			(NewBotAI_LightRecoveryReady(bs) || bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE) &&
+		else if (darkThreat && !active &&
+			((bs->frame_Enemy_Vis && bs->currentEnemy->client->ps.fd.forceSide == FORCE_DARKSIDE &&
+			  bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE + 256.0f &&
+			  (NewBotAI_LightRecoveryReady(bs) || bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE)) ||
+			 NewBotAI_NearbyDarkThreat(bs, MAX_DRAIN_DISTANCE)) &&
+			((g_tweakForce.integer & FT_FORCECOMBO) ||
+			 !(bs->cur_ps.fd.forcePowersActive & (1 << FP_PROTECT))) &&
 			NewBotAI_DefenseStartLegal(bs, FP_ABSORB) && (level.framenum % 2))
 		{
 			bs->lightRecoveryReentry = NewBotAI_LightRecoveryReady(bs);
 			level.clients[bs->client].ps.fd.forcePowerSelected = FP_ABSORB;
 			trap->EA_ForcePower(bs->client);
 		}
+		else
+			NewBotAI_TryRetreatPush(bs);
+		return;
+	}
+	if (bs->cur_ps.fd.forceSide == FORCE_LIGHTSIDE &&
+		bs->currentEnemy->client->ps.fd.forceSide != FORCE_DARKSIDE &&
+		!(bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB)) &&
+		NewBotAI_NearbyDarkThreat(bs, MAX_DRAIN_DISTANCE) &&
+		NewBotAI_DefenseStartLegal(bs, FP_ABSORB) &&
+		((g_tweakForce.integer & FT_FORCECOMBO) ||
+		 !(bs->cur_ps.fd.forcePowersActive & (1 << FP_PROTECT))) &&
+		(level.framenum % 2))
+	{
+		level.clients[bs->client].ps.fd.forcePowerSelected = FP_ABSORB;
+		trap->EA_ForcePower(bs->client);
 		return;
 	}
 	if (bs->currentEnemy->client->ps.fd.forceSide == FORCE_DARKSIDE &&
@@ -34547,14 +34707,13 @@ void NewBotAI_DoAloneStuff(bot_state_t *bs, float thinktime) {
 			level.clients[bs->client].ps.fd.forcePowerSelected = FP_PROTECT; //Turn off protect
 			useTheForce = qtrue;
 		}
-		else if (bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB)) { 
+		else if ((bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB)) &&
+			!NewBotAI_NearbyDarkThreat(bs, MAX_DRAIN_DISTANCE + 128.0f)) {
 			level.clients[bs->client].ps.fd.forcePowerSelected = FP_ABSORB; //Turn off absorb
 			useTheForce = qtrue;
 		}
-		else if ((bs->cur_ps.fd.forcePowersKnown & (1 << FP_HEAL)) && (g_entities[bs->client].health < 100) && (bs->cur_ps.fd.forcePower > 50)) { //Heal if needed
-			level.clients[bs->client].ps.fd.forcePowerSelected = FP_HEAL;
-			useTheForce = qtrue;
-		}
+		else if (!(bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB)))
+			NewBotAI_TryRecoveryHeal(bs);
 	}
 
 	else if (bs->cur_ps.fd.forceSide == FORCE_DARKSIDE) {
@@ -35184,19 +35343,23 @@ static qboolean NewBotAI_RunDuelOfferHold(bot_state_t *bs)
 	gentity_t *self;
 	gentity_t *target;
 
-	if (!bs || bs->duelOfferHoldUntil <= level.time)
+	if (!bs || !bs->duelOfferHoldUntil)
 		return qfalse;
 	self = &g_entities[bs->client];
-	target = (bs->duelOfferTargetNum >= 0 && bs->duelOfferTargetNum < MAX_CLIENTS) ?
+	target = (bs->duelOfferTargetNum >= 0 && bs->duelOfferTargetNum < level.maxclients) ?
 		&g_entities[bs->duelOfferTargetNum] : NULL;
 	if (bs->cur_ps.duelInProgress || !target || !target->inuse || !target->client ||
-		target->health < 1 || target->client->ps.duelInProgress ||
+		target->health < 1 || target->client->pers.connected != CON_CONNECTED ||
+		target->client->sess.sessionTeam == TEAM_SPECTATOR || target->client->ps.duelInProgress ||
 		NewBotAI_CTFDuelBlocked(bs, target) ||
-		self->client->ps.duelIndex != bs->duelOfferTargetNum ||
-		self->client->ps.duelTime + 2000 < level.time ||
-		self->health <= bs->duelOfferHoldHealth - NEWBOTAI_DUEL_OFFER_HOLD_DAMAGE_CANCEL)
+		!NewBotAI_DuelOfferHoldValid(level.time, bs->duelOfferHoldUntil,
+			self->client->ps.duelIndex, bs->duelOfferTargetNum, self->client->ps.duelTime,
+			self->health, bs->duelOfferHoldHealth, NEWBOTAI_DUEL_OFFER_HOLD_DAMAGE_CANCEL))
 	{
 		bs->duelOfferHoldUntil = 0;
+		if (bs->duelPrepareTarget == bs->duelOfferTargetNum + 1 &&
+			bs->duelAcceptUntil <= level.time)
+			bs->duelPrepareUntil = 0;
 		return qfalse;
 	}
 
@@ -35805,6 +35968,11 @@ void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 	if (BotTryAcceptAnyDuelChallenge(bs, targetMode))
 		return;
 
+	// A passive duel offer owns the think before a fresh scan can discard its partner.
+	if (NewBotAI_PassiveDuelMode(targetMode, bs->cur_ps.duelInProgress) &&
+		NewBotAI_RunDuelOfferHold(bs))
+		return;
+
 	if (targetMode < 0 && (bs->sfjRoute || bs->sfjWalking ||
 		JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY))
 	{
@@ -35831,7 +35999,13 @@ void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 		BotNav_ShouldHoldCombat(bs) && (NewBotAI_HasWaypointNavigation() || bs->sfjRoute ||
 		(bot_navigation.integer && bs->sfjTravelGoalValid)))
 	{
-		NewBotAI_TryRouteRecoveryDrain(bs);
+		if (!NewBotAI_TryRouteRecoveryDrain(bs) &&
+			bs->sfjRoute > 0 && bs->cur_ps.fd.forceSide == FORCE_LIGHTSIDE &&
+			!NewBotAI_TryRouteAbsorb(bs) &&
+			(!bs->currentEnemy || !bs->currentEnemy->client ||
+			 (!NewBotAI_IsEnemySaberThreatImminent(bs) && !NewBotAI_IsLethalEnemySwingImminent(bs))) &&
+			!NewBotAI_TryRetreatPush(bs))
+			NewBotAI_TryRecoveryHeal(bs);
 		bs->doAttack = 0;
 		bs->doAltAttack = 0;
 		StandardBotAI(bs, thinktime);
@@ -36022,9 +36196,7 @@ void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 		bs->saberThrowSteerTime = 0;
 	}
 	if (NewBotAI_RunDuelOfferHold(bs))
-	{
 		return;
-	}
 
 	responseDelay = BotGetReflexScaledResponseDelayMs(bs);
 	if (responseDelay > 0 && bs->currentEnemy && bs->currentEnemy->client)
@@ -37071,6 +37243,15 @@ void StandardBotAI(bot_state_t *bs, float thinktime)
 			GetIdealDestination(bs);
 		}
 
+		/* Waypoint prediction may alternate on a flag stand even though the
+		 * objective has not moved. Combat and other aim owners run later. */
+		if (!bs->wpCamping && (JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY) &&
+			bs->wpDestination &&
+			(bs->wpDestination == flagRed || bs->wpDestination == flagBlue ||
+			 bs->wpDestination == oFlagRed || bs->wpDestination == oFlagBlue) &&
+			BotSFJ_FlagGoalNear(BOT_SFJ_GOAL_FLAG_DEFEND, bs->origin, bs->wpDestination->origin))
+			bs->goalAngles[YAW] = bs->viewangles[YAW];
+
 		if (bs->wpCurrent && bs->wpDestination)
 		{
 			if (TotalTrailDistance(bs->wpCurrent->index, bs->wpDestination->index, bs) == -1)
@@ -37661,6 +37842,8 @@ void StandardBotAI(bot_state_t *bs, float thinktime)
 			bs->goalMovedir[2] = 0.0f;
 		}
 		VectorNormalize(bs->goalMovedir);
+		if (BotSFJ_TrustGroundInput(bs))
+			bs->sfjLedgeUntil = 0;
 		if (bs->sfjLedgeUntil > level.time)
 			VectorCopy(bs->sfjLedgeDirection, bs->goalMovedir);
 

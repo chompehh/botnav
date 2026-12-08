@@ -36,34 +36,42 @@ static inline int NewBotAI_ProtectCanPair(int darkEnemy, int comboEnabled, int a
 		(absorbAvailable && force >= protectCost + absorbCost)));
 }
 
+static inline int NewBotAI_AbsorbRetreatForce(int setting, float aggression)
+{
+	if (setting < 0) setting = 0;
+	if (setting > 100) setting = 100;
+	return (setting + NewBotAI_DefenseReserve(aggression)) / 2;
+}
+
 static inline int NewBotAI_AbsorbNeedsRecovery(int force, int absorbActive,
-	int absorbRemainingMs, int draining, int inDrainRange)
+	int absorbRemainingMs, int draining, int inDrainRange, int retreatForce)
 {
 	if (!inDrainRange)
 		return 0;
-	return (absorbActive && (force <= 35 ||
+	return (absorbActive && (force <= retreatForce ||
 		(absorbRemainingMs > 0 && absorbRemainingMs <= 1000))) ||
-		(!absorbActive && force < (draining ? 40 : 20));
+		(!absorbActive && (force <= retreatForce || (draining && force < 40)));
 }
 
 static inline int NewBotAI_LightHealthNeedsRecovery(int health, int maxHealth, int canHeal)
 {
-	return canHeal && maxHealth > 0 && health > 0 && health * 100 <= maxHealth * 60;
+	return canHeal && maxHealth > 0 && health > 0 && health * 100 <= maxHealth * 80;
 }
 
 static inline int NewBotAI_LightRecoveryHealthReady(int health, int maxHealth, int canHeal)
 {
 	if (maxHealth <= 0)
 		maxHealth = 100;
-	return !canHeal || health * 100 >= maxHealth * 75;
+	return !canHeal || health * 100 >= maxHealth * 90;
 }
 
 static inline int NewBotAI_ForceRecoveryReady(int force, int absorbCost,
 	int health, int canHeal, int maxForce, int maxHealth, int separated, int elapsedMs)
 {
+	(void)elapsedMs;
 	if (absorbCost < 0)
 		return 0;
-	if (separated && elapsedMs < 10000)
+	if (separated)
 		return force >= maxForce && (!canHeal || health >= maxHealth);
 	return force >= absorbCost + 40 &&
 		NewBotAI_LightRecoveryHealthReady(health, maxHealth, canHeal);
@@ -2976,6 +2984,14 @@ static inline int NewBotAI_IncomingDuelOfferValid(int target, int bot, int offer
 	return !challengerDueling && target == bot && offerTime > 0 &&
 		offerTime + 2000 >= now &&
 		(!challengerIsBot || (modeAllowsBots && offerType == modeType));
+}
+
+static inline int NewBotAI_DuelOfferHoldValid(int now, int holdUntil,
+	int ownTarget, int offerTarget, int offerTime, int health, int holdHealth,
+	int damageCancel)
+{
+	return holdUntil > now && ownTarget == offerTarget && offerTime > 0 &&
+		offerTime + 2000 >= now && health > holdHealth - damageCancel;
 }
 
 static inline int NewBotAI_CombatDebugFollower(int connected, int spectator,
