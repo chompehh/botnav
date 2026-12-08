@@ -367,6 +367,8 @@ typedef struct bot_state_s
 	qboolean			snipeAirborne;
 	int					saberThrowPhase;
 	int					saberThrowPhaseTime;
+	int					saberThrowBreakKey; // throw start whose guard break was used
+	int					saberThrowBreakTime; // start of that guard break press window
 	int					saberThrowSteerTime;
 	int					saberThrowTargetNum;
 	int					saberThrowLane;

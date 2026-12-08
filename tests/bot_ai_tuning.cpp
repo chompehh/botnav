@@ -3137,7 +3137,9 @@ BOOST_AUTO_TEST_CASE( saber_throw_phase_uses_target_facing_and_engine_cadence )
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_LAUNCH, 400, 400, 100.0f ), NEWBOTAI_THROW_BYPASS );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_BYPASS, 500, 100, 24.0f ), NEWBOTAI_THROW_BYPASS );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_BYPASS, 500, 100, 0.0f ), NEWBOTAI_THROW_REAR );
-	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_REAR, 500, 100, -49.0f ), NEWBOTAI_THROW_CUT_THROUGH );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_REAR, 500, 100, -49.0f ), NEWBOTAI_THROW_REAR );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_REAR, 500, 100, -97.0f ), NEWBOTAI_THROW_CUT_THROUGH );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_REAR, NEWBOTAI_THROW_REAR_MAX_MS, 100, 0.0f ), NEWBOTAI_THROW_CUT_THROUGH );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_RECALL, 500, 100, -100.0f ), NEWBOTAI_THROW_RECALL );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_LAUNCH, 500, 0, -100.0f ), NEWBOTAI_THROW_LAUNCH );
 }
@@ -7253,4 +7255,22 @@ BOOST_AUTO_TEST_CASE( duel_pursuit_and_landing_escape_start_without_hesitation )
 	BOOST_CHECK_EQUAL( BotSFJ_EscapingOpponentSpeed( 0.0f, 1 ), 400.0f );
 	BOOST_CHECK( BotSFJ_OpponentEscapingEx( 300.0f, 240.0f, 300.0f, 200.0f, 250.0f ) );
 	BOOST_CHECK( !BotSFJ_OpponentEscaping( 300.0f, 240.0f, 300.0f, 200.0f ) );
+}
+
+BOOST_AUTO_TEST_CASE( saber_throw_guard_break_waits_for_the_saber_to_arrive )
+{
+	/* Not before 230ms, and never while the saber is still far from the target. */
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( 200, 64.0f, 64.0f, 0, 1 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( 600, 300.0f, 64.0f, 1, 1 ) );
+	/* Guarded target: the saber must be behind, or about to connect. */
+	BOOST_CHECK( NewBotAI_SaberThrowBreakDue( 600, 150.0f, 48.0f, 0, 1 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( 600, 150.0f, -48.0f, 1, 1 ) );
+	BOOST_CHECK( NewBotAI_SaberThrowBreakDue( 600, 100.0f, -48.0f, 1, 1 ) );
+	/* Exposed target: any close saber. */
+	BOOST_CHECK( NewBotAI_SaberThrowBreakDue( 300, 180.0f, -100.0f, 0, 0 ) );
+
+	BOOST_CHECK( NewBotAI_SaberThrowBreakActive( 1000, 1000 ) );
+	BOOST_CHECK( NewBotAI_SaberThrowBreakActive( 1000, 1199 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakActive( 1000, 1200 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakActive( 0, 100 ) );
 }

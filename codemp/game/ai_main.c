@@ -30214,11 +30214,23 @@ static qboolean NewBotAI_ShouldCloseGapVsEnemySaberThrow(bot_state_t *bs)
 
 static void NewBotAI_TrySaberThrowDefenseBreak(bot_state_t *bs)
 {
-	vec3_t a_fo;
-	qboolean preferPull;
+	vec3_t a_fo, saberToEnemy, botToEnemy;
+	qboolean preferPull, heading;
+	const playerState_t *enemy;
+	const gentity_t *saber;
 	int ownThrowTime;
+	float saberDistance, behindDepth;
 
-	if (!bs->currentEnemy || !bs->currentEnemy->client || !bs->cur_ps.saberInFlight)
+	if (!bs->currentEnemy || !bs->currentEnemy->client || !bs->cur_ps.saberInFlight ||
+		!bot_forcepowers.integer || NewBotAI_IsSaberOnlyDuel(bs) ||
+		bs->cur_ps.saberEntityNum <= 0 || bs->cur_ps.saberEntityNum >= ENTITYNUM_WORLD ||
+		!g_entities[bs->cur_ps.saberEntityNum].inuse)
+	{
+		return;
+	}
+	/* One guard break per throw: keep pressing inside its window, then stop. */
+	if (bs->saberThrowBreakKey == bs->saberThrowStartTime &&
+		!NewBotAI_SaberThrowBreakActive(bs->saberThrowBreakTime, level.time))
 	{
 		return;
 	}
@@ -30250,6 +30262,29 @@ static void NewBotAI_TrySaberThrowDefenseBreak(bot_state_t *bs)
 		return;
 	}
 
+	if (bs->saberThrowBreakKey != bs->saberThrowStartTime)
+	{
+		enemy = &bs->currentEnemy->client->ps;
+		saber = &g_entities[bs->cur_ps.saberEntityNum];
+		VectorSubtract(saber->r.currentOrigin, enemy->origin, saberToEnemy);
+		saberDistance = VectorLength(saberToEnemy);
+		VectorSubtract(enemy->origin, bs->origin, botToEnemy);
+		botToEnemy[2] = saberToEnemy[2] = 0.0f;
+		VectorNormalize(botToEnemy);
+		behindDepth = DotProduct(saberToEnemy, botToEnemy);
+		NewBotAI_UpdateSaberThrowPass(bs, &heading);
+		if (!NewBotAI_SaberThrowBreakDue(level.time - bs->saberThrowStartTime, saberDistance,
+			behindDepth, heading,
+			NewBotAI_SaberThrowTargetGuarded(enemy->weapon == WP_SABER,
+				NewBotAI_SaberPrimaryBladeAvailable(enemy->saberHolstered), enemy->saberInFlight,
+				enemy->saberBlocked == BLOCKED_PARRY_BROKEN || PM_SaberInBrokenParry(enemy->saberMove),
+				BG_InKnockDown(enemy->legsAnim) || enemy->forceHandExtend == HANDEXTEND_KNOCKDOWN,
+				0)))
+		{
+			return;
+		}
+	}
+
 	//Throw -> pull won the exchange in the duel data, so skill 7+ always pulls; lower
 	//skills pull when PTK-weighted (aggressive bias) and push to break the guard otherwise.
 	preferPull = (bs->settings.skill >= 7.0f || BotGetAggressionBias(bs) > 0.0f) ? qtrue : qfalse;
@@ -30259,11 +30294,17 @@ static void NewBotAI_TrySaberThrowDefenseBreak(bot_state_t *bs)
 		return;
 	}
 
+	if (bs->saberThrowBreakKey != bs->saberThrowStartTime)
+	{
+		bs->saberThrowBreakKey = bs->saberThrowStartTime;
+		bs->saberThrowBreakTime = level.time;
+	}
 	if (preferPull &&
 		!(g_forcePowerDisable.integer & (1 << FP_PULL)) &&
 		(bs->cur_ps.fd.forcePowersKnown & (1 << FP_PULL)) &&
 		bs->cur_ps.fd.forcePower >= 20 &&
-		!(bs->currentEnemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB)))
+		!(bs->currentEnemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB)) &&
+		NewBotAI_CanUseForcePowerNow(bs, FP_PULL))
 	{
 		level.clients[bs->client].ps.fd.forcePowerSelected = FP_PULL;
 		NewBotAI_ApplyPullMistake(bs);
@@ -30274,7 +30315,8 @@ static void NewBotAI_TrySaberThrowDefenseBreak(bot_state_t *bs)
 	}
 	else if (!(g_forcePowerDisable.integer & (1 << FP_PUSH)) &&
 		(bs->cur_ps.fd.forcePowersKnown & (1 << FP_PUSH)) &&
-		bs->cur_ps.fd.forcePower >= 20)
+		bs->cur_ps.fd.forcePower >= 20 &&
+		NewBotAI_CanUseForcePowerNow(bs, FP_PUSH))
 	{
 		level.clients[bs->client].ps.fd.forcePowerSelected = FP_PUSH;
 		if (level.framenum % 2)

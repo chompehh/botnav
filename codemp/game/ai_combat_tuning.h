@@ -3662,6 +3662,7 @@ static inline int NewBotAI_SaberThrowShouldRetreat(int saberInFlight, float rang
 // Conservative control budgets, not inferred human hold durations or spin counts.
 #define NEWBOTAI_THROW_MIN_HOLD_MS 600
 #define NEWBOTAI_THROW_MAX_PASS_HOLD_MS 1500
+#define NEWBOTAI_THROW_REAR_MAX_MS 900
 #define NEWBOTAI_THROW_TRAIL_MIN_DEG 5.0f
 #define NEWBOTAI_THROW_TRAIL_MAX_DEG 10.0f
 #define NEWBOTAI_THROW_PASS_SWITCH_DEG 9.0f
@@ -3843,9 +3844,36 @@ static inline newbotai_throw_phase_t NewBotAI_SaberThrowNextPhase(newbotai_throw
 		return NEWBOTAI_THROW_BYPASS;
 	if (phase == NEWBOTAI_THROW_BYPASS && targetFacingProjection < 24.0f)
 		return NEWBOTAI_THROW_REAR;
-	if (phase == NEWBOTAI_THROW_REAR && targetFacingProjection < -48.0f)
+	/* Cut in only once the saber is well behind (REAR aims 128u back), or after
+	 * NEWBOTAI_THROW_REAR_MAX_MS so a blocked lane cannot orbit forever. */
+	if (phase == NEWBOTAI_THROW_REAR && (targetFacingProjection < -96.0f ||
+		elapsedMs >= NEWBOTAI_THROW_REAR_MAX_MS))
 		return NEWBOTAI_THROW_CUT_THROUGH;
 	return phase;
+}
+
+/* Push/Pull to break the guard as the thrown saber arrives. Dueltracks: bot Push/Pull
+ * during its own throws hit 2.7% vs 18.4% for the top human, whose Pull came about
+ * 230ms after launch with the saber at the target rather than as soon as it left.
+ * saberDistance is saber to target; behindDepth is how far the saber is on the
+ * target's far side from the bot. One window per throw. */
+#define NEWBOTAI_THROW_BREAK_MIN_MS 230
+#define NEWBOTAI_THROW_BREAK_WINDOW_MS 200
+static inline int NewBotAI_SaberThrowBreakDue(int heldMs, float saberDistance,
+	float behindDepth, int headingToTarget, int guarded)
+{
+	if (heldMs < NEWBOTAI_THROW_BREAK_MIN_MS || !isfinite(saberDistance) ||
+		saberDistance > 192.0f)
+		return 0;
+	if (!guarded)
+		return 1;
+	return (isfinite(behindDepth) && behindDepth >= 32.0f) ||
+		(headingToTarget && saberDistance <= 128.0f);
+}
+
+static inline int NewBotAI_SaberThrowBreakActive(int breakTime, int now)
+{
+	return breakTime > 0 && now >= breakTime && now - breakTime < NEWBOTAI_THROW_BREAK_WINDOW_MS;
 }
 
 // Dueltracks throw_start/throw_end pairs: humans held a median 990ms (p90 2930ms) and hit
