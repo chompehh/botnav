@@ -7298,6 +7298,25 @@ BOOST_AUTO_TEST_CASE( saber_throw_guard_break_leads_contact_by_at_least_100ms )
 	BOOST_CHECK_CLOSE( NewBotAI_SaberThrowContactMs(position, movingTarget), 187.5f, 0.01f );
 }
 
+BOOST_AUTO_TEST_CASE( saber_throw_guard_break_protects_contact_follow_through )
+{
+	/* A late guard break needs its own hold, beyond the ordinary soft-recall budget. */
+	BOOST_CHECK( !NewBotAI_SaberThrowContextHoldCommitted(3, NEWBOTAI_THROW_CUT_THROUGH,
+		3250, 1, 0, 0, 1, 200.0f, 25, 0, 0, 0, 0) );
+	BOOST_CHECK( NewBotAI_SaberThrowFollowThroughHold(3, 3250, 450, 0) );
+	BOOST_CHECK( NewBotAI_SaberThrowFollowThroughHold(3, 3650, 50, 0) );
+	BOOST_CHECK( !NewBotAI_SaberThrowFollowThroughHold(3, 3700, 0, 0) );
+	BOOST_CHECK( !NewBotAI_SaberThrowFollowThroughHold(3, 3701, -1, 0) );
+	/* Hard recalls still win, and a combo is not started without time to finish. */
+	BOOST_CHECK( !NewBotAI_SaberThrowFollowThroughHold(3, 3250, 450, 1) );
+	BOOST_CHECK( !NewBotAI_SaberThrowFollowThroughHold(3, 5000, 450, 0) );
+	BOOST_CHECK( !NewBotAI_SaberThrowFollowThroughHold(3, 3250, 901, 0) );
+	BOOST_CHECK( !NewBotAI_SaberThrowFollowThroughHold(3, -1, 450, 0) );
+	BOOST_CHECK( !NewBotAI_SaberThrowFollowThroughHold(0, 100, 450, 0) );
+	BOOST_CHECK( NewBotAI_SaberThrowFollowThroughHold(1, 200, 450, 0) );
+	BOOST_CHECK( !NewBotAI_SaberThrowFollowThroughHold(1, 400, 450, 0) );
+}
+
 BOOST_AUTO_TEST_CASE( flag_post_arrival_holds_through_small_overshoot )
 {
 	BOOST_CHECK( !BotSFJ_FlagPostSettled( 0, 60.0f, 0.0f ) );

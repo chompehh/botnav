@@ -3896,6 +3896,16 @@ static inline int NewBotAI_SaberThrowBreakDue(float contactMs, int commandMsec,
 #define NEWBOTAI_SABER_THROW_EXTEND_L3_MS 3200
 #define NEWBOTAI_SABER_THROW_EXTEND_L2_MS 2800
 
+static inline int NewBotAI_SaberThrowFollowThroughHold(int throwLevel, int heldMs,
+	int remainingMs, int safetyRecall)
+{
+	const int maximum = throwLevel >= 2 ? 5200 : NEWBOTAI_SABER_THROW_HOLD_L1_MS;
+
+	return throwLevel > 0 && !safetyRecall && heldMs >= 0 &&
+		remainingMs > 0 && remainingMs <= 900 &&
+		heldMs <= maximum - remainingMs;
+}
+
 /* Launch budget is not charged a second time after launch. A live continuation
  * reserves one more engine drain tick and an escape, unless absorb protects it. */
 static inline int NewBotAI_ThrowLiveDrainThreat(int capable, int inRange, int absorb,

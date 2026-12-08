@@ -368,6 +368,7 @@ typedef struct bot_state_s
 	int					saberThrowPhase;
 	int					saberThrowPhaseTime;
 	int					saberThrowBreakKey; // throw start whose guard break was used
+	int					saberThrowBreakHoldUntil;
 	qboolean			flagPostSettled; // standing on a defended/waiting flag post
 	int					flagPostSince;
 	int					saberThrowSteerTime;

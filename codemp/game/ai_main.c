@@ -23109,6 +23109,8 @@ static void NewBotAI_SyncSaberThrowStart(bot_state_t *bs)
 	bs->saberThrowPhase = NEWBOTAI_THROW_LAUNCH;
 	bs->saberThrowPhaseTime = 0;
 	bs->saberThrowSteerTime = 0;
+	bs->saberThrowBreakKey = 0;
+	bs->saberThrowBreakHoldUntil = 0;
 	bs->saberThrowProgressTime = level.time;
 	bs->saberThrowProgressDistance = -1.0f;
 	bs->saberThrowStartHealthLead = bs->currentEnemy && bs->currentEnemy->client ?
@@ -28865,6 +28867,7 @@ static qboolean NewBotAI_SaberThrowShouldHold(bot_state_t *bs, int heldMs, qbool
 	playerState_t *enemy;
 	qboolean heading, passed;
 	int ourHealth, enemyHealth, safetyRecall, softRecall, learnedWeight = 0;
+	int followThroughHold;
 	int drainlock, lethal, forceAllowed, returning, hold, progressHold;
 	int safeLearnedContext, knockedDown, committed, completion;
 	float aggression;
@@ -28887,6 +28890,7 @@ static qboolean NewBotAI_SaberThrowShouldHold(bot_state_t *bs, int heldMs, qbool
 	enemy = &bs->currentEnemy->client->ps;
 	if (bs->saberThrowBaselineEnemy != bs->currentEnemy->s.number)
 	{
+		bs->saberThrowBreakHoldUntil = 0;
 		bs->saberThrowBaselineEnemy = bs->currentEnemy->s.number;
 		bs->saberThrowStartHealthLead = NewBotAI_GetTotalHealthDelta(bs);
 		bs->saberThrowStartForceLead = ps->fd.forcePower - enemy->fd.forcePower;
@@ -28912,6 +28916,9 @@ static qboolean NewBotAI_SaberThrowShouldHold(bot_state_t *bs, int heldMs, qbool
 		(ourHealth + ps->stats[STAT_ARMOR] <= NEWBOTAI_SABER_CRITICAL_TOTAL_HEALTH &&
 			enemyHealth > ourHealth);
 	safetyRecall = !forceAllowed || returning || drainlock || lethal;
+	followThroughHold = bs->saberThrowBreakKey == bs->saberThrowStartTime &&
+		NewBotAI_SaberThrowFollowThroughHold(ps->fd.forcePowerLevel[FP_SABERTHROW],
+			heldMs, bs->saberThrowBreakHoldUntil - level.time, safetyRecall);
 	softRecall = ourHealth < enemyHealth || aggression <= 0.0f ||
 		(enemyHealth > 30 && enemy->fd.forcePower >= ps->fd.forcePower + 50);
 	passed = NewBotAI_UpdateSaberThrowPass(bs, &heading);
@@ -29000,7 +29007,7 @@ static qboolean NewBotAI_SaberThrowShouldHold(bot_state_t *bs, int heldMs, qbool
 		(newbotai_throw_phase_t)bs->saberThrowPhase, heldMs, passed, heading,
 		safetyRecall, softRecall, bs->frame_Enemy_Len, ps->fd.forcePower,
 		knockedDown, committed, learnedWeight, bs->saberThrowCompletionMs);
-	if (progressHold)
+	if (progressHold || followThroughHold)
 		hold = 1;
 	if (!bs->frame_Enemy_Vis && !safetyRecall && ps->fd.forcePower >= 30 &&
 		!NewBotAI_SaberThrowExtensionRecallDue(ps->fd.forcePowerLevel[FP_SABERTHROW], heldMs))
@@ -29010,7 +29017,7 @@ static qboolean NewBotAI_SaberThrowShouldHold(bot_state_t *bs, int heldMs, qbool
 			lethal ? "lethal" : NewBotAI_SaberThrowRecallDue(ps->fd.forcePowerLevel[FP_SABERTHROW],
 				heldMs, 0, 0, 1) ? "limit" : "soft";
 	else
-		reason = progressHold ? "progress" : !bs->frame_Enemy_Vis ? "reacquire" : heldMs < NEWBOTAI_THROW_MIN_HOLD_MS ? "min" :
+		reason = followThroughHold ? "follow" : progressHold ? "progress" : !bs->frame_Enemy_Vis ? "reacquire" : heldMs < NEWBOTAI_THROW_MIN_HOLD_MS ? "min" :
 			NewBotAI_SaberThrowRoutingHold(ps->fd.forcePowerLevel[FP_SABERTHROW],
 				(newbotai_throw_phase_t)bs->saberThrowPhase, heldMs) ? "lane" :
 			NewBotAI_SaberThrowHoldProtected(heldMs, passed, heading) ? "pass" :
@@ -30264,6 +30271,7 @@ static void NewBotAI_TrySaberThrowDefenseBreak(bot_state_t *bs, bot_input_t *bi,
 	qboolean preferPull, canPull, canPush;
 	forcePowers_t power;
 	float contactMs;
+	int followThroughMs;
 
 	if (!bs->currentEnemy || !bs->currentEnemy->client || bs->currentEnemy->health <= 0 ||
 		!ps->saberInFlight || bi->weapon != WP_SABER ||
@@ -30288,6 +30296,10 @@ static void NewBotAI_TrySaberThrowDefenseBreak(bot_state_t *bs, bot_input_t *bi,
 	VectorSubtract(saber->s.pos.trDelta, enemy->velocity, velocity);
 	contactMs = NewBotAI_SaberThrowContactMs(relative, velocity);
 	if (!NewBotAI_SaberThrowBreakDue(contactMs, commandMsec, 1))
+		return;
+	followThroughMs = (int)ceilf(contactMs) + 200;
+	if (!NewBotAI_SaberThrowFollowThroughHold(ps->fd.forcePowerLevel[FP_SABERTHROW],
+		level.time - bs->saberThrowStartTime, followThroughMs, 0))
 		return;
 	/* Evaluate the same guard as the hit code, along the predicted contact bearing.
 	 * projectile=false makes this a query, without playing a block animation. */
@@ -30317,8 +30329,9 @@ static void NewBotAI_TrySaberThrowDefenseBreak(bot_state_t *bs, bot_input_t *bi,
 	ps->fd.forcePowerSelected = power;
 	if (power == FP_PULL)
 		NewBotAI_ApplyPullMistake(bs);
-	bi->actionflags |= ACTION_FORCEPOWER;
+	bi->actionflags |= ACTION_FORCEPOWER | ACTION_ALT_ATTACK;
 	bs->saberThrowBreakKey = bs->saberThrowStartTime;
+	bs->saberThrowBreakHoldUntil = level.time + followThroughMs;
 }
 
 // Airborne swings hit 8% vs 17% grounded in the duel data and bot jump attacks landed 0 of 29:
