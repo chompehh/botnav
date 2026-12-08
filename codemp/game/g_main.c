@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 
 #include "g_local.h"
+#include "g_arcade_rules.h"
 #include "g_bot_learning.h"
 #include "g_ICARUScb.h"
 #include "g_nav.h"
@@ -845,6 +846,7 @@ static void G_ArcadeWarnNoRoomForPlayers(void)
 
 static void G_ArcadeClearBotDuelState(gentity_t *ent);
 static void G_ArcadeFinishRound(qboolean gameOver, qboolean arcadeComplete);
+static int G_ArcadeCountManagedBotSlots(void);
 
 static int G_ArcadeKickBotsForReserve(int neededSlots)
 {
@@ -1009,6 +1011,7 @@ static void G_ArcadeClearBotDuelState(gentity_t *ent)
 static qboolean G_ArcadeTryAddManagedBot(float skill)
 {
 	int maxConnectedBeforeReserve = sv_maxclients.integer - ARCADE_RESERVED_PLAYER_SLOTS;
+	int previousBots;
 
 	if (!G_ArcadeEnsureHumanReserveSlots())
 	{
@@ -1027,8 +1030,21 @@ static qboolean G_ArcadeTryAddManagedBot(float skill)
 	}
 
 	trap->Cvar_Set("g_npcspskill", va("%.2f", skill));
+	previousBots = G_ArcadeCountManagedBotSlots();
 	G_AddRandomBotManaged(TEAM_FREE);
-	return qtrue;
+	return G_ArcadeCountManagedBotSlots() > previousBots ? qtrue : qfalse;
+}
+
+static void G_ArcadeWarnBotStartupFailure(void)
+{
+	static int nextWarnTime = 0;
+
+	if (level.time < nextWarnTime)
+	{
+		return;
+	}
+	nextWarnTime = level.time + ARCADE_NO_ROOM_WARNING_COOLDOWN_MS;
+	trap->SendServerCommand(-1, "print \"Arcade: unable to start a round; no opponent bot spawned. Check bot configuration and server logs.\n\"");
 }
 
 static int G_ArcadeCountRoundParticipants(void)
@@ -1425,6 +1441,7 @@ static void G_ArcadeStartRound(void)
 	}
 	if (successfulAdds <= 0)
 	{
+		G_ArcadeWarnBotStartupFailure();
 		level.arcadeRoundBotsTarget = 0;
 		level.arcadeRoundQueuedStart = level.time + ARCADE_JOIN_QUEUE_DELAY_MS;
 		level.arcadeCleanupRetryTime = 0;
@@ -1435,6 +1452,7 @@ static void G_ArcadeStartRound(void)
 	targetBots = G_ArcadeCountAliveBots();
 	if (targetBots <= 0)
 	{
+		G_ArcadeWarnBotStartupFailure();
 		level.arcadeRoundBotsTarget = 0;
 		level.arcadeRoundQueuedStart = level.time + ARCADE_JOIN_QUEUE_DELAY_MS;
 		level.arcadeCleanupRetryTime = 0;
@@ -1725,6 +1743,10 @@ static void G_ArcadeRunFrame(void)
 		G_ArcadeForceSpectateFreeHumans(qtrue);
 		G_ArcadeBroadcastLevelCenterMessage(level.arcadeLevel);
 	}
+	if (level.arcadeGameOverTime)
+	{
+		return;
+	}
 	if (level.arcadeCleanupRetryTime && level.time >= level.arcadeCleanupRetryTime)
 	{
 		level.arcadeCleanupRetryTime = 0;
@@ -1757,7 +1779,17 @@ static void G_ArcadeRunFrame(void)
 		return;
 	}
 
-	if (aliveHumans <= 0 && G_ArcadeCountRoundParticipants() > 0)
+	if (G_ArcadeRoundAbandoned(level.arcadeRoundStartTime, G_ArcadeCountRoundParticipants()))
+	{
+		G_ArcadeKickAllBots();
+		level.arcadeLevel = ARCADE_START_LEVEL;
+		level.arcadeRoundStartTime = 0;
+		level.arcadeRoundBotsTarget = 0;
+		level.arcadeRoundQueuedStart = G_ArcadeCountIngameHumans() > 0 ?
+			level.time + ARCADE_JOIN_QUEUE_DELAY_MS : 0;
+		return;
+	}
+	if (aliveHumans <= 0)
 	{
 		G_ArcadeBeginGameOver(qfalse);
 		return;
@@ -1766,13 +1798,6 @@ static void G_ArcadeRunFrame(void)
 	{
 		if (managedBotSlots > 0)
 		{
-			return;
-		}
-		if (G_ArcadeCountRoundParticipants() <= 0)
-		{
-			level.arcadeRoundStartTime = 0;
-			level.arcadeRoundBotsTarget = 0;
-			level.arcadeRoundQueuedStart = level.time + ARCADE_JOIN_QUEUE_DELAY_MS;
 			return;
 		}
 		if (level.arcadeLevel >= ARCADE_FINAL_LEVEL)

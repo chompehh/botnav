@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "g_local.h"
+#include "g_arcade_rules.h"
 #include "g_duel_capture.h"
 #include "g_spawnpoint.h"
 #include "bg_saga.h"
@@ -1482,10 +1483,10 @@ void SetTeam( gentity_t *ent, char *s, qboolean forcedToJoin ) {//JAPRO - Modifi
 		team = TEAM_SPECTATOR;
 	}
 	else if ( level.gametype == GT_ARCADE &&
-		g_maxGameClients.integer > 0 &&
 		team != TEAM_SPECTATOR &&
 		oldTeam == TEAM_SPECTATOR &&
-		G_ArcadeCountIngameHumans() >= g_maxGameClients.integer )
+		G_ArcadeJoinAtCapacity(g_maxGameClients.integer, G_ArcadeCountIngameHumans(),
+			level.arcadeParticipant[clientNum] || level.arcadeQueued[clientNum]) )
 	{
 		team = TEAM_SPECTATOR;
 	}

@@ -1471,6 +1471,15 @@ claim complete-recipe effectiveness or derive saber direction from generic
 `swing` tokens. Missing hit records are not proof of misses, and repository and
 release snapshots remain separate.
 
+### Arcade round admission
+
+Players join the level 1 queue with `/team free`; an active round admits them
+at the next round. A queued player already occupies a `g_maxGameClients` slot,
+including during promotion. Abandoned rounds are cleared even if opponent bots
+remain. The game-over delay completes before another round can start. If no
+opponent bot spawns, Arcade keeps the queue and reports the failure; check bot
+configuration and the server logs.
+
 ### Profile menu deployment
 
 The Profile item in `ui/jamp/ingame.menu` is hidden only for Siege (`7`), where

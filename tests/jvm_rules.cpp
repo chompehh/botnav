@@ -1,10 +1,26 @@
 #include "../codemp/qcommon/q_shared.h"
 #include "bg_public.h"
+#include "../codemp/game/g_arcade_rules.h"
 #include <boost/test/unit_test.hpp>
 #include <limits>
 #include <string>
 
 BOOST_AUTO_TEST_SUITE(jvm_rules)
+
+BOOST_AUTO_TEST_CASE(arcade_admission_respects_existing_reservations)
+{
+	BOOST_CHECK(!G_ArcadeJoinAtCapacity(1, 0, 0));
+	BOOST_CHECK(G_ArcadeJoinAtCapacity(1, 1, 0));
+	BOOST_CHECK(!G_ArcadeJoinAtCapacity(1, 1, 1));
+	BOOST_CHECK(!G_ArcadeJoinAtCapacity(0, 10, 0));
+}
+
+BOOST_AUTO_TEST_CASE(arcade_abandoned_round_does_not_wait_for_bots)
+{
+	BOOST_CHECK(!G_ArcadeRoundAbandoned(0, 0));
+	BOOST_CHECK(G_ArcadeRoundAbandoned(100, 0));
+	BOOST_CHECK(!G_ArcadeRoundAbandoned(100, 1));
+}
 
 BOOST_AUTO_TEST_CASE(mode_ids_and_team_semantics)
 {
