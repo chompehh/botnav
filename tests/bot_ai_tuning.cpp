@@ -50,28 +50,36 @@ BOOST_AUTO_TEST_CASE(defense_reserve_and_dark_combo_budget)
 BOOST_AUTO_TEST_CASE(absorb_recovery_starts_before_depletion_and_waits_for_reentry_budget)
 {
 	BOOST_CHECK(NewBotAI_LightHealthNeedsRecovery(60, 100, 1));
-	BOOST_CHECK(!NewBotAI_LightHealthNeedsRecovery(61, 100, 1));
+	BOOST_CHECK(NewBotAI_LightHealthNeedsRecovery(61, 100, 1));
 	BOOST_CHECK(NewBotAI_LightHealthNeedsRecovery(120, 200, 1));
+	BOOST_CHECK(NewBotAI_LightHealthNeedsRecovery(80, 100, 1));
+	BOOST_CHECK(!NewBotAI_LightHealthNeedsRecovery(81, 100, 1));
 	BOOST_CHECK(!NewBotAI_LightHealthNeedsRecovery(60, 100, 0));
 	BOOST_CHECK(!NewBotAI_LightHealthNeedsRecovery(0, 100, 1));
-	BOOST_CHECK(NewBotAI_AbsorbNeedsRecovery(35, 1, 5000, 0, 1));
-	BOOST_CHECK(NewBotAI_AbsorbNeedsRecovery(80, 1, 1000, 0, 1));
-	BOOST_CHECK(!NewBotAI_AbsorbNeedsRecovery(80, 1, 1001, 0, 1));
-	BOOST_CHECK(NewBotAI_AbsorbNeedsRecovery(39, 0, 0, 1, 1));
-	BOOST_CHECK(!NewBotAI_AbsorbNeedsRecovery(40, 0, 0, 1, 1));
-	BOOST_CHECK(!NewBotAI_AbsorbNeedsRecovery(35, 1, 100, 1, 0));
+	BOOST_CHECK_EQUAL(NewBotAI_AbsorbRetreatForce(20, 0.0f), 35);
+	BOOST_CHECK_EQUAL(NewBotAI_AbsorbRetreatForce(20, -1.0f), 40);
+	BOOST_CHECK_EQUAL(NewBotAI_AbsorbRetreatForce(20, 1.0f), 30);
+	BOOST_CHECK_EQUAL(NewBotAI_AbsorbRetreatForce(-20, 0.0f), 25);
+	BOOST_CHECK_EQUAL(NewBotAI_AbsorbRetreatForce(200, 0.0f), 75);
+	BOOST_CHECK(NewBotAI_AbsorbNeedsRecovery(35, 1, 5000, 0, 1, 35));
+	BOOST_CHECK(!NewBotAI_AbsorbNeedsRecovery(36, 1, 5000, 0, 1, 35));
+	BOOST_CHECK(NewBotAI_AbsorbNeedsRecovery(80, 1, 1000, 0, 1, 35));
+	BOOST_CHECK(!NewBotAI_AbsorbNeedsRecovery(80, 1, 1001, 0, 1, 35));
+	BOOST_CHECK(NewBotAI_AbsorbNeedsRecovery(39, 0, 0, 1, 1, 35));
+	BOOST_CHECK(!NewBotAI_AbsorbNeedsRecovery(40, 0, 0, 1, 1, 35));
+	BOOST_CHECK(!NewBotAI_AbsorbNeedsRecovery(35, 1, 100, 1, 0, 35));
 	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(80, 10, 100, 1, 100, 100, 1, 9999));
 	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(100, 10, 99, 1, 100, 100, 1, 9999));
 	BOOST_CHECK(NewBotAI_ForceRecoveryReady(100, 10, 100, 1, 100, 100, 1, 9999));
 	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(49, 10, 100, 1, 100, 100, 0, 1000));
-	BOOST_CHECK(NewBotAI_ForceRecoveryReady(50, 10, 75, 1, 100, 100, 0, 1000));
-	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(80, 10, 74, 1, 100, 100, 0, 1000));
+	BOOST_CHECK(NewBotAI_ForceRecoveryReady(50, 10, 90, 1, 100, 100, 0, 1000));
+	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(80, 10, 89, 1, 100, 100, 0, 1000));
 	BOOST_CHECK(NewBotAI_ForceRecoveryReady(50, 10, 30, 0, 100, 100, 0, 1000));
 	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(50, 10, 30, 1, 100, 100, 1, 10000));
-	BOOST_CHECK(NewBotAI_ForceRecoveryReady(50, 10, 75, 1, 100, 100, 1, 10000));
+	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(50, 10, 75, 1, 100, 100, 1, 10000));
 	BOOST_CHECK(NewBotAI_ForceRecoveryReady(50, 10, 50, 1, 100, 50, 0, 10000));
 	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(50, 10, 120, 1, 100, 200, 0, 10000));
-	BOOST_CHECK(NewBotAI_ForceRecoveryReady(50, 10, 150, 1, 100, 200, 0, 10000));
+	BOOST_CHECK(NewBotAI_ForceRecoveryReady(50, 10, 180, 1, 100, 200, 0, 10000));
 	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(49, 10, 100, 1, 100, 100, 1, 10000));
 	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(100, -1, 100, 1, 100, 100, 1, 1000));
 	BOOST_CHECK(NewBotAI_DenyRecoveryEscape(74, 100, 300.0f, 101.0f));
@@ -116,6 +124,16 @@ BOOST_AUTO_TEST_CASE(duel_preparation_waits_until_aim_is_settled)
 	BOOST_CHECK(!NewBotAI_DuelPreparationReady(100, 5.0f, 0.0f));
 	BOOST_CHECK(!NewBotAI_DuelPreparationReady(100, 0.0f, -5.0f));
 	BOOST_CHECK(NewBotAI_DuelPreparationReady(100, -4.9f, 4.9f));
+}
+
+BOOST_AUTO_TEST_CASE(duel_offer_hold_ends_on_expiry_retarget_or_damage)
+{
+	BOOST_CHECK(NewBotAI_DuelOfferHoldValid(3000, 4000, 2, 2, 1000, 71, 100, 30));
+	BOOST_CHECK(NewBotAI_DuelOfferHoldValid(3000, 4000, 2, 2, 1000, 100, 100, 30));
+	BOOST_CHECK(!NewBotAI_DuelOfferHoldValid(4000, 4000, 2, 2, 3000, 100, 100, 30));
+	BOOST_CHECK(!NewBotAI_DuelOfferHoldValid(3001, 4000, 2, 2, 1000, 100, 100, 30));
+	BOOST_CHECK(!NewBotAI_DuelOfferHoldValid(3000, 4000, 3, 2, 1000, 100, 100, 30));
+	BOOST_CHECK(!NewBotAI_DuelOfferHoldValid(3000, 4000, 2, 2, 1000, 70, 100, 30));
 }
 
 BOOST_AUTO_TEST_CASE(passive_saber_defense_requires_real_player_damage)
@@ -856,9 +874,10 @@ BOOST_AUTO_TEST_CASE( strafe_wall_runs_preserve_legality_combat_and_retry_gates 
 
 BOOST_AUTO_TEST_CASE( strafe_ledge_escape_never_overrides_airborne_or_exclusive_inputs )
 {
-	BOOST_CHECK( BotSFJ_LedgeRecoveryAllows(1, 0) );
-	BOOST_CHECK( !BotSFJ_LedgeRecoveryAllows(0, 0) );
-	BOOST_CHECK( !BotSFJ_LedgeRecoveryAllows(1, 1) );
+	BOOST_CHECK( BotSFJ_LedgeRecoveryAllows(1, 0, 0) );
+	BOOST_CHECK( !BotSFJ_LedgeRecoveryAllows(0, 0, 0) );
+	BOOST_CHECK( !BotSFJ_LedgeRecoveryAllows(1, 1, 0) );
+	BOOST_CHECK( !BotSFJ_LedgeRecoveryAllows(1, 0, 1) );
 }
 
 BOOST_AUTO_TEST_CASE( merc_ranged_modes_respect_ammo_and_forced_fire )
@@ -6927,6 +6946,24 @@ BOOST_AUTO_TEST_CASE( grounded_flag_priority_uses_on_foot_pickup )
 	BOOST_CHECK(!BotSFJ_FlagPickupPriority(BOT_SFJ_GOAL_FLAG_ATTACK, 0, 1, 513, 512));
 	BOOST_CHECK(!BotSFJ_FlagPickupPriority(BOT_SFJ_GOAL_ENEMY, 0, 1, 200, 512));
 	BOOST_CHECK(!BotSFJ_FlagPickupPriority(BOT_SFJ_GOAL_FLAG_ATTACK, 0, 1, 200, 0));
+}
+
+BOOST_AUTO_TEST_CASE( close_flag_goal_does_not_supply_a_noisy_heading )
+{
+	const float origin[3] = { 100, 200, 24 };
+	const float same[3] = { 100, 200, 24 };
+	const float edge[3] = { 116, 200, 56 };
+	const float outside[3] = { 116.1f, 200, 24 };
+	const float upstairs[3] = { 100, 200, 57 };
+
+	BOOST_CHECK(BotSFJ_FlagGoalNear(BOT_SFJ_GOAL_FLAG_ATTACK, origin, same));
+	BOOST_CHECK(BotSFJ_FlagGoalNear(BOT_SFJ_GOAL_FLAG_SCORE, origin, edge));
+	BOOST_CHECK(BotSFJ_FlagGoalNear(BOT_SFJ_GOAL_FLAG_DEFEND, origin, same));
+	BOOST_CHECK(BotSFJ_FlagGoalNear(BOT_SFJ_GOAL_FLAG_WAIT, origin, same));
+	BOOST_CHECK(BotSFJ_FlagGoalNear(BOT_SFJ_GOAL_FLAG_RECOVER, origin, same));
+	BOOST_CHECK(!BotSFJ_FlagGoalNear(BOT_SFJ_GOAL_FLAG_ATTACK, origin, outside));
+	BOOST_CHECK(!BotSFJ_FlagGoalNear(BOT_SFJ_GOAL_FLAG_ATTACK, origin, upstairs));
+	BOOST_CHECK(!BotSFJ_FlagGoalNear(BOT_SFJ_GOAL_ENEMY, origin, same));
 }
 
 BOOST_AUTO_TEST_CASE( interrupted_route_flaws_do_not_count_as_route_failures )
