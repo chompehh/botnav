@@ -367,6 +367,10 @@ typedef struct bot_state_s
 	qboolean			snipeAirborne;
 	int					saberThrowPhase;
 	int					saberThrowPhaseTime;
+	int					saberThrowBreakKey; // throw start whose guard break was used
+	int					saberThrowBreakHoldUntil;
+	qboolean			flagPostSettled; // standing on a defended/waiting flag post
+	int					flagPostSince;
 	int					saberThrowSteerTime;
 	int					saberThrowTargetNum;
 	int					saberThrowLane;
@@ -711,6 +715,12 @@ typedef struct bot_state_s
 	qboolean			sfjOwnsInput;
 	qboolean			sfjLastRandomUse;
 	qboolean			sfjPursuitLatched;
+	int					sfjKickRecoilFor;
+	int					sfjKickRecoilTime;
+	qboolean			sfjKickRecoilBlocked;
+	int					dispositionEngageUntil;	// negative-aggression bot fights instead of kiting until then
+	int					dispositionNextRoll;
+	int					dispositionDisengageTime;	// last frame combat chose to back off for disposition
 	float				sfjLastEnemyDistance;
 	int					sfjLastEnemyDistanceTime;
 	int					sfjLastEnemyTargetNum;

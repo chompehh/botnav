@@ -131,6 +131,18 @@ static inline int BotSFJ_FlagGoalNear(int goal, const float *origin, const float
 	return dx * dx + dy * dy <= 16.0f * 16.0f && fabsf(dz) <= 32.0f;
 }
 
+/* Arrival at a flag post (defend, or a carrier waiting at home). Arrive within 40u,
+ * stay arrived until 96u, so a small overshoot never restarts the walk. */
+#define BOT_FLAG_POST_ARRIVE 40.0f
+#define BOT_FLAG_POST_LEAVE 96.0f
+#define BOT_FLAG_POST_CROUCH_MS 3000
+static inline int BotSFJ_FlagPostSettled(int settled, float distance2D, float heightDelta)
+{
+	if (!isfinite(distance2D) || !isfinite(heightDelta) || fabsf(heightDelta) > 48.0f)
+		return 0;
+	return distance2D <= (settled ? BOT_FLAG_POST_LEAVE : BOT_FLAG_POST_ARRIVE);
+}
+
 static inline int BotSFJ_DefenderGoal(int ownUnsafe, float ownCost, float teammateCost)
 {
 	if (ownUnsafe && ownCost >= 0.0f && (teammateCost < 0.0f || ownCost <= teammateCost))
@@ -817,9 +829,9 @@ static inline int BotSFJ_DefensiveRouteEscape(float aggression, int enemy,
 		distance >= startDistance;
 }
 
-static inline int BotSFJ_BackwardRouteEscape(int retreat, int saberOnly, int enabled)
+static inline int BotSFJ_BackwardRouteEscape(int retreat, int enabled)
 {
-	return retreat && !saberOnly && enabled;
+	return retreat && enabled;
 }
 
 /* Multi-source Dijkstra: seeds are safe approaches, edges are safe connectors.
@@ -1169,6 +1181,27 @@ static inline int BotSFJ_UpdatePursuitLatch(int latched, float distance, float p
 {
 	return BotSFJ_UpdatePursuitLatchEx(latched, distance, previousDistance, elapsedMs,
 		BOT_SFJ_PURSUIT_START_DISTANCE, BOT_SFJ_PURSUIT_STOP_DISTANCE);
+}
+
+/* Pursuit start distance from bot_minstrafe and disposition. Aggression only
+ * shortens it when the bot has the advantage (down to half, never under 160u);
+ * negative aggression lengthens it up to 1.5x. 0 keeps bot_minstrafe. */
+static inline float BotSFJ_PursuitStartDistance(float minStrafe, float aggression, int advantage)
+{
+	float start;
+
+	if (minStrafe <= 0.0f)
+		return 0.0f;
+	if (!isfinite(aggression))
+		aggression = 0.0f;
+	if (aggression > 1.0f) aggression = 1.0f;
+	if (aggression < -1.0f) aggression = -1.0f;
+	if (aggression > 0.0f && !advantage)
+		aggression = 0.0f;
+	start = minStrafe * (1.0f - 0.5f * aggression);
+	if (aggression > 0.0f && start < 160.0f)
+		start = minStrafe < 160.0f ? minStrafe : 160.0f;
+	return start;
 }
 
 /* Stop distance used with a configurable start distance (bot_minstrafe). */
@@ -1543,6 +1576,20 @@ static inline int BotSFJ_BackwardTargetView(float wishYaw, float targetYaw, int 
 		return 0;
 	*forward = -candidateForward[best];
 	*right = -candidateRight[best];
+	*viewYaw = BotSFJ_ViewYawForAxes(wishYaw, *forward, *right);
+	return 1;
+}
+
+/* Side-only input preserves the safe escape wish while looking across it.
+ * Off-axis routes keep the normal inverse-key controller, not an unsafe detour. */
+static inline int BotSFJ_RetreatCircleView(float wishYaw, float targetYaw, int side,
+	int *forward, int *right, float *viewYaw)
+{
+	if (!isfinite(wishYaw) || !isfinite(targetYaw) ||
+		fabsf(BotSFJ_AngleDelta(wishYaw, targetYaw)) < 160.0f)
+		return 0;
+	*forward = 0;
+	*right = side < 0 ? -127 : 127;
 	*viewYaw = BotSFJ_ViewYawForAxes(wishYaw, *forward, *right);
 	return 1;
 }
@@ -3523,12 +3570,25 @@ static inline int BotSFJ_NavigationAwake(int humansActive, int humansOnly, int s
 	return humansActive || !humansOnly || soak;
 }
 
-static inline int BotSFJ_OpponentEscaping(float distance, float minStrafe,
-	float enemySpeed, float outwardSpeed)
+static inline int BotSFJ_OpponentEscapingEx(float distance, float minStrafe,
+	float enemySpeed, float outwardSpeed, float minSpeed)
 {
 	return isfinite(distance) && isfinite(enemySpeed) && isfinite(outwardSpeed) &&
 		distance >= (minStrafe > 128.0f ? minStrafe : 128.0f) &&
-		enemySpeed >= 400.0f && outwardSpeed >= 100.0f;
+		enemySpeed >= minSpeed && outwardSpeed >= 100.0f;
+}
+
+static inline int BotSFJ_OpponentEscaping(float distance, float minStrafe,
+	float enemySpeed, float outwardSpeed)
+{
+	return BotSFJ_OpponentEscapingEx(distance, minStrafe, enemySpeed, outwardSpeed, 400.0f);
+}
+
+/* Opponent speed that counts as escaping. An aggressive bot with the advantage
+ * reacts to a run (250u/s) instead of waiting for a full strafe (400u/s). */
+static inline float BotSFJ_EscapingOpponentSpeed(float aggression, int advantage)
+{
+	return advantage && isfinite(aggression) && aggression > 0.0f ? 250.0f : 400.0f;
 }
 
 /* Exploration favors a patch until it has four resolved, uncontaminated trials. */
@@ -4065,6 +4125,21 @@ static inline int BotSFJ_RouteSoakEnabled(int mode, int humanConnected, int huma
 static inline int BotSFJ_PostKickRetreatWindow(int elapsedMs, int sameEnemy, int laterHit)
 {
 	return sameEnemy && !laterHit && elapsedMs >= 0 && elapsedMs <= 1600;
+}
+
+static inline int BotSFJ_PostKickRecoilObserved(int elapsedMs, int airborne,
+	int knockedDown, float outwardSpeed)
+{
+	return elapsedMs >= 0 && elapsedMs <= 400 && airborne && !knockedDown &&
+		isfinite(outwardSpeed) && outwardSpeed >= 80.0f;
+}
+
+/* Retain the airborne plan through the first landing commands, not a getup. */
+static inline int BotSFJ_PostKickRecoilEscape(int elapsedMs, int sinceAirborneMs,
+	int sameEnemy, int laterHit, int knockedDown)
+{
+	return BotSFJ_PostKickRetreatWindow(elapsedMs, sameEnemy, laterHit) &&
+		!knockedDown && sinceAirborneMs >= 0 && sinceAirborneMs <= 300;
 }
 
 /* A post-kick escape may improvise two backward hops only when no route is available.

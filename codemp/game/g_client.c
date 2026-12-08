@@ -2345,6 +2345,7 @@ qboolean ClientUserinfoChanged( int clientNum ) { //I think anything treated as 
 	} else {
 		client->pers.isJAPRO = qfalse;
 	}
+	client->pers.isTaystJK = Info_ValueForKey( userinfo, "tjk_client" )[0] ? qtrue : qfalse;
 
 	s = Info_ValueForKey( userinfo, "cp_pluginDisable" );
 	if (atoi(s) & JAPRO_PLUGIN_JAWARUN)
@@ -3267,7 +3268,7 @@ void ClientBegin( int clientNum, qboolean allowTeamReset ) {
 		if (Q_stricmp(g_consoleMOTD.string, ""))
 			trap->SendServerCommand(ent-g_entities, va("print \"%s\n\"", g_consoleMOTD.string));
 
-		if (!(ent->r.svFlags & SVF_BOT) && (level.gametype == GT_ARCADE || JVM_IsMode(level.gametype)))
+		if (!(ent->r.svFlags & SVF_BOT) && JVM_LegacyClientGametype(level.gametype) != level.gametype)
 			trap->SendServerCommand(ent-g_entities, "print \"^3Profile menu missing? Type ^7/ui_openprofile^3 (or ^7/ui_openmenu ingame_player^3).\n\"");
 		if (!(ent->r.svFlags & SVF_BOT) && JVM_JoinHelp(level.gametype))
 			trap->SendServerCommand(ent-g_entities, va("print \"%s\"", JVM_JoinHelp(level.gametype)));
@@ -3305,6 +3306,8 @@ void ClientBegin( int clientNum, qboolean allowTeamReset ) {
 		}
 		trap->SendServerCommand(ent-g_entities, va("cosmetics \"%s\"", msg));
 	}
+
+	G_QueueLegacyGametypeInfo(clientNum);
 }
 
 static qboolean AllForceDisabled(int force)

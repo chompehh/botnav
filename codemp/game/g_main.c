@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 
 #include "g_local.h"
+#include "g_arcade_rules.h"
 #include "g_bot_learning.h"
 #include "g_ICARUScb.h"
 #include "g_nav.h"
@@ -845,6 +846,7 @@ static void G_ArcadeWarnNoRoomForPlayers(void)
 
 static void G_ArcadeClearBotDuelState(gentity_t *ent);
 static void G_ArcadeFinishRound(qboolean gameOver, qboolean arcadeComplete);
+static int G_ArcadeCountManagedBotSlots(void);
 
 static int G_ArcadeKickBotsForReserve(int neededSlots)
 {
@@ -1009,6 +1011,7 @@ static void G_ArcadeClearBotDuelState(gentity_t *ent)
 static qboolean G_ArcadeTryAddManagedBot(float skill)
 {
 	int maxConnectedBeforeReserve = sv_maxclients.integer - ARCADE_RESERVED_PLAYER_SLOTS;
+	int previousBots;
 
 	if (!G_ArcadeEnsureHumanReserveSlots())
 	{
@@ -1027,8 +1030,21 @@ static qboolean G_ArcadeTryAddManagedBot(float skill)
 	}
 
 	trap->Cvar_Set("g_npcspskill", va("%.2f", skill));
+	previousBots = G_ArcadeCountManagedBotSlots();
 	G_AddRandomBotManaged(TEAM_FREE);
-	return qtrue;
+	return G_ArcadeCountManagedBotSlots() > previousBots ? qtrue : qfalse;
+}
+
+static void G_ArcadeWarnBotStartupFailure(void)
+{
+	static int nextWarnTime = 0;
+
+	if (level.time < nextWarnTime)
+	{
+		return;
+	}
+	nextWarnTime = level.time + ARCADE_NO_ROOM_WARNING_COOLDOWN_MS;
+	trap->SendServerCommand(-1, "print \"Arcade: unable to start a round; no opponent bot spawned. Check bot configuration and server logs.\n\"");
 }
 
 static int G_ArcadeCountRoundParticipants(void)
@@ -1425,6 +1441,7 @@ static void G_ArcadeStartRound(void)
 	}
 	if (successfulAdds <= 0)
 	{
+		G_ArcadeWarnBotStartupFailure();
 		level.arcadeRoundBotsTarget = 0;
 		level.arcadeRoundQueuedStart = level.time + ARCADE_JOIN_QUEUE_DELAY_MS;
 		level.arcadeCleanupRetryTime = 0;
@@ -1435,6 +1452,7 @@ static void G_ArcadeStartRound(void)
 	targetBots = G_ArcadeCountAliveBots();
 	if (targetBots <= 0)
 	{
+		G_ArcadeWarnBotStartupFailure();
 		level.arcadeRoundBotsTarget = 0;
 		level.arcadeRoundQueuedStart = level.time + ARCADE_JOIN_QUEUE_DELAY_MS;
 		level.arcadeCleanupRetryTime = 0;
@@ -1725,6 +1743,10 @@ static void G_ArcadeRunFrame(void)
 		G_ArcadeForceSpectateFreeHumans(qtrue);
 		G_ArcadeBroadcastLevelCenterMessage(level.arcadeLevel);
 	}
+	if (level.arcadeGameOverTime)
+	{
+		return;
+	}
 	if (level.arcadeCleanupRetryTime && level.time >= level.arcadeCleanupRetryTime)
 	{
 		level.arcadeCleanupRetryTime = 0;
@@ -1757,7 +1779,17 @@ static void G_ArcadeRunFrame(void)
 		return;
 	}
 
-	if (aliveHumans <= 0 && G_ArcadeCountRoundParticipants() > 0)
+	if (G_ArcadeRoundAbandoned(level.arcadeRoundStartTime, G_ArcadeCountRoundParticipants()))
+	{
+		G_ArcadeKickAllBots();
+		level.arcadeLevel = ARCADE_START_LEVEL;
+		level.arcadeRoundStartTime = 0;
+		level.arcadeRoundBotsTarget = 0;
+		level.arcadeRoundQueuedStart = G_ArcadeCountIngameHumans() > 0 ?
+			level.time + ARCADE_JOIN_QUEUE_DELAY_MS : 0;
+		return;
+	}
+	if (aliveHumans <= 0)
 	{
 		G_ArcadeBeginGameOver(qfalse);
 		return;
@@ -1766,13 +1798,6 @@ static void G_ArcadeRunFrame(void)
 	{
 		if (managedBotSlots > 0)
 		{
-			return;
-		}
-		if (G_ArcadeCountRoundParticipants() <= 0)
-		{
-			level.arcadeRoundStartTime = 0;
-			level.arcadeRoundBotsTarget = 0;
-			level.arcadeRoundQueuedStart = level.time + ARCADE_JOIN_QUEUE_DELAY_MS;
 			return;
 		}
 		if (level.arcadeLevel >= ARCADE_FINAL_LEVEL)
@@ -5144,6 +5169,88 @@ qboolean G_PointInBounds( vec3_t point, vec3_t mins, vec3_t maxs );
 int g_siegeRespawnCheck = 0;
 void SetMoverState( gentity_t *ent, moverState_t moverState, int time );
 
+/* Per-client CS_SERVERINFO copies that advertise a stock gametype to older
+ * menus; see JVM_LegacyGametypeInfoWanted. */
+static int g_legacyInfoSendTime[MAX_CLIENTS];
+static int g_legacyInfoSends[MAX_CLIENTS];
+static qboolean g_legacyInfoActive[MAX_CLIENTS];
+static char g_legacyInfoLastServerinfo[MAX_INFO_STRING];
+
+void G_QueueLegacyGametypeInfo( int clientNum ) {
+	if (clientNum < 0 || clientNum >= MAX_CLIENTS)
+		return;
+	g_legacyInfoSendTime[clientNum] = level.time;
+	g_legacyInfoSends[clientNum] = 2;
+}
+
+static void G_SendLegacyServerinfo( int clientNum, const char *serverinfo, qboolean legacy ) {
+	const int maxChunk = MAX_STRING_CHARS - 24;
+	char info[MAX_INFO_STRING];
+	char chunk[MAX_STRING_CHARS];
+	int len, sent;
+
+	Q_strncpyz(info, serverinfo, sizeof(info));
+	if (legacy) {
+		Info_SetValueForKey(info, "g_gametype", va("%i", JVM_LegacyClientGametype(level.gametype)));
+		if (strlen(info) + 32 < sizeof(info))
+			Info_SetValueForKey(info, "tjk_gametype", va("%i", level.gametype));
+	}
+
+	/* Mirrors SV_SendConfigstring, including bcs chunks for long strings. */
+	len = strlen(info);
+	if (len < maxChunk) {
+		trap->SendServerCommand(clientNum, va("cs %i \"%s\"\n", CS_SERVERINFO, info));
+		return;
+	}
+	for (sent = 0; sent < len; sent += maxChunk - 1) {
+		const char *cmd = !sent ? "bcs0" : len - sent < maxChunk ? "bcs2" : "bcs1";
+		Q_strncpyz(chunk, info + sent, maxChunk);
+		trap->SendServerCommand(clientNum, va("%s %i \"%s\"\n", cmd, CS_SERVERINFO, chunk));
+	}
+}
+
+static void G_UpdateLegacyGametypeInfo( void ) {
+	char serverinfo[MAX_INFO_STRING];
+	qboolean changed;
+	int i;
+
+	trap->GetServerinfo(serverinfo, sizeof(serverinfo));
+	changed = strcmp(serverinfo, g_legacyInfoLastServerinfo) ? qtrue : qfalse;
+	if (changed)
+		Q_strncpyz(g_legacyInfoLastServerinfo, serverinfo, sizeof(g_legacyInfoLastServerinfo));
+
+	for (i = 0; i < level.maxclients; i++) {
+		gentity_t *ent = &g_entities[i];
+		gclient_t *client = ent->client;
+		qboolean wanted;
+
+		if (!ent->inuse || !client || client->pers.connected != CON_CONNECTED) {
+			g_legacyInfoActive[i] = qfalse;
+			g_legacyInfoSends[i] = 0;
+			continue;
+		}
+		wanted = JVM_LegacyGametypeInfoWanted(g_legacyGametypeInfo.integer, level.gametype,
+			(ent->r.svFlags & SVF_BOT) ? 1 : 0, client->pers.isJAPRO, client->pers.isTaystJK) ? qtrue : qfalse;
+		/* Restore the real serverinfo when a client stops qualifying. */
+		if (!wanted) {
+			if (g_legacyInfoActive[i])
+				G_SendLegacyServerinfo(i, serverinfo, qfalse);
+			g_legacyInfoActive[i] = qfalse;
+			g_legacyInfoSends[i] = 0;
+			continue;
+		}
+		/* The engine has just broadcast the real serverinfo; override it again. */
+		if (changed || !g_legacyInfoActive[i])
+			G_QueueLegacyGametypeInfo(i);
+		if (g_legacyInfoSends[i] > 0 && level.time >= g_legacyInfoSendTime[i]) {
+			G_SendLegacyServerinfo(i, serverinfo, qtrue);
+			g_legacyInfoActive[i] = qtrue;
+			g_legacyInfoSends[i]--;
+			g_legacyInfoSendTime[i] = level.time + 1000;
+		}
+	}
+}
+
 void G_RunFrame( int levelTime ) {
 	int			i;
 	int			j;
@@ -5171,6 +5278,8 @@ void G_RunFrame( int levelTime ) {
 			trap->SendConsoleCommand(EXEC_APPEND, "quit\n");
 		}
 	}
+
+	G_UpdateLegacyGametypeInfo();
 
 	if (level.gametype == GT_SIEGE &&
 		g_siegeRespawn.integer &&

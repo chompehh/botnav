@@ -188,6 +188,9 @@ void CG_ParseServerinfo( void ) {
 	cgs.showHealthMode = atoi( Info_ValueForKey( info, "g_showHealth" ) );
 
 	cgs.gametype = atoi( Info_ValueForKey( info, "g_gametype" ) );
+	// A per-client legacy serverinfo carries the real mode separately.
+	if ( Info_ValueForKey( info, "tjk_gametype" )[0] )
+		cgs.gametype = atoi( Info_ValueForKey( info, "tjk_gametype" ) );
 	trap->Cvar_Set("g_gametype", va("%i", cgs.gametype));
 	cgs.needpass = atoi( Info_ValueForKey( info, "g_needpass" ) );
 	cgs.jediVmerc = atoi( Info_ValueForKey( info, "g_jediVmerc" ) );

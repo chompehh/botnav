@@ -624,6 +624,8 @@ static const char *GetNetSourceString(int iSource)
 	return result;
 }
 
+static void UI_ShowProfileButton( void );
+
 void UI_UpdateCurrentServerInfo(void) { //parses server info to contextually hide items/menus depending on server settings/mod
 	uiClientState_t cstate = {0};
 	char info[MAX_INFO_VALUE] = {0};
@@ -647,7 +649,9 @@ void UI_UpdateCurrentServerInfo(void) { //parses server info to contextually hid
 	trap->GetConfigString(CS_SERVERINFO, info, sizeof(info));
 
 	// UI and cgame can be deployed independently; do not use a stale menu gametype.
-	value = Info_ValueForKey(info, "g_gametype");
+	value = Info_ValueForKey(info, "tjk_gametype");
+	if (!value[0])
+		value = Info_ValueForKey(info, "g_gametype");
 	if (value[0]) {
 		trap->Cvar_Set("ui_about_gametype", va("%i", atoi(value)));
 	}
@@ -1035,6 +1039,7 @@ void UI_SetActiveMenu( uiMenuCommand_t menu ) {
 			UI_BuildPlayerList();
 			Menus_CloseAll();
 			Menus_ActivateByName("ingame");
+			UI_ShowProfileButton();
 			return;
 		case UIMENU_PLAYERCONFIG:
 			UI_UpdateCurrentServerInfo();
@@ -6467,6 +6472,22 @@ void UI_GetNetworkSetup ( void ) {
 
 // If the game type is siege, hide the addbot button. I would have done a cvar text on that item,
 // but it already had one on it.
+/* Menus from other packs gate Profile on g_gametype 0-6 and 8, hiding it in
+ * custom modes. Siege keeps Objectives in that slot. */
+static void UI_ShowProfileButton( void )
+{
+	menuDef_t *menu = Menus_FindByName( "ingame" );
+	itemDef_t *item;
+
+	if ( !menu || (int)trap->Cvar_VariableValue( "ui_about_gametype" ) == GT_SIEGE )
+		return;
+	item = Menu_FindItemByName( menu, "player" );
+	if ( !item )
+		return;
+	item->cvarFlags &= ~(CVAR_SHOW | CVAR_HIDE);
+	item->window.flags |= WINDOW_VISIBLE;
+}
+
 static void UI_SetBotButton ( void )
 {
 	int gameType = trap->Cvar_VariableValue( "g_gametype" );
@@ -6475,6 +6496,7 @@ static void UI_SetBotButton ( void )
 	itemDef_t *item;
 	char *name = "addBot";
 
+	UI_ShowProfileButton();
 	server = trap->Cvar_VariableValue( "sv_running" );
 
 	// If in siege or a client, don't show add bot button

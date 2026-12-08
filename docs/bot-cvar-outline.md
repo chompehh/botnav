@@ -57,12 +57,13 @@ BotGetAggressionBias = clamp(clamp(base, -1, 1) + healthComponent*bot_healthbias
 - Light-side Protect normally requires its activation cost plus 50 FP, adjusted by ±10 for aggression; at 20 HP or less the reserve is waived, not the actual activation cost or legality checks. Absorb needs only its activation cost. A dark-side opponent also requires a usable, affordable Absorb after Protect; when `FT_FORCECOMBO` is enabled the bot can maintain both during a nearby saber exchange. Absorb also responds to dark-side push/pull exposure at a lethal edge. Protect is stopped below its reserve unless health is critical; both defenses stop after the threat passes and the engine's minimum activation time has elapsed.
 - A bot with under 20 FP retreats from nearby drain, a dark-side opponent, or, on the dark side, an absorbing opponent, subject to existing escape and hazard checks. Against a nearby dark-side opponent, a low-FP light-side bot saves for Absorb and attempts it when affordable, while retaining reactive counterpull priority. Dark-side bots may pursue a visibly healing enemy and defensive, injured bots may release an acquired grip for a legal recovery drain; the drain is revalidated after the engine releases the grip animation.
 - Light-side recovery against either side starts at 80% HP when healing is available, at the `bot_absorbFP` retreat threshold, before Absorb's final second, or below 40 FP under unabsorbed drain. Recovery uses the existing retreat/wall-escape and strafe-route intent. When safely separated it aims for full HP/FP, healing only when legal with 20 FP left afterward, including on recorded routes. Pursuit allows a smaller reentry budget (Absorb cost plus 40 FP and 90% HP); unavailable healing does not hold reentry. Absorb is retained around nearby hostile dark-side players even when the current target is light-side, and activated on approach rather than while safely regenerating. Observed nearby fleeing light-side opponents with low HP or FP also trigger dark-side pursuit before healing starts; existing defense and movement-safety gates still take priority.
-- Saber throw defense break: `preferPull = (aggression > 0)` — pull when aggressive, push when defensive.
+- Saber throw defense break: skill 7+ or positive aggression pulls, otherwise pushes. It is timed for when the saber reaches the target (see the saber throw section).
+- **Disposition (negative aggression).** Below −0.15 the bot keeps its distance instead of always closing in. The kite range grows from 160 u at −0.15 to 600 u at −1. Every 2.5 s the bot rolls whether to engage for 1.2–2.2 s; the chance falls from 100% at −0.15 to 10% at −1. It always engages when cornered (touching a wall within 128 u) or when the enemy is open (knocked down, getting up, saber thrown, or at 25 HP+AP or less while weaker). Otherwise it retreats inside the kite range (wall escape or diagonal retreat, and strafe routes) and strafes sideways up to 200 u beyond it. In saber-only duels the saber controller resets instead of advancing; counters are kept. At −0.15 and above the old logic is unchanged.
 - Lightning: fires at/above `bot_lightningdistance` for bots that know lightning and have a usable lightning level. Each burst is held for 2–3 s (the engine stops lightning the moment the button is released and then debounces it for 1.5–3 s) and keeps going until the burst ends, the target leaves range/view, or force runs out; the 25-force cost only gates the start. While lightning is active the bot aims about 8 units above the target's head: the bolt is traced from the caster's waist, so that view line carries it through the upper body.
 
 ## Combat Behavior Biases
 
-Chance weights are clamped to 0-100 by `BotGetChanceBiasPercent()`. Legacy attack weights can also use `BotGetAggressionWeightedBonus()`; the new saber controller uses `bot_fanbias` directly to weight coordinated horizontal techniques without gating basic attacks.
+Chance weights are clamped to 0-100 by `BotGetChanceBiasPercent()`. Preference weights (saber throw, PTK, antidrain push, the force-choice category, pull/grip/drain/absorb scores and saber fan weights) use `BotGetSignedBiasPercent()` and accept −100 to 100: 0 keeps the old behaviour and negative values reduce the technique below its old floor, to a quarter of its discretionary weight and no preference bonus at −100. Legacy attack weights can also use `BotGetAggressionWeightedBonus()`; the new saber controller uses `bot_fanbias` directly to weight coordinated horizontal techniques without gating basic attacks.
 
 | Cvar | Default | Description |
 |------|---------|-------------|
@@ -130,6 +131,12 @@ Incoming-throw survival takes precedence over pullkick, push, attacks and new th
 Steerable throws use launch, bypass, rear placement, cut-through and recall phases. When the power is legal and not globally disabled, bots at skill 1–3 configure throw level 2; skill above 3 configures level 3. Level 1 remains non-steerable. Before launch, a saber-sized hull trace starts from the recent cached hand/bolt position when available, checks 96 units forward with ±16-unit side lanes and a 12-unit vertical clearance, then requires the clearance to remain stable for 150ms. The final outgoing attack input repeats the clearance check and is removed if it no longer passes.
 
 Each newly observed flight starts with a fresh hold budget even before the engine updates its throw timestamp. Older timestamps cannot immediately latch recall. Grounded targets are aimed at roughly six degrees below the eye line, with the torso drop bounded to 8-32 units; overhead bypass/rear lanes add only 12/8 units rather than the former 128/96. Existing route-clearance, drainlock, returning-saber and lethal-danger recalls remain authoritative.
+
+Guarded targets: the rear lane now waits until the saber is 96 units behind the target's facing (was 48) before cutting in, or until it has spent 900 ms in the rear lane. The routing hold keeps the throw out for that time, within the usual 2.2 s budget.
+
+Guard break: Push/Pull is timed to predicted contact, not a fixed delay after launch or a proximity threshold. The controller uses saber velocity relative to the moving target and the engine's 50-unit outbound hit radius. It queues one legal Push/Pull per throw only when contact is predicted 100-300 ms after the next command interval, preserving at least 100 ms of predicted lead after command latency. A saber moving away, missing the target or already too close does not trigger a late guard break. The engine's thrown-saber block check is evaluated on the predicted contact bearing; exposed opponents and unguarded rear hits do not need a Push/Pull. The command is selected in the final input pass so later combat choices cannot replace it. Existing defensive Force input has priority. The usual pull/push preference, Absorb check, `bot_forcepowers`, `g_forcePowerDisable`, `g_useWhileThrowing`, release latch and engine force cooldown still apply. Saber-only duels never use it. Contact timing is a linear prediction, not a guarantee against subsequent target movement or saber steering.
+
+After a guard-break Push/Pull, alt-attack remains held through predicted contact plus 200 ms of follow-through. Ordinary aggression, health/Force preference and pass-based recall decisions cannot shorten that protected window. The controller only starts the combo if this window fits within the existing 5.2 s safe-progress limit (750 ms for level-1 throws), with at most 900 ms of protection per guard break. A new flight or target change clears the protection. Unsafe steering/flight paths, target loss beyond reacquisition, engine return, illegal Force use, drainlock and lethal danger still recall immediately.
 
 Ready saber defense selects a bypass immediately; broken defense, knockdown, an unavailable blade or a different weapon selects direct interception. Rear placement is relative to the opponent's facing. During the first 450ms after launch, raised overhead lanes are tried before horizontal alternatives; the order then favors the horizontal lanes first. Bypass/rear steering aims along the saber-to-waypoint tangent rather than the eye-to-waypoint line, avoiding off-axis eye-parallax. The view ray can extend to its 4096-unit endpoint, but the saber hull's collision horizon is limited to the next steering interval plus a 48-unit margin; a distant wall beyond that horizon alone does not reject the waypoint. Bypass/rear waypoints also require hull-clear paths to the waypoint and cut-through endpoint. Unsafe or stale opportunities request recall.
 
@@ -245,7 +252,7 @@ Tracked full-force duels separately aggregate observed push/pull → pull → ki
 | `bot_strafe_wallmargin` | `32` | Endpoint setback from walls for direct enemy corridors, units, clamped 0–128. Lower values allow closer approaches without shrinking the collision hull or disabling wall-slide prediction. |
 | `bot_strafe_tolerance` | `80` | Horizontal waypoint/recorded-node acceptance and landing-corridor tolerance, units, clamped 16–256. Nodes mark progress rather than requiring exact touchdown; grounded height and lateral checks prevent unrelated nodes being skipped. |
 | `bot_strafe_loosen` | `1` | `1` relaxes non-hazard strafe-jump checks so bots commit to chains: waypoint lookahead allows 64-unit rises per link and 96 units overall, a 96-unit minimum grounded corridor, a temporarily hidden current waypoint, step-ups onto stairs/ramps in the arc simulation, takeoff from and landing on solid brush entities, bumping players, and pauses (instead of aborting) a running chain during a roll. Navigation crouch is held off while a chain owns input and for 300 ms after strafe input at speed, so it cannot turn into a roll. Hazard, `trigger_hurt`, lava, slime, no-drop, fall-damage and route-endpoint checks are unchanged. `0` restores the strict limits (32/64-unit rises, 160-unit corridor, world-only contacts, roll aborts). Compare with `strafeJumpStats`. |
-| `bot_strafes_backwards` | `1` | Master switch for backwards strafe escapes outside saber-only play. Eligible retreats initiate a backwards circle jump with S + inverse strafe and continue inverse strafe-jumping, including recorded routes, rather than selecting a random subset. The backwards ground sweep is limited to 15 degrees before takeoff. The controller keeps the target within 60 degrees of view yaw (last seen position when hidden), changing inverse key style without changing the validated world-space wish direction. Ground approaches face the target. A hop that cannot preserve both target-facing and safe movement yields to normal navigation/combat. Close visible-enemy escapes remain disallowed when backwards movement is disabled. Flag carriers retain their scoring-base goal. |
+| `bot_strafes_backwards` | `1` | Master switch for backwards/sideways strafe escapes, including saber-only duels. Eligible retreats use a sideways circle launch when the safe route points within 20 degrees of directly away from the opponent: A/D without W/S, viewing approximately 90 degrees from the opponent. Ground preparation keeps the existing 15-degree wish sweep; takeoff uses the validated route heading. Off-axis routes retain inverse-key movement instead of changing the safe path to achieve a pose. After takeoff the normal inverse strafe controller and 60-degree target-view cone resume; only the grounded sideways launch permits 70-110 degrees. Ground approaches face the target. Close visible-enemy escapes remain disallowed when backwards movement is disabled. Flag carriers retain their scoring-base goal. |
 | `bot_footing` | `1` | Final movement smoother. When separate subsystems queue opposite forward/back or left/right moves within 150–250 ms (shorter for higher skill), the reversal becomes a stop until the hold has passed, and crouch/walk cannot be re-pressed within the same hold after release. Stopping is always immediate. Strafe-jump chains, flipkicks, gripkick, pullkick jumps, rolls, knockdowns and swing dodges are exempt. The drain/retreat lateral step now holds one trace-checked side for 1.2–2.4 s instead of flipping every 1.5 s. `0` disables. |
 | `bot_footing_debug` | `0` | `1` prints each bot's deferred direction reversals per second, to measure leg twitching. |
 | `bot_strafe_nodetimeout` | `5000` | Recorded-route node progress timeout, milliseconds, clamped 1000–15000. Increase for longer or slower segments; stalled routes still fall back to normal navigation. |
@@ -278,12 +285,51 @@ Recorded human routes are considered before improvised waypoint corridors. Circl
 
 On detecting a ledge before acquiring a route, navigation gives recorded circle-start discovery a chance before starting ledge recovery. Only a trusted, ready-to-start hop can bypass that recovery; discovering a walking approach does not authorize crossing a gap.
 
+### Sideways retreat circle jumps
+
+The escape controller previously forced inverse-diagonal input during circle preparation and kept the enemy inside a 60-degree view cone. That prevented the side-only, approximately 90-degree launch used by humans. The ground preparation and takeoff now use side-only input when the validated escape wish points nearly directly away from the enemy. This includes saber-only retreats, not just flipkick recoil. The view/key transformation preserves the world-space wish exactly; it does not rotate the route, invent a landing, bypass a hazard check or add a new getup escape. Recorded-route combat aiming cannot overwrite the launch view. Airborne continuation retains the existing controller.
+
+A targeted sample from the `Dueltracks` release joined the base and part-40 event attachments with the base and part-8 geometry attachments (local aliases `events.csv`, `events40.csv`, `geometry.csv`, `geometry8.csv`). Among matched player-commanded takeoffs with **own** horizontal velocity away from the opponent above 100 u/s, humans had 164 jumps: 74 included strafe input, 64 were side-only, 23 viewed the opponent from 70-110 degrees, and 15 combined side-only input with that angle. The four matched bot retreat jumps had none of these features. This supports adding the launch style, not claiming it is universal or proving a success-rate advantage; the bot sample is particularly small. Reproduce the counts using DuckDB in that CSV directory:
+
+```sql
+CREATE VIEW e AS SELECT * FROM read_csv_auto('events*.csv',
+  all_varchar=true, union_by_name=true);
+CREATE VIEW g AS SELECT * FROM read_csv_auto('geometry*.csv',
+  all_varchar=true, union_by_name=true);
+WITH movement AS (
+  SELECT e.participant_kind::int AS kind,
+    e.forwardmove::int AS f, e.rightmove::int AS r,
+    g.self_yaw::float AS yaw,
+    degrees(atan2(g.enemy_y::float-g.self_y::float,
+      g.enemy_x::float-g.self_x::float)) AS bearing,
+    ((g.self_x::float-g.enemy_x::float)*g.self_vx::float+
+     (g.self_y::float-g.enemy_y::float)*g.self_vy::float) /
+    nullif(sqrt(pow(g.self_x::float-g.enemy_x::float,2)+
+      pow(g.self_y::float-g.enemy_y::float,2)),0) AS away
+  FROM e JOIN g USING(parent_id,participant_key,event_index)
+  WHERE e.event_type='air' AND e.note='jump' AND e.upmove::int>0
+), retreats AS (
+  SELECT *, abs(degrees(atan2(sin(radians(yaw-bearing)),
+    cos(radians(yaw-bearing))))) AS angle
+  FROM movement WHERE away>100
+)
+SELECT CASE WHEN kind=0 THEN 'bot' ELSE 'human' END AS player,
+  count(*) AS jumps,
+  count(*) FILTER(WHERE r<>0) AS strafe,
+  count(*) FILTER(WHERE f=0 AND r<>0) AS side_only,
+  count(*) FILTER(WHERE angle BETWEEN 70 AND 110) AS near_90,
+  count(*) FILTER(WHERE f=0 AND r<>0 AND angle BETWEEN 70 AND 110)
+    AS side_only_near_90
+FROM retreats GROUP BY ALL ORDER BY player;
+```
+
 ### Flag final links, carrier commitment and chain learning
 
 - **Final links.** A route segment of 1-3 hops that lands within 384 units of the travel goal (the flag stand, or the capture point for carriers) is a final link. It may start up to 768 units behind the bot, and is treated as a forward start. This holds even when the goal is out of view, because a tall Force jump often hides it. Picking a final link adds a bonus: (768 − end distance) × reliability (0.25-1), and ×1.25 when the link starts with a Force jump. Chains and longer routes landing there get the same arrival bonus, so a short route does not displace a continuous highway merely for being short. A picked final link, or a carrier's pick within 768 units, is not swapped for a "forward walk" diversion.
 - **Plan stickiness.** A new plan replaces the previous first route only if it scores more than 1.15× higher. The previous plan is kept for 1.5 s; for flag carriers the margin is 1.35× and the plan is kept for 4 s. When the bot picks up or loses a flag, old plans and route-start walks are dropped. A carrier keeps walking to its chosen route start for at least 4 s. A route started before the pickup ends at the next landing unless its remaining landings get the bot at least 128 units closer to the capture point.
 - **Momentum floor.** A landing below 220 ups on a hop the human carried at 300+ ups can count as an ordinary momentum failure, never a death. This is evaluated only on the ground, at least 100 ms after launch; knockback and grabs are excluded. Airborne speed dips and collision evidence do not release steering before landing. Only genuine terrain deaths produce lethal evidence.
 - **Chain results.** Bots record each route-to-route chain they run in `botroutes/<map>.botroute_chains` (`botroute_chains 1`, then `fromId fromAt toId toAt successes failures` per line). Entries are matched by recording identity, keep up to 2,048 pairs, and halve old tallies above 24. A completed chained route is a success; a stall or failure is a failure; interruptions are ignored. Chain edge costs are multiplied by 0.5-1.5 based on these results, so a better chain can still win. The route a human ran next on a capture journey (`objective_next` in the export) counts as two prior successes. Right after a route, the seed cost of its proven follow-up gets the same factor.
+- **Flag post.** In CTF modes and CTY, a defender, or a carrier waiting at home, settles within 40 units of its flag post and stays settled until it drifts 96 units away, with no more than 48 units of height difference. While settled, the bot stands still and holds its view, and crouches after 3 s. Previously it kept walking at a point a few units away, overshot and turned back, which looked like a shuffle in place. A visible enemy, a flag threat, a moving post or starting a route ends the hold at once. Defenders do not run patrol routes around the base yet.
 
 ### Goal-aware route acquisition and recovery
 
@@ -1014,6 +1060,27 @@ Route choice and chaining:
   Defensive aggression and existing retreat decisions favor routes
   that gain enemy separation; carrying a flag keeps the objective destination.
   Backward-facing escape and saber-only restrictions still apply.
+- Pursuit distance follows the disposition. With the advantage (the bot's HP+AP
+  is at least the enemy's, it may press its advantage, or the enemy is knocked
+  down or has thrown its saber), positive aggression shortens the start distance
+  to `bot_minstrafe × (1 − aggression/2)` (never below 160 u) and an opponent
+  running at 250 u/s already counts as escaping. Negative aggression lengthens
+  it up to 1.5×. `bot_healthbias` and `bot_forcebias` feed aggression, so a bot
+  with health bias and aggression bias chases while it is ahead.
+- Urgent route starts skip the improvised-strafe frequency interval: escapes
+  from flipkick recoil, a disposition retreat, and latched
+  pursuit with the advantage. Hazard, landing and facing checks still apply.
+- Flipkick escape is triggered by airborne recoil, not getting up: within
+  400 ms of a received flipkick, the bot must be airborne and moving away
+  from its attacker at 80 u/s or more. This arms escape intent during flight,
+  retained through the first 300 ms after landing within the existing 1.6 s
+  post-kick window. On landing the controller acquires a safe recorded escape
+  route or its connector, with safe improvised strafe jumps as a fallback.
+  With `bot_strafes_backwards 1`, recoil escapes can face the enemy and jump
+  backwards in saber-only duels too. A knockdown/getup cancels this trigger
+  for that kick; unrelated jumps, landings and getups do not trigger it.
+  A disposition retreat (`bot_aggressionbias` below −0.15) may independently
+  use strafe routes in saber-only duels.
 - Bot outcomes are kept in `botroutes/<map>.botroute_stats`, matched by recording
   ID, creation time, start and last landing, and execution speed context so
   re-exports retain history without contaminating different recordings.
@@ -1404,6 +1471,15 @@ claim complete-recipe effectiveness or derive saber direction from generic
 `swing` tokens. Missing hit records are not proof of misses, and repository and
 release snapshots remain separate.
 
+### Arcade round admission
+
+Players join the level 1 queue with `/team free`; an active round admits them
+at the next round. A queued player already occupies a `g_maxGameClients` slot,
+including during promotion. Abandoned rounds are cleared even if opponent bots
+remain. The game-over delay completes before another round can start. If no
+opponent bot spawns, Arcade keeps the queue and reports the failure; check bot
+configuration and the server logs.
+
 ### Profile menu deployment
 
 The Profile item in `ui/jamp/ingame.menu` is hidden only for Siege (`7`), where
@@ -1435,6 +1511,25 @@ If Profile is still missing with those artifacts installed, capture the client's
 overriding menu files. In each mode, manually verify both Profile entry points,
 changing a model/name, Apply, and joining from spectator. JvM is a team mode;
 its red/blue choices must not be hidden merely because JoM is a class mode too.
+
+**Base and third-party clients.** Stock JKA and EternalJK menus show Profile only
+for `g_gametype` 0-6 and 8, so they hide it in Arcade, JvM, JoM and CTF+Classes.
+The server now sends those clients their own copy of `CS_SERVERINFO` with a stock
+gametype (`JVM_LegacyClientGametype`): Arcade and JoM as FFA (`0`), JvM as Team
+(`6`), CTF+Classes as CTF (`8`). The copy also carries the real mode in
+`tjk_gametype`. It is re-sent after every serverinfo change and twice after
+`ClientBegin`, and only the in-game display changes; server rules still use the
+real gametype. Scoreboards and HUDs on those clients show the stock mode.
+
+| `g_legacyGametypeInfo` | Who gets the stock gametype |
+|---|---|
+| `0` | Nobody |
+| `1` (default) | Clients without the JAPro client plugin (`cjp_client`), such as base JKA |
+| `2` | Also plugin clients that do not send `tjk_client` (EternalJK, JAPro, TaystJK builds older than this change) |
+
+TaystJK clients send the `tjk_client` userinfo key and read `tjk_gametype`. Their UI
+also forces the Profile item visible outside Siege when the in-game menu opens, so
+other menu packs cannot hide it.
 
 Saber combat verification:
 - Enable `g_newBotAI 1` to exercise the shared technique controller; the legacy StandardBotAI fallback is unchanged.

@@ -201,6 +201,7 @@ XCVAR_DEF( cg_displayNetSettings,			"125 0 125",NULL,					CVAR_ROM|CVAR_USERINFO
 XCVAR_DEF( cl_timeNudge,						"0",	NULL,					CVAR_ARCHIVE )
 XCVAR_DEF( cl_maxPackets,						"100",	NULL,					CVAR_ARCHIVE )
 XCVAR_DEF( cjp_client,						"1.4JAPRO",	NULL,					CVAR_USERINFO|CVAR_ROM )
+XCVAR_DEF( tjk_client,						"1",	NULL,					CVAR_USERINFO|CVAR_ROM ) // tells TaystJK servers this cgame reads tjk_gametype
 XCVAR_DEF( cp_clanPwd,							"none",	NULL,					CVAR_USERINFO )
 XCVAR_DEF( cp_sbRGB1,							"0",	NULL,					CVAR_ARCHIVE | CVAR_USERINFO )
 XCVAR_DEF( cp_sbRGB2,							"0",	NULL,					CVAR_ARCHIVE | CVAR_USERINFO )
