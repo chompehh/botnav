@@ -932,6 +932,7 @@ typedef struct bot_state_s
 	int					postKickLandTime; // landing time after our flipkick with a force lead
 	int					postKickEscapeUntil; // straight back-off after that landing
 	qboolean			postKickPullPending; // immediate pull still to fire after that landing
+	int					sfjPostKickHopCount; // bounded no-route backward strafe hops after a received kick
 	int					gripMistakeDelayUntil; // level.time until which bot_gkmistakebias holds us from correctly breaking an opponent's grip (see NewBotAI_GetGripEscapeDelayMs) - rolled once per grip session
 	qboolean			gripSpeedOffPressed; // alternates the force button while gripped with speed active so the speed-off toggle is spammed (press/release) instead of held
 	int					gripReactLastCallTime; // level.time of the last NewBotAI_ReactToBeingGripped call, used to detect a fresh grip session (a gap since the last call) so the escape delay above is only rolled once per grip

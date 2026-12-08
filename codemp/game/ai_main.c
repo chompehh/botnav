@@ -13082,8 +13082,6 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 			routeDirection, routeDestination) : qfalse;
 	if (bs->sfjSoakState == 2 && !bs->sfjRoute)
 		return;
-	if (postKick && !bs->sfjRoute)
-		return;
 	if (!haveRoute && !flagPickupPriority)
 		haveRoute = BotSFJ_GetRouteHintCorridor(bs, ps, effectiveDirection,
 			routeDirection, routeDestination);
@@ -13119,6 +13117,13 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 	}
 	if (!haveRoute)
 	{
+		if (BotSFJ_PostKickFallbackHopAllowed(postKick,
+			ps->groundEntityNum != ENTITYNUM_NONE, bs->sfjRoute != 0,
+			bs->sfjPostKickHopCount, 0))
+		{
+			bs->sfjPostKickHopCount++;
+			bs->sfjBackward = qtrue;
+		}
 		if ((!enemyClient || enemyDistance >= BOT_SFJ_NAV_ENEMY_GUARD || routeRetreat || carryingFlag) &&
 			BotSFJ_RecoverGroundCorridor(bs, ps, effectiveDirection, routeDirection, routeDestination))
 		{
@@ -14194,16 +14199,27 @@ static void BotSFJ_ApplyRouteWallRun(bot_state_t *bs, bot_input_t *bi, int time)
 				ps->legsAnim != BOTH_JUMP1 && ps->legsAnim != BOTH_INAIR1))
 			return;
 		route = &g_botSfjTrackRoutes[bs->sfjRoute - 1];
+		{
+			int bestScore = -1;
 		for (i = 0; i < route->wallRunCount; i++)
 		{
 			const bot_sfj_replay_wallrun_t *candidate = &route->wallRun[i];
+			int score;
 
 			if ((bs->sfjRouteWallDone & (1 << i)) || candidate->node < bs->sfjRouteNode - 1 ||
 				candidate->node > bs->sfjRouteNode || !BotSFJ_RouteWallRunInReach(ps->origin, candidate))
 				continue;
-			run = candidate;
-			bs->sfjRouteWallIndex = i;
-			break;
+			score = BotSFJ_VerticalWallRunPriority(
+				bs->sfjIntent == BOT_SFJ_INTENT_RETREAT,
+				candidate->node + 1 < route->nodeCount,
+				candidate->inferred, candidate->exitKind);
+			if (score > bestScore)
+			{
+				bestScore = score;
+				run = candidate;
+				bs->sfjRouteWallIndex = i;
+			}
+		}
 		}
 		if (!run)
 			return;
@@ -21105,6 +21121,7 @@ static void NewBotAI_TrackForceReactions(bot_state_t *bs)
 		bs->postKickHandledFor = bs->lastFlipkickAttemptTime;
 		bs->postKickLandTime = level.time;
 		bs->postKickPullPending = qtrue;
+		bs->sfjPostKickHopCount = 0;
 		VectorSubtract(bs->currentEnemy->r.currentOrigin, bs->cur_ps.origin, toEnemy);
 		if (NewBotAI_SaberSafeFootwork(bs, bs->cur_ps.origin, vectoyaw(toEnemy), -1, 0, 0))
 			bs->postKickEscapeUntil = level.time + NEWBOTAI_POSTKICK_ESCAPE_MS;
@@ -31839,7 +31856,7 @@ static qboolean NewBotAI_RunPPK(bot_state_t *bs)
 		return qfalse;
 	}
 
-	if (bs->ppkRetryAt > level.time || ps->fd.forcePower < 55 ||
+	if (	bs->ppkRetryAt > level.time || ps->fd.forcePower < 55 ||
 		bs->frame_Enemy_Len <= NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE ||
 		ps->powerups[PW_DISINT_4] > level.time || ps->fd.forceButtonNeedRelease ||
 		ps->forceHandExtend != HANDEXTEND_NONE ||
@@ -31849,7 +31866,7 @@ static qboolean NewBotAI_RunPPK(bot_state_t *bs)
 		!WP_ForcePowerUsable(self, FP_PULL) || !NewBotAI_CanUseForcePowerNow(bs, FP_PULL))
 		return qfalse;
 
-	bs->ppkRetryAt = level.time + 3000;
+	bs->ppkRetryAt = level.time + 2200;
 	pullBonus = G_BotLearnPPKBonus(self, enemy, BOTLEARN_TOK_PULL, 0, bs->settings.skill);
 	pushBonus = G_BotLearnPPKBonus(self, enemy, BOTLEARN_TOK_PUSH, 0, bs->settings.skill);
 	bonus = G_BotLearnPPKBonus(self, enemy, BOTLEARN_TOK_PULL, 1, bs->settings.skill);

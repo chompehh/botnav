@@ -3020,7 +3020,7 @@ static inline int NewBotAI_PPKChance(float aggression, float pkBias, float ptkBi
 	int chance = 5 + (int)(aggression * 12.0f) + (int)(pkBias * 0.3f) +
 		(int)(ptkBias * 0.15f) + antiDrain / 4 + (finisher ? 20 : 0);
 	if (chance < 0) return 0;
-	if (chance > 75) return 75;
+	if (chance > 85) return 85;
 	return chance;
 }
 

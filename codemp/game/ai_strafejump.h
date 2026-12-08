@@ -4049,7 +4049,28 @@ static inline int BotSFJ_RouteSoakEnabled(int mode, int humanConnected, int huma
 
 static inline int BotSFJ_PostKickRetreatWindow(int elapsedMs, int sameEnemy, int laterHit)
 {
-	return sameEnemy && !laterHit && elapsedMs >= 0 && elapsedMs <= 1200;
+	return sameEnemy && !laterHit && elapsedMs >= 0 && elapsedMs <= 1600;
+}
+
+/* A post-kick escape may improvise two backward hops only when no route is available.
+ * Ledge, liquid and nodrop hazards remain authoritative in the caller's arc checks. */
+static inline int BotSFJ_PostKickFallbackHopAllowed(int postKick, int grounded,
+	int hasRoute, int hopsUsed, int hasHazard)
+{
+	return postKick && grounded && !hasRoute && hopsUsed < 2 && !hasHazard;
+}
+
+/* Recorded vertical runs are worth more for escape and route connection than an
+ * inferred side run. The caller still revalidates reach, wall and exit safety. */
+static inline int BotSFJ_VerticalWallRunPriority(int retreat, int routeConnection,
+	int inferred, int exitKind)
+{
+	int score = inferred ? 20 : 55;
+
+	score += retreat ? 90 : 30;
+	score += routeConnection ? 70 : 0;
+	score += exitKind == 1 ? 15 : exitKind == 2 ? 10 : 0;
+	return score;
 }
 
 static inline int BotNav_DuelRouteCombatTravel(int ffaDuelMode, int combatTravel)

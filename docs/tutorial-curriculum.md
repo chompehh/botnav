@@ -1,5 +1,10 @@
 # Duel tutorial curriculum
 
+Current revision: Full Force duel coaching is organized into foundation (B),
+advanced decision-making (A), and registered-session evidence (C). Shade's
+manual supplied the progression and language for meta-game concepts; mechanics
+and availability remain checked against this mod.
+
 `bot_tutorial 1` and `2` enable coaching globally (private and public);
 `-1` and `-2` offer the same modes by individual opt-in, and `0` sends no
 automatic prompts or coaching. In opt-in modes, new guests are prompted after

@@ -3551,8 +3551,8 @@ static void G_UpdateTutorialWelcome(gentity_t *player)
 			return;
 		}
 		G_Say(speaker, player, SAY_TELL, continuing ?
-			"Would you like to continue the duel tutorial? Type yes or no, or use /yes or /no." :
-			"Would you like to begin the duel tutorial? Type yes or no, or use /yes or /no.");
+			"Would you like to continue the Full Force duel tutorial? Type yes or no, or use /yes or /no." :
+			"Would you like to begin the Full Force duel tutorial? Type yes or no, or use /yes or /no.");
 		session->welcomePrompted = 1;
 		session->welcomePromptPending = 1;
 		session->welcomePromptExpireTime = level.time + 45000;
