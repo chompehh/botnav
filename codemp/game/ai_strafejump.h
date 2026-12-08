@@ -829,10 +829,9 @@ static inline int BotSFJ_DefensiveRouteEscape(float aggression, int enemy,
 		distance >= startDistance;
 }
 
-static inline int BotSFJ_BackwardRouteEscape(int retreat, int saberOnly, int enabled,
-	int kickRecoil)
+static inline int BotSFJ_BackwardRouteEscape(int retreat, int enabled)
 {
-	return retreat && (!saberOnly || kickRecoil) && enabled;
+	return retreat && enabled;
 }
 
 /* Multi-source Dijkstra: seeds are safe approaches, edges are safe connectors.
@@ -1577,6 +1576,20 @@ static inline int BotSFJ_BackwardTargetView(float wishYaw, float targetYaw, int 
 		return 0;
 	*forward = -candidateForward[best];
 	*right = -candidateRight[best];
+	*viewYaw = BotSFJ_ViewYawForAxes(wishYaw, *forward, *right);
+	return 1;
+}
+
+/* Side-only input preserves the safe escape wish while looking across it.
+ * Off-axis routes keep the normal inverse-key controller, not an unsafe detour. */
+static inline int BotSFJ_RetreatCircleView(float wishYaw, float targetYaw, int side,
+	int *forward, int *right, float *viewYaw)
+{
+	if (!isfinite(wishYaw) || !isfinite(targetYaw) ||
+		fabsf(BotSFJ_AngleDelta(wishYaw, targetYaw)) < 160.0f)
+		return 0;
+	*forward = 0;
+	*right = side < 0 ? -127 : 127;
 	*viewYaw = BotSFJ_ViewYawForAxes(wishYaw, *forward, *right);
 	return 1;
 }

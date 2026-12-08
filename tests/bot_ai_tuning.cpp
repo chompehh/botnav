@@ -4615,13 +4615,9 @@ BOOST_AUTO_TEST_CASE( defensive_routes_escape_backwards_without_overriding_flag_
 	BOOST_CHECK( !BotSFJ_DefensiveRouteEscape( -1, 0, 0, 500, 300 ) );
 	BOOST_CHECK( !BotSFJ_DefensiveRouteEscape( -1, 1, 1, 500, 300 ) );
 	BOOST_CHECK( !BotSFJ_DefensiveRouteEscape( -1, 1, 0, 200, 300 ) );
-	BOOST_CHECK( BotSFJ_BackwardRouteEscape( 1, 0, 1, 0 ) );
-	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 0, 0, 1, 0 ) );
-	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 1, 1, 0 ) );
-	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 0, 0, 0 ) );
-	BOOST_CHECK( BotSFJ_BackwardRouteEscape( 1, 1, 1, 1 ) );
-	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 1, 0, 1 ) );
-	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 0, 1, 1, 1 ) );
+	BOOST_CHECK( BotSFJ_BackwardRouteEscape( 1, 1 ) );
+	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 0, 1 ) );
+	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 0 ) );
 }
 
 BOOST_AUTO_TEST_CASE( route_failures_are_contextual_and_retries_are_bounded )
@@ -5103,10 +5099,9 @@ BOOST_AUTO_TEST_CASE( recorded_route_actual_performance_beats_recorded_speed_alo
 
 BOOST_AUTO_TEST_CASE( backward_boolean_always_applies_to_eligible_retreats )
 {
-	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 0, 0, 0 ) );
-	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 1, 1, 0 ) );
+	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 0 ) );
 	for (int attempt = 0; attempt < 100; ++attempt)
-		BOOST_CHECK( BotSFJ_BackwardRouteEscape( 1, 0, 1, 0 ) );
+		BOOST_CHECK( BotSFJ_BackwardRouteEscape( 1, 1 ) );
 }
 
 BOOST_AUTO_TEST_CASE( retreat_routes_prioritize_enemy_separation_over_route_length )
@@ -5653,6 +5648,41 @@ BOOST_AUTO_TEST_CASE( backward_circle_start_uses_inverse_diagonal_while_facing_t
 	BOOST_CHECK_EQUAL( BotSFJ_CircleWishYaw( 0.0f, 1, 0, 0 ), -30.0f );
 	BOOST_CHECK_EQUAL( BotSFJ_CircleWishYaw( 0.0f, -1, 0, 0 ), 30.0f );
 	BOOST_CHECK_EQUAL( BotSFJ_CircleWishYaw( 0.0f, 1, 120, 0 ), 0.0f );
+}
+
+BOOST_AUTO_TEST_CASE( retreat_circle_launch_uses_side_only_input_across_the_opponent )
+{
+	for (int yaw = 0; yaw < 360; yaw += 15)
+	{
+		for (int side = -1; side <= 1; side += 2)
+		{
+			for (int offset = -20; offset <= 20; offset += 5)
+			{
+				const float wish = (float)yaw + 180.0f + offset;
+				int forward = -127, right = 0;
+				float view = 0.0f;
+				BOOST_REQUIRE( BotSFJ_RetreatCircleView(wish, (float)yaw, side,
+					&forward, &right, &view) );
+				BOOST_CHECK_EQUAL( forward, 0 );
+				BOOST_CHECK_EQUAL( right, side < 0 ? -127 : 127 );
+				BOOST_CHECK_SMALL( BotSFJ_AngleDelta(
+					BotSFJ_WorldWishYaw(view, forward, right), wish), 0.001f );
+				const float angle = fabsf(BotSFJ_AngleDelta(view, (float)yaw));
+				BOOST_CHECK_GE( angle, 70.0f );
+				BOOST_CHECK_LE( angle, 110.0f );
+				if (!offset)
+					BOOST_CHECK_CLOSE( angle, 90.0f, 0.001f );
+			}
+		}
+	}
+	/* An angled connector or an approach must not be redirected just to get the pose. */
+	int forward = -127, right = 127;
+	float view = 45.0f;
+	BOOST_CHECK( !BotSFJ_RetreatCircleView(0.0f, 0.0f, 1, &forward, &right, &view) );
+	BOOST_CHECK( !BotSFJ_RetreatCircleView(130.0f, 0.0f, 1, &forward, &right, &view) );
+	BOOST_CHECK_EQUAL( forward, -127 );
+	BOOST_CHECK_EQUAL( right, 127 );
+	BOOST_CHECK_EQUAL( view, 45.0f );
 }
 
 BOOST_AUTO_TEST_CASE( human_wish_offset_is_wider_than_optimum_and_capped )

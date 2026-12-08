@@ -12830,10 +12830,9 @@ static void BotSFJ_ResumeRoute(bot_state_t *bs)
 }
 
 /* Whether an escape strafe could be done backwards (facing the enemy) at all. */
-static qboolean BotSFJ_EscapeBackwardAvailable(bot_state_t *bs)
+static qboolean BotSFJ_EscapeBackwardAvailable(void)
 {
-	return BotSFJ_BackwardRouteEscape(1, NewBotAI_IsSaberOnlyDuel(bs),
-		bot_strafes_backwards.integer, BotSFJ_PostKickRetreat(bs)) ? qtrue : qfalse;
+	return BotSFJ_BackwardRouteEscape(1, bot_strafes_backwards.integer) ? qtrue : qfalse;
 }
 
 /*
@@ -13303,7 +13302,7 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 		{
 			bs->sfjIntent = routeRetreat ? BOT_SFJ_INTENT_RETREAT : BOT_SFJ_INTENT_NAVIGATION;
 			bs->sfjBackward = BotSFJ_BackwardRouteEscape(routeRetreat,
-				NewBotAI_IsSaberOnlyDuel(bs), bot_strafes_backwards.integer, postKick);
+				bot_strafes_backwards.integer);
 			VectorCopy(routeDirection, bs->sfjIntentDirection);
 			VectorCopy(routeDestination, bs->sfjIntentDestination);
 			bs->sfjIntentTime = level.time;
@@ -13353,7 +13352,7 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 			enemyDistance >= BotSFJ_EscapeStartDistance(minStrafe))
 		{
 			/* Gun bots aim at the enemy through the escape, so they never turn away. */
-			if (!BotSFJ_EscapeFacingAllows(BotSFJ_EscapeBackwardAvailable(bs) ||
+			if (!BotSFJ_EscapeFacingAllows(BotSFJ_EscapeBackwardAvailable() ||
 				BotCombat_GunMoveFire(bs),
 				bs->frame_Enemy_Vis, enemyDistance, minStrafe))
 			{
@@ -13383,8 +13382,7 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 			bs->sfjIntent : BOT_SFJ_INTENT_NAVIGATION;
 	if (ps->groundEntityNum != ENTITYNUM_NONE)
 		bs->sfjBackward = BotSFJ_BackwardRouteEscape(purpose == BOT_SFJ_INTENT_RETREAT,
-			NewBotAI_IsSaberOnlyDuel(bs),
-			bot_strafes_backwards.integer, postKick);
+			bot_strafes_backwards.integer);
 	if (bs->sfjRouteApproach || bs->sfjWalking)
 	{
 		bs->sfjIntent = purpose;
@@ -13507,7 +13505,7 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 		}
 		bs->sfjNextStartTime = 0;
 		bs->sfjBackward = BotSFJ_BackwardRouteEscape(purpose == BOT_SFJ_INTENT_RETREAT,
-			NewBotAI_IsSaberOnlyDuel(bs), bot_strafes_backwards.integer, postKick) ? qtrue : qfalse;
+			bot_strafes_backwards.integer) ? qtrue : qfalse;
 		/* Close to a visible enemy an escape is only allowed facing it (backward circle jump). */
 		if (purpose == BOT_SFJ_INTENT_RETREAT && !bs->sfjBackward &&
 			!BotSFJ_EscapeFacingAllows(0, bs->frame_Enemy_Vis, enemyDistance, minStrafe))
@@ -13571,6 +13569,7 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 	float commandYaw;
 	float horizontalSpeed;
 	qboolean circleJump;
+	qboolean sidewaysLaunch = qfalse;
 	int commandMsec;
 	int sliceMsec;
 	int forwardMove;
@@ -14066,7 +14065,17 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 	if (backward)
 		BotSFJ_BackwardAxes(&forwardMove, &rightMove);
 	targetView = BotSFJ_ViewYawForAxes(commandYaw, forwardMove, rightMove);
-	if (backward && !routeCommitted && !BotNav_ShouldHoldCombat(bs) && !BotSFJ_BackwardTargetView(commandYaw, escapeTargetYaw,
+	if (backward && grounded && bs->currentEnemy && bs->currentEnemy->client &&
+		(circleJump || BotSFJ_JumpPressed(bs->sfjPhase, grounded)))
+	{
+		const float launchYaw = circleJump ? commandYaw : routeYaw;
+
+		sidewaysLaunch = BotSFJ_RetreatCircleView(launchYaw, escapeTargetYaw,
+			bs->sfjStrafeSide, &forwardMove, &rightMove, &targetView) ? qtrue : qfalse;
+		if (sidewaysLaunch)
+			commandYaw = launchYaw;
+	}
+	if (backward && !sidewaysLaunch && !routeCommitted && !BotNav_ShouldHoldCombat(bs) && !BotSFJ_BackwardTargetView(commandYaw, escapeTargetYaw,
 		bs->sfjStrafeSide, bs->sfjStrafeOnly, &forwardMove, &rightMove, &targetView))
 	{
 		BotSFJ_Reject(bs, "backward escape cannot keep target in view along safe hop");
@@ -14167,7 +14176,7 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 	if (!bs->sfjOwnsInput || !bs->sfjViewTime || time < bs->sfjViewTime ||
 		time - bs->sfjViewTime > 250)
 		bs->sfjViewYaw = ps->viewangles[YAW];
-	yawRate = replaying ? 0.0f : BotSFJ_ViewYawRate(bs->settings.skill, grounded || circleJump,
+	yawRate = replaying || sidewaysLaunch ? 0.0f : BotSFJ_ViewYawRate(bs->settings.skill, grounded || circleJump,
 		bs->sfjAirSince ? time - bs->sfjAirSince : 0, hopStyle.takeoffRate, hopStyle.airRate);
 	if (yawRate > 0.0f)
 	{
@@ -14205,7 +14214,7 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 		candidate.actionflags |= ACTION_MOVELEFT;
 	else if (rightMove > 0)
 		candidate.actionflags |= ACTION_MOVERIGHT;
-	routeCombatAim = (routeCommitted || BotCombat_GunMoveFire(bs)) && !holdCombat &&
+	routeCombatAim = !sidewaysLaunch && (routeCommitted || BotCombat_GunMoveFire(bs)) && !holdCombat &&
 		bs->currentEnemy && bs->currentEnemy->client && bs->frame_Enemy_Vis ? qtrue : qfalse;
 	if (routeCombatAim)
 	{

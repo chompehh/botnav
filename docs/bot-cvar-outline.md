@@ -252,7 +252,7 @@ Tracked full-force duels separately aggregate observed push/pull → pull → ki
 | `bot_strafe_wallmargin` | `32` | Endpoint setback from walls for direct enemy corridors, units, clamped 0–128. Lower values allow closer approaches without shrinking the collision hull or disabling wall-slide prediction. |
 | `bot_strafe_tolerance` | `80` | Horizontal waypoint/recorded-node acceptance and landing-corridor tolerance, units, clamped 16–256. Nodes mark progress rather than requiring exact touchdown; grounded height and lateral checks prevent unrelated nodes being skipped. |
 | `bot_strafe_loosen` | `1` | `1` relaxes non-hazard strafe-jump checks so bots commit to chains: waypoint lookahead allows 64-unit rises per link and 96 units overall, a 96-unit minimum grounded corridor, a temporarily hidden current waypoint, step-ups onto stairs/ramps in the arc simulation, takeoff from and landing on solid brush entities, bumping players, and pauses (instead of aborting) a running chain during a roll. Navigation crouch is held off while a chain owns input and for 300 ms after strafe input at speed, so it cannot turn into a roll. Hazard, `trigger_hurt`, lava, slime, no-drop, fall-damage and route-endpoint checks are unchanged. `0` restores the strict limits (32/64-unit rises, 160-unit corridor, world-only contacts, roll aborts). Compare with `strafeJumpStats`. |
-| `bot_strafes_backwards` | `1` | Master switch for backwards strafe escapes outside saber-only play, also allowing a flipkick-recoil escape in saber-only duels. Eligible retreats initiate a backwards circle jump with S + inverse strafe and continue inverse strafe-jumping, including recorded routes, rather than selecting a random subset. The backwards ground sweep is limited to 15 degrees before takeoff. The controller keeps the target within 60 degrees of view yaw (last seen position when hidden), changing inverse key style without changing the validated world-space wish direction. Ground approaches face the target. A hop that cannot preserve both target-facing and safe movement yields to normal navigation/combat. Close visible-enemy escapes remain disallowed when backwards movement is disabled. Flag carriers retain their scoring-base goal. |
+| `bot_strafes_backwards` | `1` | Master switch for backwards/sideways strafe escapes, including saber-only duels. Eligible retreats use a sideways circle launch when the safe route points within 20 degrees of directly away from the opponent: A/D without W/S, viewing approximately 90 degrees from the opponent. Ground preparation keeps the existing 15-degree wish sweep; takeoff uses the validated route heading. Off-axis routes retain inverse-key movement instead of changing the safe path to achieve a pose. After takeoff the normal inverse strafe controller and 60-degree target-view cone resume; only the grounded sideways launch permits 70-110 degrees. Ground approaches face the target. Close visible-enemy escapes remain disallowed when backwards movement is disabled. Flag carriers retain their scoring-base goal. |
 | `bot_footing` | `1` | Final movement smoother. When separate subsystems queue opposite forward/back or left/right moves within 150–250 ms (shorter for higher skill), the reversal becomes a stop until the hold has passed, and crouch/walk cannot be re-pressed within the same hold after release. Stopping is always immediate. Strafe-jump chains, flipkicks, gripkick, pullkick jumps, rolls, knockdowns and swing dodges are exempt. The drain/retreat lateral step now holds one trace-checked side for 1.2–2.4 s instead of flipping every 1.5 s. `0` disables. |
 | `bot_footing_debug` | `0` | `1` prints each bot's deferred direction reversals per second, to measure leg twitching. |
 | `bot_strafe_nodetimeout` | `5000` | Recorded-route node progress timeout, milliseconds, clamped 1000–15000. Increase for longer or slower segments; stalled routes still fall back to normal navigation. |
@@ -284,6 +284,44 @@ Tracked full-force duels separately aggregate observed push/pull → pull → ki
 Recorded human routes are considered before improvised waypoint corridors. Circle starts can be approached from up to 3,072 units away along a swept, floor-checked path, even when a legacy waypoint is closer or points elsewhere; mid-route joins still require forward alignment. Routes can cross fatal drops: a validated jump is checked along its flight path and at its landing, not against empty ground underneath. With `bot_strafe_trusthuman 1`, trusted recorded hops also retain input through circle preparation and landing-release/rejump transitions when prediction sees a ledge or hazard. Ordinary grounded approaches, walking connections, improvised jumps and untrusted hops retain all checks; required mover interactions remain barriers. Ordinary walking treats a wall or a small ledge riser ahead as an obstacle, not a pit: the floor is probed where the bot can actually reach, so it keeps walking (and jumping obstacles) instead of freezing.
 
 On detecting a ledge before acquiring a route, navigation gives recorded circle-start discovery a chance before starting ledge recovery. Only a trusted, ready-to-start hop can bypass that recovery; discovering a walking approach does not authorize crossing a gap.
+
+### Sideways retreat circle jumps
+
+The escape controller previously forced inverse-diagonal input during circle preparation and kept the enemy inside a 60-degree view cone. That prevented the side-only, approximately 90-degree launch used by humans. The ground preparation and takeoff now use side-only input when the validated escape wish points nearly directly away from the enemy. This includes saber-only retreats, not just flipkick recoil. The view/key transformation preserves the world-space wish exactly; it does not rotate the route, invent a landing, bypass a hazard check or add a new getup escape. Recorded-route combat aiming cannot overwrite the launch view. Airborne continuation retains the existing controller.
+
+A targeted sample from the `Dueltracks` release joined the base and part-40 event attachments with the base and part-8 geometry attachments (local aliases `events.csv`, `events40.csv`, `geometry.csv`, `geometry8.csv`). Among matched player-commanded takeoffs with **own** horizontal velocity away from the opponent above 100 u/s, humans had 164 jumps: 74 included strafe input, 64 were side-only, 23 viewed the opponent from 70-110 degrees, and 15 combined side-only input with that angle. The four matched bot retreat jumps had none of these features. This supports adding the launch style, not claiming it is universal or proving a success-rate advantage; the bot sample is particularly small. Reproduce the counts using DuckDB in that CSV directory:
+
+```sql
+CREATE VIEW e AS SELECT * FROM read_csv_auto('events*.csv',
+  all_varchar=true, union_by_name=true);
+CREATE VIEW g AS SELECT * FROM read_csv_auto('geometry*.csv',
+  all_varchar=true, union_by_name=true);
+WITH movement AS (
+  SELECT e.participant_kind::int AS kind,
+    e.forwardmove::int AS f, e.rightmove::int AS r,
+    g.self_yaw::float AS yaw,
+    degrees(atan2(g.enemy_y::float-g.self_y::float,
+      g.enemy_x::float-g.self_x::float)) AS bearing,
+    ((g.self_x::float-g.enemy_x::float)*g.self_vx::float+
+     (g.self_y::float-g.enemy_y::float)*g.self_vy::float) /
+    nullif(sqrt(pow(g.self_x::float-g.enemy_x::float,2)+
+      pow(g.self_y::float-g.enemy_y::float,2)),0) AS away
+  FROM e JOIN g USING(parent_id,participant_key,event_index)
+  WHERE e.event_type='air' AND e.note='jump' AND e.upmove::int>0
+), retreats AS (
+  SELECT *, abs(degrees(atan2(sin(radians(yaw-bearing)),
+    cos(radians(yaw-bearing))))) AS angle
+  FROM movement WHERE away>100
+)
+SELECT CASE WHEN kind=0 THEN 'bot' ELSE 'human' END AS player,
+  count(*) AS jumps,
+  count(*) FILTER(WHERE r<>0) AS strafe,
+  count(*) FILTER(WHERE f=0 AND r<>0) AS side_only,
+  count(*) FILTER(WHERE angle BETWEEN 70 AND 110) AS near_90,
+  count(*) FILTER(WHERE f=0 AND r<>0 AND angle BETWEEN 70 AND 110)
+    AS side_only_near_90
+FROM retreats GROUP BY ALL ORDER BY player;
+```
 
 ### Flag final links, carrier commitment and chain learning
 
