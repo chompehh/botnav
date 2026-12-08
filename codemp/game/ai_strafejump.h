@@ -829,9 +829,10 @@ static inline int BotSFJ_DefensiveRouteEscape(float aggression, int enemy,
 		distance >= startDistance;
 }
 
-static inline int BotSFJ_BackwardRouteEscape(int retreat, int saberOnly, int enabled)
+static inline int BotSFJ_BackwardRouteEscape(int retreat, int saberOnly, int enabled,
+	int kickRecoil)
 {
-	return retreat && !saberOnly && enabled;
+	return retreat && (!saberOnly || kickRecoil) && enabled;
 }
 
 /* Multi-source Dijkstra: seeds are safe approaches, edges are safe connectors.
@@ -4113,28 +4114,19 @@ static inline int BotSFJ_PostKickRetreatWindow(int elapsedMs, int sameEnemy, int
 	return sameEnemy && !laterHit && elapsedMs >= 0 && elapsedMs <= 1600;
 }
 
-/* A knockdown can outlast the 1.6s window, so the escape also runs for 900ms
- * after getting up, as long as the kick was under 4s ago. recoveredMs < 0 means
- * still down or no recovery seen. */
-static inline int BotSFJ_PostKickRetreatWindowEx(int elapsedMs, int recoveredMs,
-	int sameEnemy, int laterHit)
+static inline int BotSFJ_PostKickRecoilObserved(int elapsedMs, int airborne,
+	int knockedDown, float outwardSpeed)
 {
-	return BotSFJ_PostKickRetreatWindow(elapsedMs, sameEnemy, laterHit) ||
-		(sameEnemy && !laterHit && elapsedMs >= 0 && elapsedMs <= 4000 &&
-		 recoveredMs >= 0 && recoveredMs <= 900);
+	return elapsedMs >= 0 && elapsedMs <= 400 && airborne && !knockedDown &&
+		isfinite(outwardSpeed) && outwardSpeed >= 80.0f;
 }
 
-/* Any getup or landing from a knockdown: escape along a route unless the bot is
- * aggressive and not behind on health, or the opponent is open to punishment. */
-static inline int BotSFJ_LandingEscapeWanted(int recoveredMs, float distance,
-	float aggression, int healthDelta, int enemyOpen)
+/* Retain the airborne plan through the first landing commands, not a getup. */
+static inline int BotSFJ_PostKickRecoilEscape(int elapsedMs, int sinceAirborneMs,
+	int sameEnemy, int laterHit, int knockedDown)
 {
-	if (recoveredMs < 0 || recoveredMs > 900 || enemyOpen || !isfinite(distance) ||
-		distance > 600.0f)
-		return 0;
-	if (!isfinite(aggression))
-		aggression = 0.0f;
-	return aggression < 0.35f || healthDelta < 0;
+	return BotSFJ_PostKickRetreatWindow(elapsedMs, sameEnemy, laterHit) &&
+		!knockedDown && sinceAirborneMs >= 0 && sinceAirborneMs <= 300;
 }
 
 /* A post-kick escape may improvise two backward hops only when no route is available.

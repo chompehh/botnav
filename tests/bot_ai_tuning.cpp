@@ -4615,10 +4615,13 @@ BOOST_AUTO_TEST_CASE( defensive_routes_escape_backwards_without_overriding_flag_
 	BOOST_CHECK( !BotSFJ_DefensiveRouteEscape( -1, 0, 0, 500, 300 ) );
 	BOOST_CHECK( !BotSFJ_DefensiveRouteEscape( -1, 1, 1, 500, 300 ) );
 	BOOST_CHECK( !BotSFJ_DefensiveRouteEscape( -1, 1, 0, 200, 300 ) );
-	BOOST_CHECK( BotSFJ_BackwardRouteEscape( 1, 0, 1 ) );
-	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 0, 0, 1 ) );
-	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 1, 1 ) );
-	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 0, 0 ) );
+	BOOST_CHECK( BotSFJ_BackwardRouteEscape( 1, 0, 1, 0 ) );
+	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 0, 0, 1, 0 ) );
+	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 1, 1, 0 ) );
+	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 0, 0, 0 ) );
+	BOOST_CHECK( BotSFJ_BackwardRouteEscape( 1, 1, 1, 1 ) );
+	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 1, 0, 1 ) );
+	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 0, 1, 1, 1 ) );
 }
 
 BOOST_AUTO_TEST_CASE( route_failures_are_contextual_and_retries_are_bounded )
@@ -5100,10 +5103,10 @@ BOOST_AUTO_TEST_CASE( recorded_route_actual_performance_beats_recorded_speed_alo
 
 BOOST_AUTO_TEST_CASE( backward_boolean_always_applies_to_eligible_retreats )
 {
-	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 0, 0 ) );
-	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 1, 1 ) );
+	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 0, 0, 0 ) );
+	BOOST_CHECK( !BotSFJ_BackwardRouteEscape( 1, 1, 1, 0 ) );
 	for (int attempt = 0; attempt < 100; ++attempt)
-		BOOST_CHECK( BotSFJ_BackwardRouteEscape( 1, 0, 1 ) );
+		BOOST_CHECK( BotSFJ_BackwardRouteEscape( 1, 0, 1, 0 ) );
 }
 
 BOOST_AUTO_TEST_CASE( retreat_routes_prioritize_enemy_separation_over_route_length )
@@ -7219,27 +7222,28 @@ BOOST_AUTO_TEST_CASE( negative_percent_biases_reduce_below_the_old_floor )
 	BOOST_CHECK_EQUAL( NewBotAI_PreferenceBonus(40, 0, -500.0f, 0.0f, 0), 0 );
 }
 
-BOOST_AUTO_TEST_CASE( duel_pursuit_and_landing_escape_start_without_hesitation )
+BOOST_AUTO_TEST_CASE( flipkick_recoil_prepares_a_landing_escape_not_a_getup_escape )
 {
-	/* Kick escape: the 1.6s window still works, and a long knockdown extends it
-	 * for 900ms after getting up while the kick is under 4s old. */
-	BOOST_CHECK( BotSFJ_PostKickRetreatWindowEx( 1200, -1, 1, 0 ) );
-	BOOST_CHECK( !BotSFJ_PostKickRetreatWindowEx( 2500, -1, 1, 0 ) );
-	BOOST_CHECK( BotSFJ_PostKickRetreatWindowEx( 2500, 400, 1, 0 ) );
-	BOOST_CHECK( !BotSFJ_PostKickRetreatWindowEx( 2500, 1000, 1, 0 ) );
-	BOOST_CHECK( !BotSFJ_PostKickRetreatWindowEx( 4100, 100, 1, 0 ) );
-	BOOST_CHECK( !BotSFJ_PostKickRetreatWindowEx( 2500, 400, 1, 1 ) );
+	BOOST_CHECK( BotSFJ_PostKickRecoilObserved( 100, 1, 0, 250.0f ) );
+	BOOST_CHECK( !BotSFJ_PostKickRecoilObserved( 100, 0, 0, 250.0f ) );
+	BOOST_CHECK( !BotSFJ_PostKickRecoilObserved( 100, 1, 1, 250.0f ) );
+	BOOST_CHECK( !BotSFJ_PostKickRecoilObserved( 100, 1, 0, -250.0f ) );
+	BOOST_CHECK( !BotSFJ_PostKickRecoilObserved( 401, 1, 0, 250.0f ) );
+	BOOST_CHECK( !BotSFJ_PostKickRecoilObserved( -1, 1, 0, 250.0f ) );
 
-	/* Landing escape: neutral bots run, aggressive bots stay unless behind on health,
-	 * and nobody runs from an opening or a distant opponent. */
-	BOOST_CHECK( BotSFJ_LandingEscapeWanted( 200, 300.0f, 0.0f, 0, 0 ) );
-	BOOST_CHECK( !BotSFJ_LandingEscapeWanted( 200, 300.0f, 0.6f, 10, 0 ) );
-	BOOST_CHECK( BotSFJ_LandingEscapeWanted( 200, 300.0f, 0.6f, -10, 0 ) );
-	BOOST_CHECK( !BotSFJ_LandingEscapeWanted( 200, 300.0f, 0.0f, 0, 1 ) );
-	BOOST_CHECK( !BotSFJ_LandingEscapeWanted( -1, 300.0f, 0.0f, 0, 0 ) );
-	BOOST_CHECK( !BotSFJ_LandingEscapeWanted( 1000, 300.0f, 0.0f, 0, 0 ) );
-	BOOST_CHECK( !BotSFJ_LandingEscapeWanted( 200, 700.0f, 0.0f, 0, 0 ) );
+	BOOST_CHECK( BotSFJ_PostKickRecoilEscape( 800, 0, 1, 0, 0 ) );
+	BOOST_CHECK( BotSFJ_PostKickRecoilEscape( 850, 50, 1, 0, 0 ) );
+	BOOST_CHECK( BotSFJ_PostKickRecoilEscape( 1100, 300, 1, 0, 0 ) );
+	BOOST_CHECK( !BotSFJ_PostKickRecoilEscape( 1101, 301, 1, 0, 0 ) );
+	BOOST_CHECK( !BotSFJ_PostKickRecoilEscape( 2500, 50, 1, 0, 0 ) );
+	BOOST_CHECK( !BotSFJ_PostKickRecoilEscape( 850, -1, 1, 0, 0 ) );
+	BOOST_CHECK( !BotSFJ_PostKickRecoilEscape( 850, 50, 0, 0, 0 ) );
+	BOOST_CHECK( !BotSFJ_PostKickRecoilEscape( 850, 50, 1, 1, 0 ) );
+	BOOST_CHECK( !BotSFJ_PostKickRecoilEscape( 850, 50, 1, 0, 1 ) );
+}
 
+BOOST_AUTO_TEST_CASE( duel_pursuit_starts_sooner_with_aggression_and_advantage )
+{
 	/* Pursuit start: 0 keeps bot_minstrafe, aggression only shortens it with an advantage. */
 	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, 0.0f, 1 ), 320.0f, 0.01f );
 	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, 0.5f, 1 ), 240.0f, 0.01f );
@@ -7257,22 +7261,41 @@ BOOST_AUTO_TEST_CASE( duel_pursuit_and_landing_escape_start_without_hesitation )
 	BOOST_CHECK( !BotSFJ_OpponentEscaping( 300.0f, 240.0f, 300.0f, 200.0f ) );
 }
 
-BOOST_AUTO_TEST_CASE( saber_throw_guard_break_waits_for_the_saber_to_arrive )
+BOOST_AUTO_TEST_CASE( saber_throw_guard_break_leads_contact_by_at_least_100ms )
 {
-	/* Not before 230ms, and never while the saber is still far from the target. */
-	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( 200, 64.0f, 64.0f, 0, 1 ) );
-	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( 600, 300.0f, 64.0f, 1, 1 ) );
-	/* Guarded target: the saber must be behind, or about to connect. */
-	BOOST_CHECK( NewBotAI_SaberThrowBreakDue( 600, 150.0f, 48.0f, 0, 1 ) );
-	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( 600, 150.0f, -48.0f, 1, 1 ) );
-	BOOST_CHECK( NewBotAI_SaberThrowBreakDue( 600, 100.0f, -48.0f, 1, 1 ) );
-	/* Exposed target: any close saber. */
-	BOOST_CHECK( NewBotAI_SaberThrowBreakDue( 300, 180.0f, -100.0f, 0, 0 ) );
+	const float position[3] = {200.0f, 0.0f, 0.0f};
+	const float approaching[3] = {-1000.0f, 0.0f, 0.0f};
+	const float fast[3] = {-2000.0f, 0.0f, 0.0f};
+	const float separating[3] = {1000.0f, 0.0f, 0.0f};
+	const float still[3] = {0.0f, 0.0f, 0.0f};
+	const float missing[3] = {200.0f, 60.0f, 0.0f};
+	const float grazing[3] = {200.0f, 40.0f, 0.0f};
+	const float inside[3] = {40.0f, 0.0f, 0.0f};
+	const float movingTarget[3] = {-800.0f, 0.0f, 0.0f};
+	const float contact = NewBotAI_SaberThrowContactMs(position, approaching);
 
-	BOOST_CHECK( NewBotAI_SaberThrowBreakActive( 1000, 1000 ) );
-	BOOST_CHECK( NewBotAI_SaberThrowBreakActive( 1000, 1199 ) );
-	BOOST_CHECK( !NewBotAI_SaberThrowBreakActive( 1000, 1200 ) );
-	BOOST_CHECK( !NewBotAI_SaberThrowBreakActive( 0, 100 ) );
+	BOOST_CHECK_CLOSE( contact, 150.0f, 0.01f );
+	BOOST_CHECK( NewBotAI_SaberThrowBreakDue( contact, 49, 1 ) );
+	BOOST_CHECK( NewBotAI_SaberThrowBreakDue( 150.0f, 50, 1 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( 149.9f, 50, 1 ) );
+	BOOST_CHECK( NewBotAI_SaberThrowBreakDue( 100.0f, 0, 1 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( 99.9f, 0, 1 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( contact, 51, 1 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( contact, -1, 1 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( 500.0f, 50, 1 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( contact, 50, 0 ) );
+
+	BOOST_CHECK_CLOSE( NewBotAI_SaberThrowContactMs(position, fast), 75.0f, 0.01f );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue(
+		NewBotAI_SaberThrowContactMs(position, fast), 0, 1 ) );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowContactMs(position, separating), -1.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowContactMs(position, still), -1.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowContactMs(missing, approaching), -1.0f );
+	BOOST_CHECK_CLOSE( NewBotAI_SaberThrowContactMs(grazing, approaching), 170.0f, 0.01f );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowContactMs(inside, approaching), 0.0f );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue(
+		NewBotAI_SaberThrowContactMs(missing, approaching), 50, 1 ) );
+	BOOST_CHECK_CLOSE( NewBotAI_SaberThrowContactMs(position, movingTarget), 187.5f, 0.01f );
 }
 
 BOOST_AUTO_TEST_CASE( flag_post_arrival_holds_through_small_overshoot )

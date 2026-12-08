@@ -134,7 +134,7 @@ Each newly observed flight starts with a fresh hold budget even before the engin
 
 Guarded targets: the rear lane now waits until the saber is 96 units behind the target's facing (was 48) before cutting in, or until it has spent 900 ms in the rear lane. The routing hold keeps the throw out for that time, within the usual 2.2 s budget.
 
-Guard break: the bot no longer pushes or pulls as soon as the saber leaves. In the duel tracks, bot Push/Pull during its own throws hit 2.7%, against 18.4% for the top human, whose Pull came about 230 ms after launch with the saber at the target. The bot now presses Push/Pull once per throw (a 200 ms press window), at least 230 ms after launch with the saber within 192 units of the target. Against a guarded target the saber must also be 32 units or more on the far side, or heading in within 128 units. The usual pull/push choice, Absorb check, `bot_forcepowers`, `g_forcePowerDisable` and engine force cooldown still apply. Saber-only duels never use it.
+Guard break: Push/Pull is timed to predicted contact, not a fixed delay after launch or a proximity threshold. The controller uses saber velocity relative to the moving target and the engine's 50-unit outbound hit radius. It queues one legal Push/Pull per throw only when contact is predicted 100-300 ms after the next command interval, preserving at least 100 ms of predicted lead after command latency. A saber moving away, missing the target or already too close does not trigger a late guard break. The engine's thrown-saber block check is evaluated on the predicted contact bearing; exposed opponents and unguarded rear hits do not need a Push/Pull. The command is selected in the final input pass so later combat choices cannot replace it. Existing defensive Force input has priority. The usual pull/push preference, Absorb check, `bot_forcepowers`, `g_forcePowerDisable`, `g_useWhileThrowing`, release latch and engine force cooldown still apply. Saber-only duels never use it. Contact timing is a linear prediction, not a guarantee against subsequent target movement or saber steering.
 
 Ready saber defense selects a bypass immediately; broken defense, knockdown, an unavailable blade or a different weapon selects direct interception. Rear placement is relative to the opponent's facing. During the first 450ms after launch, raised overhead lanes are tried before horizontal alternatives; the order then favors the horizontal lanes first. Bypass/rear steering aims along the saber-to-waypoint tangent rather than the eye-to-waypoint line, avoiding off-axis eye-parallax. The view ray can extend to its 4096-unit endpoint, but the saber hull's collision horizon is limited to the next steering interval plus a 48-unit margin; a distant wall beyond that horizon alone does not reject the waypoint. Bypass/rear waypoints also require hull-clear paths to the waypoint and cut-through endpoint. Unsafe or stale opportunities request recall.
 
@@ -250,7 +250,7 @@ Tracked full-force duels separately aggregate observed push/pull → pull → ki
 | `bot_strafe_wallmargin` | `32` | Endpoint setback from walls for direct enemy corridors, units, clamped 0–128. Lower values allow closer approaches without shrinking the collision hull or disabling wall-slide prediction. |
 | `bot_strafe_tolerance` | `80` | Horizontal waypoint/recorded-node acceptance and landing-corridor tolerance, units, clamped 16–256. Nodes mark progress rather than requiring exact touchdown; grounded height and lateral checks prevent unrelated nodes being skipped. |
 | `bot_strafe_loosen` | `1` | `1` relaxes non-hazard strafe-jump checks so bots commit to chains: waypoint lookahead allows 64-unit rises per link and 96 units overall, a 96-unit minimum grounded corridor, a temporarily hidden current waypoint, step-ups onto stairs/ramps in the arc simulation, takeoff from and landing on solid brush entities, bumping players, and pauses (instead of aborting) a running chain during a roll. Navigation crouch is held off while a chain owns input and for 300 ms after strafe input at speed, so it cannot turn into a roll. Hazard, `trigger_hurt`, lava, slime, no-drop, fall-damage and route-endpoint checks are unchanged. `0` restores the strict limits (32/64-unit rises, 160-unit corridor, world-only contacts, roll aborts). Compare with `strafeJumpStats`. |
-| `bot_strafes_backwards` | `1` | Master switch for backwards strafe escapes outside saber-only play. Eligible retreats initiate a backwards circle jump with S + inverse strafe and continue inverse strafe-jumping, including recorded routes, rather than selecting a random subset. The backwards ground sweep is limited to 15 degrees before takeoff. The controller keeps the target within 60 degrees of view yaw (last seen position when hidden), changing inverse key style without changing the validated world-space wish direction. Ground approaches face the target. A hop that cannot preserve both target-facing and safe movement yields to normal navigation/combat. Close visible-enemy escapes remain disallowed when backwards movement is disabled. Flag carriers retain their scoring-base goal. |
+| `bot_strafes_backwards` | `1` | Master switch for backwards strafe escapes outside saber-only play, also allowing a flipkick-recoil escape in saber-only duels. Eligible retreats initiate a backwards circle jump with S + inverse strafe and continue inverse strafe-jumping, including recorded routes, rather than selecting a random subset. The backwards ground sweep is limited to 15 degrees before takeoff. The controller keeps the target within 60 degrees of view yaw (last seen position when hidden), changing inverse key style without changing the validated world-space wish direction. Ground approaches face the target. A hop that cannot preserve both target-facing and safe movement yields to normal navigation/combat. Close visible-enemy escapes remain disallowed when backwards movement is disabled. Flag carriers retain their scoring-base goal. |
 | `bot_footing` | `1` | Final movement smoother. When separate subsystems queue opposite forward/back or left/right moves within 150–250 ms (shorter for higher skill), the reversal becomes a stop until the hold has passed, and crouch/walk cannot be re-pressed within the same hold after release. Stopping is always immediate. Strafe-jump chains, flipkicks, gripkick, pullkick jumps, rolls, knockdowns and swing dodges are exempt. The drain/retreat lateral step now holds one trace-checked side for 1.2–2.4 s instead of flipping every 1.5 s. `0` disables. |
 | `bot_footing_debug` | `0` | `1` prints each bot's deferred direction reversals per second, to measure leg twitching. |
 | `bot_strafe_nodetimeout` | `5000` | Recorded-route node progress timeout, milliseconds, clamped 1000–15000. Increase for longer or slower segments; stalled routes still fall back to normal navigation. |
@@ -1028,14 +1028,19 @@ Route choice and chaining:
   it up to 1.5×. `bot_healthbias` and `bot_forcebias` feed aggression, so a bot
   with health bias and aggression bias chases while it is ahead.
 - Urgent route starts skip the improvised-strafe frequency interval: escapes
-  after a flipkick, a landing escape, a disposition retreat, and latched
+  from flipkick recoil, a disposition retreat, and latched
   pursuit with the advantage. Hazard, landing and facing checks still apply.
-- Escapes in saber-only duels: besides the 1.6 s post-kick window, a bot that
-  gets up from a knockdown within 4 s of a flipkick escapes for 900 ms after
-  recovering. After any knockdown or getup (within 600 u) it also escapes for
-  900 ms unless its aggression is at least 0.35 and it is not behind on HP+AP,
-  or the opponent is open. A disposition retreat (`bot_aggressionbias` below
-  −0.15) may also use strafe routes in saber-only duels.
+- Flipkick escape is triggered by airborne recoil, not getting up: within
+  400 ms of a received flipkick, the bot must be airborne and moving away
+  from its attacker at 80 u/s or more. This arms escape intent during flight,
+  retained through the first 300 ms after landing within the existing 1.6 s
+  post-kick window. On landing the controller acquires a safe recorded escape
+  route or its connector, with safe improvised strafe jumps as a fallback.
+  With `bot_strafes_backwards 1`, recoil escapes can face the enemy and jump
+  backwards in saber-only duels too. A knockdown/getup cancels this trigger
+  for that kick; unrelated jumps, landings and getups do not trigger it.
+  A disposition retreat (`bot_aggressionbias` below −0.15) may independently
+  use strafe routes in saber-only duels.
 - Bot outcomes are kept in `botroutes/<map>.botroute_stats`, matched by recording
   ID, creation time, start and last landing, and execution speed context so
   re-exports retain history without contaminating different recordings.

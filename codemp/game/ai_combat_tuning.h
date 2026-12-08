@@ -3852,28 +3852,40 @@ static inline newbotai_throw_phase_t NewBotAI_SaberThrowNextPhase(newbotai_throw
 	return phase;
 }
 
-/* Push/Pull to break the guard as the thrown saber arrives. Dueltracks: bot Push/Pull
- * during its own throws hit 2.7% vs 18.4% for the top human, whose Pull came about
- * 230ms after launch with the saber at the target rather than as soon as it left.
- * saberDistance is saber to target; behindDepth is how far the saber is on the
- * target's far side from the bot. One window per throw. */
-#define NEWBOTAI_THROW_BREAK_MIN_MS 230
-#define NEWBOTAI_THROW_BREAK_WINDOW_MS 200
-static inline int NewBotAI_SaberThrowBreakDue(int heldMs, float saberDistance,
-	float behindDepth, int headingToTarget, int guarded)
+/* Match CheckThrownSaberDamaged's outbound 50u contact radius in w_saber.c.
+ * Relative position/velocity include target motion; a passing lane is not a hit. */
+static inline float NewBotAI_SaberThrowContactMs(const float *relative,
+	const float *velocity)
 {
-	if (heldMs < NEWBOTAI_THROW_BREAK_MIN_MS || !isfinite(saberDistance) ||
-		saberDistance > 192.0f)
-		return 0;
-	if (!guarded)
-		return 1;
-	return (isfinite(behindDepth) && behindDepth >= 32.0f) ||
-		(headingToTarget && saberDistance <= 128.0f);
+	float a = 0.0f, b = 0.0f, c = -50.0f * 50.0f;
+	float discriminant;
+	int i;
+
+	for (i = 0; i < 3; i++)
+	{
+		if (!isfinite(relative[i]) || !isfinite(velocity[i]))
+			return -1.0f;
+		a += velocity[i] * velocity[i];
+		b += relative[i] * velocity[i];
+		c += relative[i] * relative[i];
+	}
+	if (c <= 0.0f)
+		return 0.0f;
+	if (a <= 1.0f || b >= 0.0f)
+		return -1.0f;
+	discriminant = b * b - a * c;
+	if (discriminant < 0.0f)
+		return -1.0f;
+	return 1000.0f * c / (-b + sqrtf(discriminant));
 }
 
-static inline int NewBotAI_SaberThrowBreakActive(int breakTime, int now)
+static inline int NewBotAI_SaberThrowBreakDue(float contactMs, int commandMsec,
+	int guarded)
 {
-	return breakTime > 0 && now >= breakTime && now - breakTime < NEWBOTAI_THROW_BREAK_WINDOW_MS;
+	const float minimum = 100.0f + commandMsec;
+
+	return guarded && commandMsec >= 0 && isfinite(contactMs) &&
+		contactMs >= minimum && contactMs <= minimum + 200.0f;
 }
 
 // Dueltracks throw_start/throw_end pairs: humans held a median 990ms (p90 2930ms) and hit
