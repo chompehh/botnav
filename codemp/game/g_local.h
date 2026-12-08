@@ -823,6 +823,7 @@ typedef struct clientPersistant_s {
 	int			connectTime;
 
 	qboolean	isJAPRO;//JAPRO - Serverside - Add Clientside Version
+	qboolean	isTaystJK;	// client cgame reports tjk_client and reads tjk_gametype
 	qboolean	duelHudClient;
 	int			duelHudNextSend;
 	qboolean	JAWARUN;//JAPRO - Serverside - Add Clientside Version
@@ -2043,6 +2044,7 @@ char *ClientConnect( int clientNum, qboolean firstTime, qboolean isBot );
 qboolean ClientUserinfoChanged( int clientNum );
 void ClientDisconnect( int clientNum );
 void ClientBegin( int clientNum, qboolean allowTeamReset );
+void G_QueueLegacyGametypeInfo( int clientNum );
 void G_BreakArm(gentity_t *ent, int arm);
 void G_UpdateClientAnims(gentity_t *self, float animSpeedScale);
 void ClientCommand( int clientNum );

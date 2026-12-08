@@ -555,4 +555,26 @@ BOOST_AUTO_TEST_CASE(ctf_classes_team_command_arguments)
 	BOOST_CHECK(!JVM_JoinHelp(GT_CTF));
 }
 
+BOOST_AUTO_TEST_CASE(legacy_clients_get_a_stock_gametype_with_profile)
+{
+	/* Stock ingame.menu shows Profile only for g_gametype 0-6 and 8. */
+	for (int mode : {GT_ARCADE, GT_JVM, GT_JOM, GT_CTFC}) {
+		const int legacy = JVM_LegacyClientGametype(mode);
+		BOOST_CHECK_MESSAGE((legacy >= GT_FFA && legacy <= GT_TEAM) || legacy == GT_CTF, mode);
+		BOOST_CHECK_EQUAL(JVM_IsTeamGame(legacy) != 0, JVM_IsTeamGame(mode) != 0 && mode != GT_ARCADE);
+	}
+	BOOST_CHECK_EQUAL(JVM_LegacyClientGametype(GT_CTFC), GT_CTF);
+	for (int mode : {GT_FFA, GT_DUEL, GT_SIEGE, GT_CTF, GT_CTY})
+		BOOST_CHECK_EQUAL(JVM_LegacyClientGametype(mode), mode);
+
+	/* mode, gametype, bot, japro plugin, taystjk */
+	BOOST_CHECK(JVM_LegacyGametypeInfoWanted(1, GT_JVM, 0, 0, 0));
+	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(1, GT_JVM, 0, 1, 0));
+	BOOST_CHECK(JVM_LegacyGametypeInfoWanted(2, GT_JVM, 0, 1, 0));
+	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(2, GT_JVM, 0, 1, 1));
+	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(2, GT_JVM, 1, 0, 0));
+	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(0, GT_JVM, 0, 0, 0));
+	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(2, GT_CTF, 0, 0, 0));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

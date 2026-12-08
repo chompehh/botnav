@@ -5144,6 +5144,88 @@ qboolean G_PointInBounds( vec3_t point, vec3_t mins, vec3_t maxs );
 int g_siegeRespawnCheck = 0;
 void SetMoverState( gentity_t *ent, moverState_t moverState, int time );
 
+/* Per-client CS_SERVERINFO copies that advertise a stock gametype to older
+ * menus; see JVM_LegacyGametypeInfoWanted. */
+static int g_legacyInfoSendTime[MAX_CLIENTS];
+static int g_legacyInfoSends[MAX_CLIENTS];
+static qboolean g_legacyInfoActive[MAX_CLIENTS];
+static char g_legacyInfoLastServerinfo[MAX_INFO_STRING];
+
+void G_QueueLegacyGametypeInfo( int clientNum ) {
+	if (clientNum < 0 || clientNum >= MAX_CLIENTS)
+		return;
+	g_legacyInfoSendTime[clientNum] = level.time;
+	g_legacyInfoSends[clientNum] = 2;
+}
+
+static void G_SendLegacyServerinfo( int clientNum, const char *serverinfo, qboolean legacy ) {
+	const int maxChunk = MAX_STRING_CHARS - 24;
+	char info[MAX_INFO_STRING];
+	char chunk[MAX_STRING_CHARS];
+	int len, sent;
+
+	Q_strncpyz(info, serverinfo, sizeof(info));
+	if (legacy) {
+		Info_SetValueForKey(info, "g_gametype", va("%i", JVM_LegacyClientGametype(level.gametype)));
+		if (strlen(info) + 32 < sizeof(info))
+			Info_SetValueForKey(info, "tjk_gametype", va("%i", level.gametype));
+	}
+
+	/* Mirrors SV_SendConfigstring, including bcs chunks for long strings. */
+	len = strlen(info);
+	if (len < maxChunk) {
+		trap->SendServerCommand(clientNum, va("cs %i \"%s\"\n", CS_SERVERINFO, info));
+		return;
+	}
+	for (sent = 0; sent < len; sent += maxChunk - 1) {
+		const char *cmd = !sent ? "bcs0" : len - sent < maxChunk ? "bcs2" : "bcs1";
+		Q_strncpyz(chunk, info + sent, maxChunk);
+		trap->SendServerCommand(clientNum, va("%s %i \"%s\"\n", cmd, CS_SERVERINFO, chunk));
+	}
+}
+
+static void G_UpdateLegacyGametypeInfo( void ) {
+	char serverinfo[MAX_INFO_STRING];
+	qboolean changed;
+	int i;
+
+	trap->GetServerinfo(serverinfo, sizeof(serverinfo));
+	changed = strcmp(serverinfo, g_legacyInfoLastServerinfo) ? qtrue : qfalse;
+	if (changed)
+		Q_strncpyz(g_legacyInfoLastServerinfo, serverinfo, sizeof(g_legacyInfoLastServerinfo));
+
+	for (i = 0; i < level.maxclients; i++) {
+		gentity_t *ent = &g_entities[i];
+		gclient_t *client = ent->client;
+		qboolean wanted;
+
+		if (!ent->inuse || !client || client->pers.connected != CON_CONNECTED) {
+			g_legacyInfoActive[i] = qfalse;
+			g_legacyInfoSends[i] = 0;
+			continue;
+		}
+		wanted = JVM_LegacyGametypeInfoWanted(g_legacyGametypeInfo.integer, level.gametype,
+			(ent->r.svFlags & SVF_BOT) ? 1 : 0, client->pers.isJAPRO, client->pers.isTaystJK) ? qtrue : qfalse;
+		/* Restore the real serverinfo when a client stops qualifying. */
+		if (!wanted) {
+			if (g_legacyInfoActive[i])
+				G_SendLegacyServerinfo(i, serverinfo, qfalse);
+			g_legacyInfoActive[i] = qfalse;
+			g_legacyInfoSends[i] = 0;
+			continue;
+		}
+		/* The engine has just broadcast the real serverinfo; override it again. */
+		if (changed || !g_legacyInfoActive[i])
+			G_QueueLegacyGametypeInfo(i);
+		if (g_legacyInfoSends[i] > 0 && level.time >= g_legacyInfoSendTime[i]) {
+			G_SendLegacyServerinfo(i, serverinfo, qtrue);
+			g_legacyInfoActive[i] = qtrue;
+			g_legacyInfoSends[i]--;
+			g_legacyInfoSendTime[i] = level.time + 1000;
+		}
+	}
+}
+
 void G_RunFrame( int levelTime ) {
 	int			i;
 	int			j;
@@ -5171,6 +5253,8 @@ void G_RunFrame( int levelTime ) {
 			trap->SendConsoleCommand(EXEC_APPEND, "quit\n");
 		}
 	}
+
+	G_UpdateLegacyGametypeInfo();
 
 	if (level.gametype == GT_SIEGE &&
 		g_siegeRespawn.integer &&

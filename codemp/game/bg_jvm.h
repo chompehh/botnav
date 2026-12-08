@@ -305,6 +305,35 @@ static inline const char *JVM_JoinHelp(int gametype) {
 	return 0;
 }
 
+/* Stock-compatible gametype for clients whose menus and cgame stop at CTY (9).
+ * Their in-game menu shows Profile only for 0-6 and 8, so custom modes map to
+ * the closest stock mode: Arcade and JoM play like FFA, JvM like Team, and
+ * CTF+Classes like CTF. Stock modes are returned unchanged. */
+static inline int JVM_LegacyClientGametype(int gametype) {
+	switch (gametype) {
+	case 10:
+	case 12:
+		return 0;
+	case 11:
+		return 6;
+	case 13:
+		return 8;
+	default:
+		return gametype;
+	}
+}
+
+/* g_legacyGametypeInfo: 0 off, 1 clients without the JAPro client plugin,
+ * 2 also plugin clients that do not report TaystJK (for example EternalJK). */
+static inline int JVM_LegacyGametypeInfoWanted(int mode, int gametype, int bot,
+	int japroClient, int taystClient) {
+	if (bot || taystClient || JVM_LegacyClientGametype(gametype) == gametype)
+		return 0;
+	if (mode >= 2)
+		return 1;
+	return mode == 1 && !japroClient;
+}
+
 static inline float JVM_DamageScale(int targetClass, int attackerClass,
 	int saber, int gripOrFlipkick, float tankScale, float saberScale,
 	float reduction) {

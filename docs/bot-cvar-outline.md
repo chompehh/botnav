@@ -1436,6 +1436,25 @@ overriding menu files. In each mode, manually verify both Profile entry points,
 changing a model/name, Apply, and joining from spectator. JvM is a team mode;
 its red/blue choices must not be hidden merely because JoM is a class mode too.
 
+**Base and third-party clients.** Stock JKA and EternalJK menus show Profile only
+for `g_gametype` 0-6 and 8, so they hide it in Arcade, JvM, JoM and CTF+Classes.
+The server now sends those clients their own copy of `CS_SERVERINFO` with a stock
+gametype (`JVM_LegacyClientGametype`): Arcade and JoM as FFA (`0`), JvM as Team
+(`6`), CTF+Classes as CTF (`8`). The copy also carries the real mode in
+`tjk_gametype`. It is re-sent after every serverinfo change and twice after
+`ClientBegin`, and only the in-game display changes; server rules still use the
+real gametype. Scoreboards and HUDs on those clients show the stock mode.
+
+| `g_legacyGametypeInfo` | Who gets the stock gametype |
+|---|---|
+| `0` | Nobody |
+| `1` (default) | Clients without the JAPro client plugin (`cjp_client`), such as base JKA |
+| `2` | Also plugin clients that do not send `tjk_client` (EternalJK, JAPro, TaystJK builds older than this change) |
+
+TaystJK clients send the `tjk_client` userinfo key and read `tjk_gametype`. Their UI
+also forces the Profile item visible outside Siege when the in-game menu opens, so
+other menu packs cannot hide it.
+
 Saber combat verification:
 - Enable `g_newBotAI 1` to exercise the shared technique controller; the legacy StandardBotAI fallback is unchanged.
 - Validate saber-only duels separately from full-force and arcade matches. Human techniques guide contextual attack and escape choices, not blind replay of recorded commands.
