@@ -7274,3 +7274,14 @@ BOOST_AUTO_TEST_CASE( saber_throw_guard_break_waits_for_the_saber_to_arrive )
 	BOOST_CHECK( !NewBotAI_SaberThrowBreakActive( 1000, 1200 ) );
 	BOOST_CHECK( !NewBotAI_SaberThrowBreakActive( 0, 100 ) );
 }
+
+BOOST_AUTO_TEST_CASE( flag_post_arrival_holds_through_small_overshoot )
+{
+	BOOST_CHECK( !BotSFJ_FlagPostSettled( 0, 60.0f, 0.0f ) );
+	BOOST_CHECK( BotSFJ_FlagPostSettled( 0, 40.0f, 0.0f ) );
+	/* Once settled, drifting to 60u or 96u does not restart the walk. */
+	BOOST_CHECK( BotSFJ_FlagPostSettled( 1, 60.0f, 0.0f ) );
+	BOOST_CHECK( BotSFJ_FlagPostSettled( 1, 96.0f, 0.0f ) );
+	BOOST_CHECK( !BotSFJ_FlagPostSettled( 1, 97.0f, 0.0f ) );
+	BOOST_CHECK( !BotSFJ_FlagPostSettled( 1, 10.0f, 64.0f ) );
+}

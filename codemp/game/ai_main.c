@@ -360,6 +360,7 @@ static qboolean BotNav_ShouldHoldCombat(bot_state_t *bs);
 static qboolean BotNav_OwnFlagPoint(bot_state_t *bs, vec3_t point);
 static qboolean BotNav_CarrierWaiting(bot_state_t *bs, const playerState_t *ps);
 static qboolean BotNav_HasFlagThreat(bot_state_t *bs, const playerState_t *ps);
+static void BotNav_UpdateFlagPost(bot_state_t *bs);
 static qboolean BotNav_CombatPriority(bot_state_t *bs, const playerState_t *ps);
 static qboolean BotNav_TeammatesCanRecover(bot_state_t *bs);
 static qboolean BotSFJ_CombatTravel(const bot_state_t *bs, const playerState_t *ps);
@@ -12551,6 +12552,54 @@ static qboolean BotNav_HasFlagThreat(bot_state_t *bs, const playerState_t *ps)
 		return qfalse;
 	return BotNav_FlagThreat(1, Distance(ps->origin, flag),
 		Distance(enemy->client->ps.origin, flag)) ? qtrue : qfalse;
+}
+
+/*
+ * Defenders and carriers waiting at home used to keep walking toward a flag point a
+ * few units away, overshoot and turn back: a rapid shuffle in place. Once there,
+ * stand still (crouch after a few seconds) until an enemy shows up or the post moves.
+ */
+static void BotNav_UpdateFlagPost(bot_state_t *bs)
+{
+	const playerState_t *ps = &g_entities[bs->client].client->ps;
+	const float *post = NULL;
+	float dx, dy;
+
+	if ((JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY) &&
+		ps->groundEntityNum != ENTITYNUM_NONE && !bs->sfjRoute &&
+		!(bs->currentEnemy && bs->frame_Enemy_Vis) && !BotNav_HasFlagThreat(bs, ps))
+	{
+		if (bs->sfjTravelGoalValid && bs->sfjTravelGoalClient < 0 &&
+			(bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_DEFEND ||
+			 bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_WAIT))
+			post = bs->sfjTravelGoal;
+		else if (bs->wpDestination && !bs->wpCamping &&
+			(bs->wpDestination == flagRed || bs->wpDestination == flagBlue ||
+			 bs->wpDestination == oFlagRed || bs->wpDestination == oFlagBlue))
+			post = bs->wpDestination->origin;
+	}
+	if (post)
+	{
+		dx = post[0] - ps->origin[0];
+		dy = post[1] - ps->origin[1];
+		if (!BotSFJ_FlagPostSettled(bs->flagPostSettled, sqrtf(dx * dx + dy * dy),
+			post[2] - ps->origin[2]))
+			post = NULL;
+	}
+	if (!post)
+	{
+		bs->flagPostSettled = qfalse;
+		bs->flagPostSince = 0;
+		return;
+	}
+	if (!bs->flagPostSettled)
+	{
+		bs->flagPostSettled = qtrue;
+		bs->flagPostSince = level.time;
+	}
+	bs->beStill = level.time + 100;
+	if (level.time - bs->flagPostSince >= BOT_FLAG_POST_CROUCH_MS)
+		bs->duckTime = level.time + 100;
 }
 
 static qboolean BotNav_CombatPriority(bot_state_t *bs, const playerState_t *ps)
@@ -37130,6 +37179,8 @@ void StandardBotAI(bot_state_t *bs, float thinktime)
 		}
 	}
 
+	BotNav_UpdateFlagPost(bs);
+
 	if (bs->wpCurrent)
 	{
 		bs->wpNoPathSince = 0;
@@ -37453,11 +37504,12 @@ void StandardBotAI(bot_state_t *bs, float thinktime)
 
 		/* Waypoint prediction may alternate on a flag stand even though the
 		 * objective has not moved. Combat and other aim owners run later. */
-		if (!bs->wpCamping && (JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY) &&
+		if (bs->flagPostSettled ||
+			(!bs->wpCamping && (JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY) &&
 			bs->wpDestination &&
 			(bs->wpDestination == flagRed || bs->wpDestination == flagBlue ||
 			 bs->wpDestination == oFlagRed || bs->wpDestination == oFlagBlue) &&
-			BotSFJ_FlagGoalNear(BOT_SFJ_GOAL_FLAG_DEFEND, bs->origin, bs->wpDestination->origin))
+			BotSFJ_FlagGoalNear(BOT_SFJ_GOAL_FLAG_DEFEND, bs->origin, bs->wpDestination->origin)))
 			bs->goalAngles[YAW] = bs->viewangles[YAW];
 
 		if (bs->wpCurrent && bs->wpDestination)

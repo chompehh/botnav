@@ -131,6 +131,18 @@ static inline int BotSFJ_FlagGoalNear(int goal, const float *origin, const float
 	return dx * dx + dy * dy <= 16.0f * 16.0f && fabsf(dz) <= 32.0f;
 }
 
+/* Arrival at a flag post (defend, or a carrier waiting at home). Arrive within 40u,
+ * stay arrived until 96u, so a small overshoot never restarts the walk. */
+#define BOT_FLAG_POST_ARRIVE 40.0f
+#define BOT_FLAG_POST_LEAVE 96.0f
+#define BOT_FLAG_POST_CROUCH_MS 3000
+static inline int BotSFJ_FlagPostSettled(int settled, float distance2D, float heightDelta)
+{
+	if (!isfinite(distance2D) || !isfinite(heightDelta) || fabsf(heightDelta) > 48.0f)
+		return 0;
+	return distance2D <= (settled ? BOT_FLAG_POST_LEAVE : BOT_FLAG_POST_ARRIVE);
+}
+
 static inline int BotSFJ_DefenderGoal(int ownUnsafe, float ownCost, float teammateCost)
 {
 	if (ownUnsafe && ownCost >= 0.0f && (teammateCost < 0.0f || ownCost <= teammateCost))
