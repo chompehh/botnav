@@ -46,7 +46,7 @@ BOOST_AUTO_TEST_CASE(custom_modes_keep_both_profile_entry_points)
 	const std::string menu = MenuSource("ui/jamp/ingame.menu");
 	for (const char *name : {"player", "account"}) {
 		const std::string button = ProfileButton(menu, name);
-		for (int mode : {10, 11, 12})
+		for (int mode : {10, 11, 12, 13})
 			BOOST_CHECK_MESSAGE(ButtonVisible(button, mode), name << " hidden in mode " << mode);
 		BOOST_CHECK(std::regex_search(button, std::regex("visible\\s+1\\b")));
 		BOOST_CHECK(std::regex_search(button, std::regex("uiScript\\s+getcharcvars")));
@@ -69,10 +69,11 @@ BOOST_AUTO_TEST_CASE(profile_and_force_menus_are_loaded_and_keep_apply_join_acti
 		BOOST_CHECK(std::regex_search(button, std::regex("uiScript\\s+setForce")));
 		if (std::string(name) == "applyred" || std::string(name) == "applyblue") {
 			BOOST_CHECK(ButtonVisible(button, 11));
+			BOOST_CHECK(ButtonVisible(button, 13));
 			BOOST_CHECK(!ButtonVisible(button, 10));
 			BOOST_CHECK(!ButtonVisible(button, 12));
 		} else {
-			for (int mode : {10, 11, 12})
+			for (int mode : {10, 11, 12, 13})
 				BOOST_CHECK(ButtonVisible(button, mode));
 		}
 	}

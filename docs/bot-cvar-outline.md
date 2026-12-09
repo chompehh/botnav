@@ -56,7 +56,7 @@ BotGetAggressionBias = clamp(clamp(base, -1, 1) + healthComponent*bot_healthbias
 - Retreat thresholds: `hardRetreatHealth = 30 - aggression*25`, `softRetreatHealth = 60 - aggression*35`.
 - Light-side Protect normally requires its activation cost plus 50 FP, adjusted by ±10 for aggression; at 20 HP or less the reserve is waived, not the actual activation cost or legality checks. Absorb needs only its activation cost. A dark-side opponent also requires a usable, affordable Absorb after Protect; when `FT_FORCECOMBO` is enabled the bot can maintain both during a nearby saber exchange. Absorb also responds to dark-side push/pull exposure at a lethal edge. Protect is stopped below its reserve unless health is critical; both defenses stop after the threat passes and the engine's minimum activation time has elapsed.
 - A bot with under 20 FP retreats from nearby drain, a dark-side opponent, or, on the dark side, an absorbing opponent, subject to existing escape and hazard checks. Against a nearby dark-side opponent, a low-FP light-side bot saves for Absorb and attempts it when affordable, while retaining reactive counterpull priority. Dark-side bots may pursue a visibly healing enemy and defensive, injured bots may release an acquired grip for a legal recovery drain; the drain is revalidated after the engine releases the grip animation.
-- Light-side recovery against either side starts at 80% HP when healing is available, at the `bot_absorbFP` retreat threshold, before Absorb's final second, or below 40 FP under unabsorbed drain. Recovery uses the existing retreat/wall-escape and strafe-route intent. When safely separated it aims for full HP/FP, healing only when legal with 20 FP left afterward, including on recorded routes. Pursuit allows a smaller reentry budget (Absorb cost plus 40 FP and 90% HP); unavailable healing does not hold reentry. Absorb is retained around nearby hostile dark-side players even when the current target is light-side, and activated on approach rather than while safely regenerating. Observed nearby fleeing light-side opponents with low HP or FP also trigger dark-side pursuit before healing starts; existing defense and movement-safety gates still take priority.
+- Light-side recovery against either side starts at 80% HP when healing is available, at the `bot_absorbFP` retreat threshold, before Absorb's final second, or below 40 FP under unabsorbed drain. Recovery uses the existing retreat/wall-escape and strafe-route intent. At under 75% FP or 80% HP, the bot releases Absorb when its minimum hold expires and no immediate Force threat exists, allowing regeneration or healing; it avoids discretionary reactivation during that recovery. Active nearby Drain, Grip or Lightning, an incoming grip, a close dark-side pull/grip/drain threat and the existing lethal-edge or saber-exchange protections retain priority, including threats from other enemies. When safely separated it aims for full HP/FP, healing only when legal with 20 FP left afterward, including on recorded routes. Pursuit allows a smaller reentry budget (Absorb cost plus 40 FP and 90% HP); unavailable healing does not hold reentry. A completed recovery clears even when separated so the bot can resume engaging. Observed nearby fleeing light-side opponents with low HP or FP also trigger dark-side pursuit before healing starts; existing defense and movement-safety gates still take priority.
 - Saber throw defense break: skill 7+ or positive aggression pulls, otherwise pushes. It is timed for when the saber reaches the target (see the saber throw section).
 - **Disposition (negative aggression).** Below −0.15 the bot keeps its distance instead of always closing in. The kite range grows from 160 u at −0.15 to 600 u at −1. Every 2.5 s the bot rolls whether to engage for 1.2–2.2 s; the chance falls from 100% at −0.15 to 10% at −1. It always engages when cornered (touching a wall within 128 u) or when the enemy is open (knocked down, getting up, saber thrown, or at 25 HP+AP or less while weaker). Otherwise it retreats inside the kite range (wall escape or diagonal retreat, and strafe routes) and strafes sideways up to 200 u beyond it. In saber-only duels the saber controller resets instead of advancing; counters are kept. At −0.15 and above the old logic is unchanged.
 - Lightning: fires at/above `bot_lightningdistance` for bots that know lightning and have a usable lightning level. Each burst is held for 2–3 s (the engine stops lightning the moment the button is released and then debounces it for 1.5–3 s) and keeps going until the burst ends, the target leaves range/view, or force runs out; the 25-force cost only gates the start. While lightning is active the bot aims about 8 units above the target's head: the bolt is traced from the caster's waist, so that view line carries it through the upper body.
@@ -241,8 +241,8 @@ Tracked full-force duels separately aggregate observed push/pull → pull → ki
 
 | Cvar | Default | Description |
 |------|---------|-------------|
-| `bot_strafefrequency` | `0` | Base percentage chance (0-100) per think tick for the random strafe overlay; combat context can adjust it. In grounded saber-only idle footwork it also partly adjusts lateral-direction timing, so `0` does not disable that controller behavior. It does not choose attacks or change air inputs. |
-| `bot_strafeduration` | `50` | Scale (0-100) for sampled random-strafe duration: bounds are 80–300ms at 0, 290–1400ms at 50, and 500–2500ms at 100. In grounded saber-only idle footwork, the sampled value (capped at 900ms) partly adjusts lateral-direction timing; it does not choose attacks or change air inputs. |
+| `bot_strafefrequency` | `0` | Base percentage chance (0-100) for the random strafe overlay; combat context can adjust it. Grounded saber-controller idle footwork rolls once per sampled duration and chooses a safe random side on success. `0` disables this added overlay, not the controller's existing circling. It does not change committed attacks or air inputs. |
+| `bot_strafeduration` | `50` | Scale (0-100) for sampled random-strafe duration: bounds are 80–300ms at 0, 290–1400ms at 50, and 500–2500ms at 100. The saber-controller overlay holds its chosen side for the sampled interval while idle and safe. |
 | `bot_strafeOffset` | `0` | Legacy strafe offset. |
 | `bot_editmode` | `0` | Server-side recorded strafe-route inspection; enable with `bot_editmode 1` (or `rcon bot_editmode 1` remotely). No cheats or client update required. Cycles numbered start markers within 2,048 units for every human client, including spectators. Within 96 horizontal / 64 vertical units of a start, shows its connected landing markers numbered from hop 1; face the route direction to distinguish overlapping starts. In CTF/CTY, red or blue marks clear progress toward that flag's base, regardless of who carries the flag; neutral routes keep green starts and cyan landings. Problem routes are drawn in purple instead (and the details start with `PROBLEM ROUTE`): any recorded bot death or unsafe mark, any hop that has lost trust (`BotSFJ_TrackHopTrusted`), or failed/stalled runs outnumbering clean finishes after at least 3 runs. On-screen details refresh once per second: recording ID, landing count, recorded maximum speed (ups), flag direction where known, bot completions, failed/stalled attempts, interruptions and the hop with most failures. Entering a start also prints all per-hop passes/failures/deaths to that client's console; leave and re-enter to print again. Results sum all four Force Speed contexts; interruptions are not failures and hop failures can include retries on completed routes. Number labels use vanilla score plums (`cg_scorePlums 1`); lines remain visible without them. Visuals cycle in batches and expire within 4.5 seconds after disabling. This only inspects loaded routes; it does not change recordings, bot movement, recording controls or `bot_wp_edit`. |
 | `bot_strafejumps` | `1` | Enables human-shaped strafe jumping with circle-jump starts and landing chains. The strafe key matches the turn side (left turn: W+A or A, right turn: W+D or D), so the view stays within about 25° of the velocity like a human's. Each hop keeps turning toward the route (the side survives landings unless the route bends the other way), uses full beat below 400 u/s and half beat / side-only above, and may switch side mid-air at the recorded point. Aim is rate-limited by skill: a flick on the ground, a fast settle for 150 ms after takeoff (200 + 20 x skill °/s, unlimited at skill 10), then a slow tracking turn (60 + 6 x skill °/s), raised to the recorded human rates. While the view catches up, the keys whose direction is closest to the wanted wish (including W only) are pressed. Validated waypoint lookahead allows gentle curves; direct enemy corridors remain straight. In CTF, carrying a flag counts as escape and chasing an enemy flag carrier counts as chase. |
@@ -1494,7 +1494,8 @@ include participants and queued players, not unrelated spectators.
 ### Profile menu deployment
 
 The Profile item in `ui/jamp/ingame.menu` is hidden only for Siege (`7`), where
-Objectives occupies its slot. Arcade (`10`), Jedi-v-Merc (`11`), and JOM (`12`)
+Objectives occupies its slot. Arcade (`10`), Jedi-v-Merc (`11`), JOM (`12`),
+and CTF+Classes (`13`)
 should retain Profile. The UI now refreshes `ui_about_gametype` directly from
 `CS_SERVERINFO` whenever current server information is refreshed, including before
 opening the in-game menu, rather than relying solely on a previous cgame update.
@@ -1535,12 +1536,14 @@ real gametype. Scoreboards and HUDs on those clients show the stock mode.
 | `g_legacyGametypeInfo` | Who gets the stock gametype |
 |---|---|
 | `0` | Nobody |
-| `1` (default) | Clients without the JAPro client plugin (`cjp_client`), such as base JKA |
-| `2` | Also plugin clients that do not send `tjk_client` (EternalJK, JAPro, TaystJK builds older than this change) |
+| `1` (default) | All clients that do not send `tjk_client`, including base JKA, EternalJK, JAPro and older TaystJK builds |
+| `2` | Same as `1` (retained for existing configurations) |
 
 TaystJK clients send the `tjk_client` userinfo key and read `tjk_gametype`. Their UI
-also forces the Profile item visible outside Siege when the in-game menu opens, so
-other menu packs cannot hide it.
+also repairs gametype-based visibility and enable/disable gates on both Profile
+entry points outside Siege when the in-game menu opens. Other cvar gates, such as
+account/login restrictions, remain unchanged. Deploy the matching UI module for
+this repair; server compatibility alone cannot update a separately installed UI.
 
 Saber combat verification:
 - Enable `g_newBotAI 1` to exercise the shared technique controller; the legacy StandardBotAI fallback is unchanged.
@@ -1709,10 +1712,11 @@ defense recovery, attack legality or movement safety. `bot_learning_debug 1`
 logs each trial's source, swing/phase and range/closing bands, choices, accepted
 state and observed net damage.
 
-Idle grounded saber footing blends `bot_strafeduration` into its randomized
-side-switch timing when `bot_strafefrequency` is positive. Higher frequency also
-shortens that interval. Committed attack selection and airborne route inputs
-are not randomized by this adjustment.
+Idle grounded saber footing can sample an additional safe left/right strafe
+according to `bot_strafefrequency` and hold it for `bot_strafeduration`. Committed
+attack selection, defense/recovery and airborne route inputs are not randomized.
+Saber-only circle-jump retreats may chain one additional safety-checked hop while
+the opponent remains within 250 units, then re-engage.
 
 ### Route reactions, lethal hazards and wall grabs
 
@@ -2180,7 +2184,9 @@ heal only through health pickups (no medpac use, starting medpacs or external Fo
 In JoM full-force private duels, Mercs retain **only already owned** guns and ammo;
 duels do not grant new guns or replace their inventory with a saber. Gun-duel
 variants are disabled in JoM; saber-only duels require a saber on both sides.
-JoM duels retain current health/armor at acceptance; Mercs and Tanks do not
+JoM duels use `g_duelStartHealth` and `g_duelStartArmor` at acceptance just like
+other private duels. With `g_duelStartHealth 0`, current health/armor is retained.
+The configured start refill does not grant weapons or ammo. Mercs and Tanks do not
 receive the legacy automatic health/armor refill for winning a private duel.
 
 Tanks have a saber, rank-3 saber offense/defense/throw, and the same configured

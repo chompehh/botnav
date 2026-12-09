@@ -4786,7 +4786,7 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 				challenged->client->ps.saberHolstered = 2;
 				challenged->client->ps.weaponTime = 400;
 			}
-			if (g_duelStartHealth.integer && level.gametype != GT_JOM)
+			if (g_duelStartHealth.integer)
 			{
 				ent->client->ps.stats[STAT_ARMOR] = g_duelStartArmor.integer;
 				challenged->client->ps.stats[STAT_ARMOR] = g_duelStartArmor.integer;

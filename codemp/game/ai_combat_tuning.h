@@ -58,6 +58,17 @@ static inline int NewBotAI_LightHealthNeedsRecovery(int health, int maxHealth, i
 	return canHeal && maxHealth > 0 && health > 0 && health * 100 <= maxHealth * 80;
 }
 
+static inline int NewBotAI_AbsorbRecoveryRelease(int active, int deactivationAllowed,
+	int imminentThreat, int force, int maxForce, int health, int maxHealth, int canHeal)
+{
+	if (!active || !deactivationAllowed || imminentThreat)
+		return 0;
+	if (maxForce <= 0)
+		maxForce = 100;
+	return force * 100 < maxForce * 75 ||
+		NewBotAI_LightHealthNeedsRecovery(health, maxHealth, canHeal);
+}
+
 static inline int NewBotAI_LightRecoveryHealthReady(int health, int maxHealth, int canHeal)
 {
 	if (maxHealth <= 0)
@@ -75,6 +86,13 @@ static inline int NewBotAI_ForceRecoveryReady(int force, int absorbCost,
 		return force >= maxForce && (!canHeal || health >= maxHealth);
 	return force >= absorbCost + 40 &&
 		NewBotAI_LightRecoveryHealthReady(health, maxHealth, canHeal);
+}
+
+static inline int NewBotAI_LightRecoveryFinished(int ready, int imminentThreat,
+	int canAbsorb, int absorbActive, int absorbRemainingMs)
+{
+	return ready && (!imminentThreat || !canAbsorb || absorbActive) &&
+		(absorbRemainingMs <= 0 || absorbRemainingMs > 1000);
 }
 
 static inline int NewBotAI_DenyRecoveryEscape(int health, int force,
@@ -1779,6 +1797,13 @@ static inline int NewBotAI_SaberIdleStrafeFlipDue(int now, int flipTime, int gro
 	int attacking, int right)
 {
 	return grounded && !attacking && right && flipTime > 0 && now >= flipTime;
+}
+
+static inline int NewBotAI_SaberRandomStrafeSide(int frequency, int roll, int sideRoll)
+{
+	if (frequency <= 0 || roll < 1 || roll > frequency)
+		return 0;
+	return sideRoll ? 1 : -1;
 }
 
 static inline void NewBotAI_SaberSuppressStrafe(newbotai_saber_command_t *command, int suppressed)
@@ -4318,8 +4343,7 @@ static inline newbotai_escape_style_t NewBotAI_ChooseEscapeStyle(int ourTotalHea
 // at speed and turn back to face them in the air. Human A/D escape takeoffs (n=632, range
 // ~58u, 260u/s: 157 away + 108 lateral) faced 37 degrees off the opponent (p75 69) and
 // 22-32 degrees in the air; they chained another hop within 1.5s only ~10% of the time
-// in force duels (6% saber-only) and gained ~120u over 1s. Saber-only bots cannot heal,
-// so they only hop out of immediate danger and re-engage (no chain).
+// in force duels (6% saber-only) and gained ~120u over 1s.
 #define NEWBOTAI_CIRCLE_SIDE_MS 120
 #define NEWBOTAI_CIRCLE_TURN_DEG 70.0f
 #define NEWBOTAI_CIRCLE_AIR_DEG 25.0f
@@ -4387,7 +4411,9 @@ static inline int NewBotAI_CircleEscapeInputs(int elapsedMs, float turnedDeg, in
 
 static inline int NewBotAI_CircleEscapeChainHops(int saberOnlyDuel, int ourForce)
 {
-	return !saberOnlyDuel && ourForce >= 10 ? NEWBOTAI_CIRCLE_FORCE_CHAIN_HOPS : 0;
+	if (ourForce < 10)
+		return 0;
+	return saberOnlyDuel ? 1 : NEWBOTAI_CIRCLE_FORCE_CHAIN_HOPS;
 }
 
 // Planting: bots took 17.4% of hits standing still (humans 8.1%). Break a stall that

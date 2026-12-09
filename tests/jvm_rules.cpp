@@ -685,14 +685,16 @@ BOOST_AUTO_TEST_CASE(legacy_clients_get_a_stock_gametype_with_profile)
 	for (int mode : {GT_FFA, GT_DUEL, GT_SIEGE, GT_CTF, GT_CTY})
 		BOOST_CHECK_EQUAL(JVM_LegacyClientGametype(mode), mode);
 
-	/* mode, gametype, bot, japro plugin, taystjk */
-	BOOST_CHECK(JVM_LegacyGametypeInfoWanted(1, GT_JVM, 0, 0, 0));
-	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(1, GT_JVM, 0, 1, 0));
-	BOOST_CHECK(JVM_LegacyGametypeInfoWanted(2, GT_JVM, 0, 1, 0));
-	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(2, GT_JVM, 0, 1, 1));
-	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(2, GT_JVM, 1, 0, 0));
-	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(0, GT_JVM, 0, 0, 0));
-	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(2, GT_CTF, 0, 0, 0));
+	/* Plugin clients need the same menu compatibility as base clients. */
+	for (int mode : {GT_ARCADE, GT_JVM, GT_JOM, GT_CTFC}) {
+		for (int setting : {1, 2}) {
+			BOOST_CHECK(JVM_LegacyGametypeInfoWanted(setting, mode, 0, 0));
+			BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(setting, mode, 0, 1));
+			BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(setting, mode, 1, 0));
+		}
+		BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(0, mode, 0, 0));
+	}
+	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(2, GT_CTF, 0, 0));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

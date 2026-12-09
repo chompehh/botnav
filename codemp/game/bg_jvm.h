@@ -323,15 +323,13 @@ static inline int JVM_LegacyClientGametype(int gametype) {
 	}
 }
 
-/* g_legacyGametypeInfo: 0 off, 1 clients without the JAPro client plugin,
- * 2 also plugin clients that do not report TaystJK (for example EternalJK). */
+/* Plugin support does not imply support for custom gametypes in UI menus.
+ * Both enabled values include clients that do not report TaystJK. */
 static inline int JVM_LegacyGametypeInfoWanted(int mode, int gametype, int bot,
-	int japroClient, int taystClient) {
+	int taystClient) {
 	if (bot || taystClient || JVM_LegacyClientGametype(gametype) == gametype)
 		return 0;
-	if (mode >= 2)
-		return 1;
-	return mode == 1 && !japroClient;
+	return mode >= 1;
 }
 
 static inline float JVM_DamageScale(int targetClass, int attackerClass,

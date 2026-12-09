@@ -5254,7 +5254,7 @@ static void G_UpdateLegacyGametypeInfo( void ) {
 			continue;
 		}
 		wanted = JVM_LegacyGametypeInfoWanted(g_legacyGametypeInfo.integer, level.gametype,
-			(ent->r.svFlags & SVF_BOT) ? 1 : 0, client->pers.isJAPRO, client->pers.isTaystJK) ? qtrue : qfalse;
+			(ent->r.svFlags & SVF_BOT) ? 1 : 0, client->pers.isTaystJK) ? qtrue : qfalse;
 		/* Restore the real serverinfo when a client stops qualifying. */
 		if (!wanted) {
 			if (g_legacyInfoActive[i])
