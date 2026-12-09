@@ -371,6 +371,9 @@ typedef struct bot_state_s
 	int					saberThrowBreakHoldUntil;
 	qboolean			flagPostSettled; // standing on a defended/waiting flag post
 	int					flagPostSince;
+	int					flagPostGoalType;
+	int					flagPostClient;
+	float				flagPostYaw;
 	int					saberThrowSteerTime;
 	int					saberThrowTargetNum;
 	int					saberThrowLane;

@@ -493,7 +493,7 @@ static void G_ForcePowersSetSide(char *forcePowers, int forceSide)
 static void G_AddRandomBotInternal( int team, qboolean arcadeManaged ) {
 	int		i, n, num;
 	float	skill;
-	char	*value, netname[36], *teamstr;
+	char	*value, netname[MAX_INFO_VALUE], *teamstr;
 	gclient_t	*cl;
 
 	num = 0;
@@ -564,11 +564,13 @@ static void G_AddRandomBotInternal( int team, qboolean arcadeManaged ) {
 				else if (team == TEAM_BLUE) teamstr = "blue";
 				else teamstr = "";
 				Q_strncpyz(netname, value, sizeof(netname));
-				Q_CleanStr(netname);
 				if (arcadeManaged)
 					G_AddBot(netname, skill, (teamstr[0] ? teamstr : "free"), 0, "", qtrue, -1);
 				else
+				{
+					Q_CleanStr(netname);
 					trap->SendConsoleCommand( EXEC_INSERT, va("addbot \"%s\" %.2f %s %i\n", netname, skill, teamstr, 0) );
+				}
 				return;
 			}
 		}
@@ -934,6 +936,7 @@ static void G_AddBot( const char *name, float skill, const char *team, int delay
 	int				clientNum, preTeam = TEAM_FREE;
 	char			userinfo[MAX_INFO_STRING] = {0},
 					*botinfo = NULL, *key = NULL, *s = NULL, *botname = NULL, *model = NULL;
+	const char		*connectError;
 
 	// have the server allocate a client slot
 	clientNum = trap->BotAllocateClient();
@@ -1112,10 +1115,13 @@ static void G_AddBot( const char *name, float skill, const char *team, int delay
 	preTeam = bot->client->sess.sessionTeam;
 
 	// have it connect to the game as a normal client
-	if ( ClientConnect( clientNum, qtrue, qtrue ) )
+	connectError = ClientConnect( clientNum, qtrue, qtrue );
+	if ( connectError )
 	{
+		trap->Print(S_COLOR_RED "Error: Bot '%s' could not connect: %s\n", name, connectError);
 		if (arcadeManaged)
 			level.arcadeManagedBot[clientNum] = qfalse;
+		trap->BotFreeClient( clientNum );
 		return;
 	}
 	if (JVM_CyclesLoadout(level.gametype) && playerClass < 0)

@@ -1079,7 +1079,7 @@ void BroadcastTeamChange( gclient_t *client, int oldTeam )
 		return;
 	}
 	if (level.gametype == GT_JOM && client->sess.sessionTeam == TEAM_FREE) {
-		trap->SendServerCommand(-1, va("cp \"%s^7 has joined the game (%s)\n\"",
+		trap->SendServerCommand(-1, va("print \"%s^7 has joined the game (%s)\n\"",
 			client->pers.netname, client->sess.jvmClass == JVM_MERC ? "Merc" :
 			client->sess.jvmClass == JVM_TANK ? "Tank" : "Jedi"));
 		return;

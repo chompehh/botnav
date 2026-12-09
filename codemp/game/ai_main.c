@@ -322,6 +322,7 @@ static void NewBotAI_ApplyPullMistake(bot_state_t *bs);
 static void NewBotAI_ApplyGripEscapePullMistake(bot_state_t *bs);
 static qboolean BotNav_CheckFallingHazard(bot_state_t *bs, vec3_t moveDir, qboolean inCombat);
 static void BotCombat_FilterRangedInput(bot_state_t *bs, bot_input_t *bi);
+static void BotCombat_FilterRangedAttack(bot_state_t *bs, bot_input_t *bi);
 static void BotNav_FilterGapInput(bot_state_t *bs, bot_input_t *bi, int time);
 static void BotNav_ApplyLedgeEscape(bot_state_t *bs, bot_input_t *bi, int time);
 static void BotNav_ApplyWallGrabRecovery(bot_state_t *bs, bot_input_t *bi, int time);
@@ -360,6 +361,7 @@ static qboolean BotNav_OwnFlagPoint(bot_state_t *bs, vec3_t point);
 static qboolean BotNav_CarrierWaiting(bot_state_t *bs, const playerState_t *ps);
 static qboolean BotNav_HasFlagThreat(bot_state_t *bs, const playerState_t *ps);
 static void BotNav_UpdateFlagPost(bot_state_t *bs);
+static void BotSFJ_SetTravelGoal(bot_state_t *bs, const playerState_t *ps, qboolean retreating);
 static qboolean BotNav_CombatPriority(bot_state_t *bs, const playerState_t *ps);
 static qboolean BotNav_TeammatesCanRecover(bot_state_t *bs);
 static qboolean BotSFJ_CombatTravel(const bot_state_t *bs, const playerState_t *ps);
@@ -1397,6 +1399,7 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	const qboolean duelAccept = NewBotAI_DuelAcceptInputActive(bs, time);
 	const qboolean holdCombat = BotNav_ShouldHoldCombat(bs);
 
+	BotNav_UpdateFlagPost(bs);
 	//add the delta angles to the bot's current view angles
 	for (j = 0; j < 3; j++) {
 		bs->viewangles[j] = AngleMod(bs->viewangles[j] + SHORT2ANGLE(bs->cur_ps.delta_angles[j]));
@@ -1429,6 +1432,8 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 		}
 	}
 	//change the bot view angles
+	if (bs->flagPostSettled)
+		bs->ideal_viewangles[YAW] = bs->flagPostYaw;
 	BotChangeViewAngles(bs, (float) elapsed_time / 1000);
 	if (NewBotAI_DuelPrepareInputActive(bs, time))
 	{
@@ -1543,6 +1548,13 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	}
 	if (elevatorEscape)
 		bi.actionflags &= ~ACTION_WALK;
+	BotNav_UpdateFlagPost(bs);
+	if (!elevatorEscape && bs->flagPostSettled)
+	{
+		bi.viewangles[YAW] = bs->flagPostYaw;
+		bs->viewangles[YAW] = bs->ideal_viewangles[YAW] = bs->flagPostYaw;
+	}
+	BotCombat_FilterRangedAttack(bs, &bi);
 	bs->sfjLastRandomUse = BotInputToUserCommand(&bi, &bs->lastucmd,
 		bs->cur_ps.delta_angles, time,
 		bs->noUseTime, bs->sfjOwnsInput || bs->navWallJumpUntil > time ? qfalse : qtrue);
@@ -1604,6 +1616,12 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	{
 		bs->lastucmd.forwardmove = NewBotAI_WalkMove(bs->lastucmd.forwardmove);
 		bs->lastucmd.rightmove = NewBotAI_WalkMove(bs->lastucmd.rightmove);
+	}
+	if (!elevatorEscape && bs->flagPostSettled)
+	{
+		bs->lastucmd.forwardmove = bs->lastucmd.rightmove = 0;
+		bs->lastucmd.upmove = time - bs->flagPostSince >= BOT_FLAG_POST_CROUCH_MS ? -127 : 0;
+		bs->lastucmd.angles[YAW] = ANGLE2SHORT(bs->flagPostYaw) - bs->cur_ps.delta_angles[YAW];
 	}
 	NewBotAI_RecordCounterEscape(bs, &bs->lastucmd, time);
 	//subtract the delta angles
@@ -1720,6 +1738,11 @@ int BotAI(int client, float thinktime) {
 			NewBotAI(bs, thinktime);
 		else
 			StandardBotAI(bs, thinktime);
+	}
+	if (JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY)
+	{
+		BotSFJ_SetTravelGoal(bs, &bs->cur_ps, BotSFJ_ClientCarriesFlag(g_entities[bs->client].client));
+		BotNav_UpdateFlagPost(bs);
 	}
 	if ((!routeSoak || bs->sfjSoakState == 2) &&
 		!NewBotAI_DuelAcceptInputActive(bs, level.time) &&
@@ -2256,7 +2279,7 @@ static void BotNav_CheckProgress(bot_state_t *bs)
 	float distance;
 	int goal;
 
-	if (!bs->wpCurrent || !bs->wpDestination || bs->wpCamping ||
+	if (!bs->wpCurrent || !bs->wpDestination || bs->wpCamping || bs->flagPostSettled ||
 		(bs->currentEnemy && bs->frame_Enemy_Vis) || BotNav_SFJTravelOwnsInput(bs))
 	{
 		bs->navProgressGoal = 0;
@@ -3796,26 +3819,11 @@ static void BotNav_FilterFlagInput(bot_state_t *bs, bot_input_t *bi)
 	gentity_t *enemy = bs->currentEnemy;
 	playerState_t *ps = &self->client->ps;
 	vec3_t flag;
-	wpobject_t *base;
-	const float *waitPoint;
 	forcePowers_t power;
 	int choice, powerLevel, selected;
 
 	if (!BotNav_OwnFlagPoint(bs, flag) || ps->pm_type != PM_NORMAL)
 		return;
-	base = self->client->sess.sessionTeam == TEAM_RED ? oFlagRed : oFlagBlue;
-	waitPoint = base && base->inuse ? base->origin : flag;
-	if (BotNav_CarrierWaiting(bs, ps) && ps->groundEntityNum != ENTITYNUM_NONE &&
-		Distance(ps->origin, waitPoint) <= BASE_FLAGWAIT_DISTANCE &&
-		!BotNav_HasFlagThreat(bs, ps) && !bs->saberDefenseActive &&
-		!bs->runningLikeASissy && !bs->runningToEscapeThreat &&
-		ps->fd.forceGripBeingGripped <= level.time && ps->forceHandExtend == HANDEXTEND_NONE)
-	{
-		bi->actionflags &= ~(ACTION_MOVEFORWARD | ACTION_MOVEBACK | ACTION_MOVELEFT |
-			ACTION_MOVERIGHT | ACTION_JUMP | ACTION_DELAYEDJUMP | ACTION_WALK);
-		VectorClear(bi->dir);
-		bi->speed = 0.0f;
-	}
 	if (!bot_forcepowers.integer || !BotNav_HasFlagThreat(bs, ps) ||
 		!enemy || !enemy->client || !PassStandardEnemyChecks(bs, enemy) ||
 		(bi->actionflags & (ACTION_ALT_ATTACK | ACTION_USE)) ||
@@ -8826,6 +8834,7 @@ static void BotSFJ_SetTravelGoal(bot_state_t *bs, const playerState_t *ps,
 			enemyCarrier >= 0 && baseGoal &&
 			Distance(enemyGoal, baseGoal) < BOT_CTF_CARRIER_BASE_RADIUS))
 			type = BOT_SFJ_GOAL_FLAG_RECOVER;
+		type = BotSFJ_FlagTeamGoal(type, BotNav_TeammatesCanRecover(bs));
 		if (type == BOT_SFJ_GOAL_FLAG_SCORE || type == BOT_SFJ_GOAL_FLAG_DEFEND ||
 			type == BOT_SFJ_GOAL_FLAG_WAIT)
 			goal = base && base->inuse ? base->origin : own && own->inuse ?
@@ -12582,35 +12591,67 @@ static qboolean BotNav_HasFlagThreat(bot_state_t *bs, const playerState_t *ps)
 }
 
 /*
- * Defenders and carriers waiting at home used to keep walking toward a flag point a
- * few units away, overshoot and turn back: a rapid shuffle in place. Once there,
- * stand still (crouch after a few seconds) until an enemy shows up or the post moves.
+ * Arrival hysteresis gives guards and escorts one stable owner for final input.
  */
 static void BotNav_UpdateFlagPost(bot_state_t *bs)
 {
-	const playerState_t *ps = &g_entities[bs->client].client->ps;
+	gentity_t *self = &g_entities[bs->client];
+	playerState_t *ps = &self->client->ps;
 	const float *post = NULL;
+	vec3_t sightPoint, eye;
+	qboolean samePost = bs->flagPostGoalType == bs->sfjTravelGoalType &&
+		bs->flagPostClient == bs->sfjTravelGoalClient;
 	float dx, dy;
 
 	if ((JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY) &&
-		ps->groundEntityNum != ENTITYNUM_NONE && !bs->sfjRoute &&
-		!(bs->currentEnemy && bs->frame_Enemy_Vis) && !BotNav_HasFlagThreat(bs, ps))
+		self->health > 0 && ps->pm_type == PM_NORMAL && !ps->duelInProgress &&
+		ps->groundEntityNum != ENTITYNUM_NONE && bs->sfjTravelGoalValid &&
+		!(ps->groundEntityNum >= 0 && ps->groundEntityNum < ENTITYNUM_WORLD &&
+		  g_entities[ps->groundEntityNum].s.eType == ET_MOVER) &&
+		!BotNav_CombatPriority(bs, ps) && !BotNav_HasFlagThreat(bs, ps) &&
+		!bs->saberDefenseActive && !bs->saberTechniqueOwnsInputs && !bs->gripkickActive &&
+		!bs->runningLikeASissy && !bs->runningToEscapeThreat &&
+		bs->combatAction != BOT_COMBAT_ACTION_RETREAT_DEFENSE &&
+		bs->navHazardUntil <= level.time && bs->navWallJumpUntil <= level.time &&
+		bs->forceJumpChargeTime <= level.time && bs->forceJumping <= level.time &&
+		bs->sfjLedgeUntil <= level.time && !bs->sfjWallRunStage && !bs->sfjRouteWallStage &&
+		!NewBotAI_HasExclusiveFlipkickMovement(bs) &&
+		ps->fd.forceGripBeingGripped <= level.time && ps->forceHandExtend == HANDEXTEND_NONE &&
+		ps->saberLockTime <= level.time &&
+		!BG_InRoll(ps, ps->legsAnim) && !BG_InKnockDown(ps->legsAnim) &&
+		(!bs->lastHurtTime || level.time - bs->lastHurtTime >= BOT_ROUTE_HARD_HIT_MS))
 	{
-		if (bs->sfjTravelGoalValid && bs->sfjTravelGoalClient < 0 &&
-			(bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_DEFEND ||
-			 bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_WAIT))
+		if (bs->sfjTravelGoalClient < 0 &&
+			((bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_DEFEND &&
+			  BotNav_TeammatesCanRecover(bs)) ||
+			 (bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_WAIT &&
+			  BotNav_CarrierWaiting(bs, ps))))
 			post = bs->sfjTravelGoal;
-		else if (bs->wpDestination && !bs->wpCamping &&
-			(bs->wpDestination == flagRed || bs->wpDestination == flagBlue ||
-			 bs->wpDestination == oFlagRed || bs->wpDestination == oFlagBlue))
-			post = bs->wpDestination->origin;
+		else if (bs->sfjTravelGoalType == BOT_SFJ_GOAL_ESCORT &&
+			bs->sfjTravelGoalClient >= 0 && bs->sfjTravelGoalClient < level.maxclients)
+		{
+			gentity_t *carrier = &g_entities[bs->sfjTravelGoalClient];
+			if (carrier != self && carrier->inuse && carrier->client && carrier->health > 0 &&
+				carrier->client->pers.connected == CON_CONNECTED &&
+				carrier->client->sess.sessionTeam != TEAM_SPECTATOR &&
+				OnSameTeam(self, carrier) &&
+				BotSFJ_ClientCarriesFlag(carrier->client))
+				post = carrier->client->ps.origin;
+		}
 	}
 	if (post)
 	{
 		dx = post[0] - ps->origin[0];
 		dy = post[1] - ps->origin[1];
-		if (!BotSFJ_FlagPostSettled(bs->flagPostSettled, sqrtf(dx * dx + dy * dy),
+		VectorCopy(ps->origin, eye);
+		eye[2] += ps->viewheight;
+		VectorCopy(post, sightPoint);
+		sightPoint[2] += 24.0f;
+		if (!BotSFJ_FlagPostArrived(bs->sfjTravelGoalType, samePost && bs->flagPostSettled,
+			sqrtf(dx * dx + dy * dy),
 			post[2] - ps->origin[2]))
+			post = NULL;
+		else if (!OrgVisible(eye, sightPoint, bs->client))
 			post = NULL;
 	}
 	if (!post)
@@ -12619,14 +12660,14 @@ static void BotNav_UpdateFlagPost(bot_state_t *bs)
 		bs->flagPostSince = 0;
 		return;
 	}
-	if (!bs->flagPostSettled)
+	if (!bs->flagPostSettled || !samePost)
 	{
 		bs->flagPostSettled = qtrue;
 		bs->flagPostSince = level.time;
+		bs->flagPostYaw = ps->viewangles[YAW];
+		bs->flagPostGoalType = bs->sfjTravelGoalType;
+		bs->flagPostClient = bs->sfjTravelGoalClient;
 	}
-	bs->beStill = level.time + 100;
-	if (level.time - bs->flagPostSince >= BOT_FLAG_POST_CROUCH_MS)
-		bs->duckTime = level.time + 100;
 }
 
 static qboolean BotNav_CombatPriority(bot_state_t *bs, const playerState_t *ps)
@@ -13078,7 +13119,10 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 	if (!bot_strafejumps.integer || bot_strafejumpfrequency.integer <= 0)
 	{
 		BotSFJ_DebugReject(bs, "strafe initiation disabled");
-		BotSFJ_Clear(bs);
+		if (JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY)
+			BotSFJ_YieldToCombat(bs);
+		else
+			BotSFJ_Clear(bs);
 		return;
 	}
 	ps = &g_entities[bs->client].client->ps;
@@ -13098,6 +13142,13 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 	airborneJump = BotSFJ_PhaseInProgress(bs->sfjPhase) &&
 		ps->groundEntityNum == ENTITYNUM_NONE;
 	BotSFJ_UpdatePursuit(bs);
+	BotNav_UpdateFlagPost(bs);
+	if (bs->flagPostSettled)
+	{
+		if (bs->sfjRoute || bs->sfjWalking || BotSFJ_PhaseInProgress(bs->sfjPhase))
+			BotSFJ_YieldToCombat(bs);
+		return;
+	}
 	if ((!postKick && BotNav_CombatPriority(bs, ps)) ||
 		(ps->groundEntityNum != ENTITYNUM_NONE && BotNav_CarrierWaiting(bs, ps)))
 	{
@@ -13590,7 +13641,10 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 		return;
 	if (!bot_strafejumps.integer || bot_strafejumpfrequency.integer <= 0)
 	{
-		BotSFJ_Clear(bs);
+		if (JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY)
+			BotSFJ_YieldToCombat(bs);
+		else
+			BotSFJ_Clear(bs);
 		return;
 	}
 	/* A recorded wallrun replay owns the input until the bot leaves the wall. */
@@ -13602,6 +13656,12 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 		return;
 	}
 	ps = &g_entities[bs->client].client->ps;
+	if (bs->flagPostSettled)
+	{
+		if (bs->sfjRoute || bs->sfjWalking || BotSFJ_PhaseInProgress(bs->sfjPhase))
+			BotSFJ_YieldToCombat(bs);
+		return;
+	}
 	if (ps->groundEntityNum != ENTITYNUM_NONE &&
 		((BotNav_CombatPriority(bs, ps) &&
 		  !(bs->sfjIntent == BOT_SFJ_INTENT_RETREAT &&
@@ -16007,8 +16067,10 @@ int CTFTakesPriority(bot_state_t *bs)
 			dropped ? Distance(bs->origin, drop->r.currentOrigin) : -1.0f;
 		const float teammateCost = teammateCarrier >= 0 ?
 			Distance(bs->origin, g_entities[teammateCarrier].client->ps.origin) : -1.0f;
-		const int goal = BotSFJ_DefensiveFlagGoal(BotGetAggressionBias(bs), 0,
-			ownCarrier >= 0 || dropped, ownCost, teammateCost);
+		const int goal = BotSFJ_FlagTeamGoal(
+			BotSFJ_DefensiveFlagGoal(BotGetAggressionBias(bs), 0,
+				ownCarrier >= 0 || dropped, ownCost, teammateCost),
+			BotNav_TeammatesCanRecover(bs));
 
 		if (goal != BOT_SFJ_GOAL_NONE)
 		{
@@ -16023,6 +16085,11 @@ int CTFTakesPriority(bot_state_t *bs)
 			else if (goal == BOT_SFJ_GOAL_ESCORT)
 			{
 				if (BotGuardFlagCarrier(bs))
+					goto success;
+			}
+			else if (goal == BOT_SFJ_GOAL_FLAG_ATTACK)
+			{
+				if (BotGetEnemyFlag(bs))
 					goto success;
 			}
 			else if (BotGetFlagHome(bs))
@@ -16055,7 +16122,9 @@ int CTFTakesPriority(bot_state_t *bs)
 			dropped ? Distance(bs->origin, drop->r.currentOrigin) : -1.0f;
 		const float teammateCost = teammateCarrier >= 0 ?
 			Distance(bs->origin, g_entities[teammateCarrier].client->ps.origin) : -1.0f;
-		const int goal = BotSFJ_DefenderGoal(ownCarrier >= 0 || dropped, ownCost, teammateCost);
+		const int goal = BotSFJ_FlagTeamGoal(
+			BotSFJ_DefenderGoal(ownCarrier >= 0 || dropped, ownCost, teammateCost),
+			BotNav_TeammatesCanRecover(bs));
 
 		/* Do not let an old equipment goal undo recovery or escort navigation. */
 		dosw = 0;
@@ -16067,6 +16136,11 @@ int CTFTakesPriority(bot_state_t *bs)
 		else if (goal == BOT_SFJ_GOAL_ESCORT)
 		{
 			if (BotGuardFlagCarrier(bs))
+				goto success;
+		}
+		else if (goal == BOT_SFJ_GOAL_FLAG_ATTACK)
+		{
+			if (BotGetEnemyFlag(bs))
 				goto success;
 		}
 		else if (BotGetFlagHome(bs))
@@ -16724,8 +16798,8 @@ static void BotCombat_ApplyDisruptorSnipe(bot_state_t *bs, usercmd_t *ucmd, int 
 {
 	const playerState_t *ps;
 	gentity_t *enemy;
-	qboolean want, grounded, safeLanding, inView, movementOwned;
-	vec3_t toEnemy, forward;
+	qboolean want, grounded, safeLanding, inView, movementOwned, enemyVisible;
+	vec3_t toEnemy, forward, eye, target;
 	int fullMs;
 
 	if (!bs || !ucmd || !g_entities[bs->client].client)
@@ -16745,17 +16819,23 @@ static void BotCombat_ApplyDisruptorSnipe(bot_state_t *bs, usercmd_t *ucmd, int 
 		(bs->snipeAirborne || ps->velocity[2] >= -80.0f) &&
 		BotCombat_AirSnipeLandingSafe(bs));
 	inView = qfalse;
-	if (enemy && enemy->client && enemy->health > 0 && bs->frame_Enemy_Vis)
+	enemyVisible = qfalse;
+	if (enemy && enemy->inuse && enemy->client && bs->frame_Enemy_Vis &&
+		PassStandardEnemyChecks(bs, enemy))
 	{
-		VectorSubtract(enemy->client->ps.origin, ps->origin, toEnemy);
-		toEnemy[2] += enemy->client->ps.viewheight - ps->viewheight;
+		VectorCopy(ps->origin, eye);
+		eye[2] += ps->viewheight;
+		VectorCopy(enemy->client->ps.origin, target);
+		target[2] += enemy->client->ps.viewheight;
+		enemyVisible = EntityVisibleBox(eye, NULL, NULL, target, bs->client, enemy->s.number);
+		VectorSubtract(target, eye, toEnemy);
 		VectorNormalize(toEnemy);
 		AngleVectors(ps->viewangles, forward, NULL, NULL);
 		inView = DotProduct(toEnemy, forward) >= 0.7071f;
 	}
 	want = BotCombat_SnipeWanted(bot_disruptor_sniperange.value, qtrue,
 		ps->ammo[weaponData[WP_DISRUPTOR].ammoIndex] >= weaponData[WP_DISRUPTOR].altEnergyPerShot,
-		enemy && enemy->client && enemy->health > 0 && bs->frame_Enemy_Vis,
+		enemyVisible && inView,
 		BotCombat_AirSnipeAllowed(grounded, ps->velocity[2], bs->snipeAirborne,
 			inView, safeLanding, movementOwned), movementOwned,
 		bs->frame_Enemy_Len) ? qtrue : qfalse;
@@ -16934,6 +17014,54 @@ static int BotCombat_SelectRanged(bot_state_t *bs, int *altOut)
 		}
 	}
 	return bestWeapon;
+}
+
+static qboolean BotCombat_RangedTargetInView(bot_state_t *bs, const bot_input_t *bi,
+	gentity_t *target)
+{
+	vec3_t point, angles, eye;
+	qboolean eligible;
+
+	if (!target || !target->inuse)
+		return qfalse;
+	eligible = target->takedamage;
+	if (target->client)
+	{
+		eligible = target == bs->currentEnemy && bs->frame_Enemy_Vis &&
+			PassStandardEnemyChecks(bs, target);
+		VectorCopy(target->client->ps.origin, point);
+		point[2] += target->client->ps.viewheight - 24;
+	}
+	else
+	{
+		VectorAdd(target->r.absmin, target->r.absmax, point);
+		VectorScale(point, 0.5f, point);
+	}
+	VectorCopy(g_entities[bs->client].client->ps.origin, eye);
+	eye[2] += g_entities[bs->client].client->ps.viewheight;
+	VectorSubtract(point, eye, angles);
+	vectoangles(angles, angles);
+	return BotCombat_RangedFireAllowed(target->health > 0, eligible,
+		eligible && EntityVisibleBox(eye, NULL, NULL, point, bs->client, target->s.number),
+		AngleDelta(angles[YAW], bi->viewangles[YAW]),
+		AngleDelta(angles[PITCH], bi->viewangles[PITCH])) ? qtrue : qfalse;
+}
+
+static void BotCombat_FilterRangedAttack(bot_state_t *bs, bot_input_t *bi)
+{
+	if (!BotCombat_IsMerc(bs) || bs->cur_ps.weapon <= WP_SABER ||
+		g_entities[bs->client].health <= 0)
+		return;
+	if ((bi->actionflags & (ACTION_ATTACK | ACTION_ALT_ATTACK)) &&
+		!BotCombat_RangedTargetInView(bs, bi, bs->currentEnemy) &&
+		!BotCombat_RangedTargetInView(bs, bi, bs->shootGoal) &&
+		!BotCombat_RangedTargetInView(bs, bi, bs->dangerousObject) &&
+		!(bs->cur_ps.weapon == WP_DET_PACK && bs->cur_ps.hasDetPackPlanted &&
+			(bi->actionflags & ACTION_ALT_ATTACK)))
+	{
+		bi->actionflags &= ~(ACTION_ATTACK | ACTION_ALT_ATTACK);
+		bs->doAttack = bs->doAltAttack = 0;
+	}
 }
 
 static void BotCombat_FilterRangedInput(bot_state_t *bs, bot_input_t *bi)
@@ -36044,8 +36172,8 @@ static qboolean NewBotAI_CheckStuckRespawn(bot_state_t *bs)
 	}
 	VectorSubtract(ent->client->ps.origin, bs->stuckCheckOrigin, delta);
 	distance = VectorLength(delta);
-	/* Meditating is a deliberate wait, never a reason to respawn. */
-	if (bs->stuckCheckSince <= 0 || distance > 32.0f ||
+	/* Deliberate waits are not stuck-navigation failures. */
+	if (bs->stuckCheckSince <= 0 || distance > 32.0f || bs->flagPostSettled ||
 		bs->passiveMeditateAction != NEWBOTAI_MEDITATE_NONE || NewBotAI_ClientMeditating(ent))
 	{
 		bs->stuckCheckSince = level.time;
@@ -37147,6 +37275,8 @@ void StandardBotAI(bot_state_t *bs, float thinktime)
 		}
 	}
 
+	if (JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY)
+		BotSFJ_SetTravelGoal(bs, &bs->cur_ps, BotSFJ_ClientCarriesFlag(g_entities[bs->client].client));
 	BotNav_UpdateFlagPost(bs);
 
 	if (bs->wpCurrent)
@@ -38052,7 +38182,8 @@ void StandardBotAI(bot_state_t *bs, float thinktime)
 		}
 	}
 
-	if (bs->beStill < level.time && !WaitingForNow(bs, bs->goalPosition) && !fjHalt)
+	if (!bs->flagPostSettled && bs->beStill < level.time &&
+		!WaitingForNow(bs, bs->goalPosition) && !fjHalt)
 	{
 		VectorSubtract(bs->goalPosition, bs->origin, bs->goalMovedir);
 		if (bs->sfjCorridorValid && bs->sfjOwnsInput && bs->wpCurrent &&

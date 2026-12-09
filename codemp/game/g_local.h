@@ -2021,7 +2021,7 @@ void G_ArcadeResetClientRunState(int clientNum);
 void G_ArcadeClearClientParticipationState(int clientNum);
 void G_ArcadeHandlePlayerDeath(gentity_t *self, gentity_t *attacker);
 void G_ArcadeHandlePlayerDisconnect(int clientNum);
-qboolean G_AddArcadeScore(const char *username, const char *mapname, int score, int level, int kills, int end_time);
+qboolean G_AddArcadeScore(const char *username, const char *mapname, int score, int level, int kills, int end_time, const char *playerScores);
 qboolean G_GetArcadeTopScore(const char *mapname, int *scoreOut, char *usernameOut, int usernameOutSize, qboolean *queryFailedOut);
 void G_AddDuel(char *winner, char *loser, int winnerLevel, int loserLevel, int start_time, int type, int winner_hp, int winner_shield);
 qboolean G_GetDuelParticipantName(gentity_t *ent, char *name, int nameSize);

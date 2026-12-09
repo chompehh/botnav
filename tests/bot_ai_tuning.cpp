@@ -3517,6 +3517,18 @@ BOOST_AUTO_TEST_CASE( gun_bots_fire_on_the_move_and_kite_melee_threats )
 	BOOST_CHECK( !BotCombat_GunKiteWanted( 0.0f, 1, 1, 100.0f ) );
 }
 
+BOOST_AUTO_TEST_CASE( merc_fire_stops_on_target_loss_or_route_view_turn )
+{
+	BOOST_CHECK( BotCombat_RangedFireAllowed( 1, 1, 1, 10.0f, -5.0f ) );
+	BOOST_CHECK( !BotCombat_RangedFireAllowed( 1, 1, 0, 10.0f, -5.0f ) );
+	BOOST_CHECK( !BotCombat_RangedFireAllowed( 0, 1, 1, 10.0f, -5.0f ) );
+	BOOST_CHECK( !BotCombat_RangedFireAllowed( 1, 0, 1, 10.0f, -5.0f ) );
+	BOOST_CHECK( !BotCombat_RangedFireAllowed( 1, 1, 1, 90.0f, 0.0f ) );
+	BOOST_CHECK( !BotCombat_RangedFireAllowed( 1, 1, 1, 0.0f, -90.0f ) );
+	BOOST_CHECK( BotCombat_RangedFireAllowed( 1, 1, 1, -45.0f, 45.0f ) );
+	BOOST_CHECK( !BotCombat_RangedFireAllowed( 1, 1, 1, 45.1f, 0.0f ) );
+}
+
 BOOST_AUTO_TEST_CASE( disruptor_snipes_only_still_at_range_and_waits_for_the_head )
 {
 	BOOST_CHECK( BotCombat_SnipeWanted( 512.0f, 1, 1, 1, 1, 0, 900.0f ) );
@@ -7356,4 +7368,28 @@ BOOST_AUTO_TEST_CASE( flag_post_arrival_holds_through_small_overshoot )
 	BOOST_CHECK( BotSFJ_FlagPostSettled( 1, 96.0f, 0.0f ) );
 	BOOST_CHECK( !BotSFJ_FlagPostSettled( 1, 97.0f, 0.0f ) );
 	BOOST_CHECK( !BotSFJ_FlagPostSettled( 1, 10.0f, 64.0f ) );
+}
+
+BOOST_AUTO_TEST_CASE( flag_posts_only_hold_defense_wait_and_nearby_escorts )
+{
+	BOOST_CHECK( BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_FLAG_DEFEND, 0, 40.0f, 0.0f) );
+	BOOST_CHECK( BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_FLAG_WAIT, 1, 96.0f, 0.0f) );
+	for (int goal : {BOT_SFJ_GOAL_FLAG_ATTACK, BOT_SFJ_GOAL_FLAG_RECOVER,
+		BOT_SFJ_GOAL_FLAG_SCORE, BOT_SFJ_GOAL_ENEMY, BOT_SFJ_GOAL_NONE})
+		BOOST_CHECK( !BotSFJ_FlagPostArrived(goal, 1, 0.0f, 0.0f) );
+	BOOST_CHECK( BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_ESCORT, 0, 128.0f, 0.0f) );
+	BOOST_CHECK( !BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_ESCORT, 0, 129.0f, 0.0f) );
+	BOOST_CHECK( BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_ESCORT, 1, 192.0f, 0.0f) );
+	BOOST_CHECK( !BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_ESCORT, 1, 193.0f, 0.0f) );
+	BOOST_CHECK( !BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_ESCORT, 1, 64.0f, 64.0f) );
+	BOOST_CHECK( !BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_ESCORT, 1, NAN, 0.0f) );
+}
+
+BOOST_AUTO_TEST_CASE( solo_flag_defenders_attack_without_overriding_recovery_or_escort )
+{
+	BOOST_CHECK_EQUAL( BotSFJ_FlagTeamGoal(BOT_SFJ_GOAL_FLAG_DEFEND, 0), BOT_SFJ_GOAL_FLAG_ATTACK );
+	BOOST_CHECK_EQUAL( BotSFJ_FlagTeamGoal(BOT_SFJ_GOAL_FLAG_DEFEND, 1), BOT_SFJ_GOAL_FLAG_DEFEND );
+	for (int goal : {BOT_SFJ_GOAL_FLAG_RECOVER, BOT_SFJ_GOAL_ESCORT,
+		BOT_SFJ_GOAL_FLAG_SCORE, BOT_SFJ_GOAL_FLAG_WAIT, BOT_SFJ_GOAL_NONE})
+		BOOST_CHECK_EQUAL( BotSFJ_FlagTeamGoal(goal, 0), goal );
 }

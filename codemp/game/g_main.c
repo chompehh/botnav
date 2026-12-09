@@ -578,7 +578,7 @@ static void G_ArcadePrintScoreSnapshot(gentity_t *receiver, const char *title, q
 	int indices[MAX_CLIENTS];
 	int count = 0;
 	int topScore = 0;
-	char topName[MAX_NETNAME] = {0};
+	char topName[G_ARCADE_TEAM_NAMES_SIZE] = {0};
 	qboolean topScoreQueryFailed = qfalse;
 
 	if (!G_ArcadeCanReceiveMessages(receiver))
@@ -594,28 +594,14 @@ static void G_ArcadePrintScoreSnapshot(gentity_t *receiver, const char *title, q
 		{
 			continue;
 		}
-		if (!level.arcadeParticipant[i] && !level.arcadeQueued[i] &&
-			ent->client->sess.sessionTeam != TEAM_FREE &&
-			ent->client->sess.sessionTeam != TEAM_SPECTATOR)
+		if (!level.arcadeParticipant[i] && !level.arcadeQueued[i])
 		{
 			continue;
 		}
 		indices[count++] = i;
 	}
 
-	for (i = 0; i < count; i++)
-	{
-		int j;
-		for (j = i + 1; j < count; j++)
-		{
-			if (level.arcadeScore[indices[j]] > level.arcadeScore[indices[i]])
-			{
-				int tmp = indices[i];
-				indices[i] = indices[j];
-				indices[j] = tmp;
-			}
-		}
-	}
+	G_ArcadeRankPlayers(indices, count, level.arcadeScore);
 
 	trap->SendServerCommand(receiver - g_entities, va("print \"\n^5%s\n\"", title));
 	trap->SendServerCommand(receiver - g_entities, "print \" ^5#  Name                     Round      Total      Kills      Status\n\"");
@@ -1579,6 +1565,56 @@ void G_ArcadeHandlePlayerDisconnect(int clientNum)
 	}
 }
 
+static void G_ArcadeSaveRunScore(void)
+{
+	int indices[MAX_CLIENTS];
+	int count = 0;
+	int kills = 0;
+	int i;
+	qboolean loggedIn = qtrue;
+	qboolean saved = qfalse;
+	char names[G_ARCADE_TEAM_NAMES_SIZE] = {0};
+	char scores[G_ARCADE_TEAM_SCORES_SIZE] = {0};
+
+	for (i = 0; i < MAX_CLIENTS; i++)
+	{
+		if (!level.arcadeParticipant[i] || !G_ArcadeCanReceiveMessages(&g_entities[i]))
+			continue;
+		indices[count++] = i;
+		kills += level.arcadeTotalKills[i];
+		if (!G_ArcadePlayerIsLoggedIn(&g_entities[i]))
+			loggedIn = qfalse;
+	}
+	if (!count)
+		return;
+	G_ArcadeRankPlayers(indices, count, level.arcadeScore);
+	if (loggedIn)
+	{
+		for (i = 0; i < count; i++)
+		{
+			const int clientNum = indices[i];
+			if (!G_ArcadeAppendTeamPlayer(names, sizeof(names), scores, sizeof(scores),
+				g_entities[clientNum].client->pers.userName, level.arcadeScore[clientNum]))
+			{
+				trap->Print("Arcade: team score record exceeds buffer capacity.\n");
+				break;
+			}
+		}
+		if (i == count)
+			saved = G_AddArcadeScore(names, level.rawmapname, level.arcadeScore[indices[0]],
+				level.arcadeLevel, kills, level.time, scores);
+	}
+	for (i = 0; i < count; i++)
+	{
+		if (!loggedIn)
+			trap->SendServerCommand(indices[i], count > 1 ?
+				"print \"^3Arcade: all teammates must /login to save team highscores.\n\"" :
+				"print \"^3Use /login to save highscores.\n\"");
+		else if (!saved)
+			trap->SendServerCommand(indices[i], "print \"^1Arcade: failed to save score.\n\"");
+	}
+}
+
 static void G_ArcadeFinishRound(qboolean gameOver, qboolean arcadeComplete)
 {
 	int i;
@@ -1639,32 +1675,7 @@ static void G_ArcadeFinishRound(qboolean gameOver, qboolean arcadeComplete)
 			}
 		}
 
-		if (gameOver)
-		{
-			int topScore = 0;
-			char topName[MAX_NETNAME] = {0};
-			if (G_ArcadePlayerIsLoggedIn(ent))
-			{
-				if (!G_AddArcadeScore(ent->client->pers.userName, level.rawmapname, level.arcadeScore[i],
-					level.arcadeLevel, level.arcadeTotalKills[i], level.time))
-				{
-					trap->SendServerCommand(i, "print \"^1Arcade: failed to save score.\n\"");
-				}
-			}
-			G_GetArcadeTopScore(level.rawmapname, &topScore, topName, sizeof(topName), NULL);
-			G_ArcadeSendCenterMessage(ent,
-				arcadeComplete ? "^2ARCADE COMPLETE" : "^1GAME OVER",
-				arcadeComplete ? roundScore : level.arcadeScore[i], level.arcadeScore[i], topScore,
-				arcadeComplete ? flawlessVictory : qfalse);
-			if (!G_ArcadePlayerIsLoggedIn(ent))
-			{
-				trap->SendServerCommand(i, "print \"^3Use /login to save highscores.\n\"");
-			}
-		}
-		else
-		{
-			G_ArcadeSyncClientScoreboardScore(ent);
-		}
+		G_ArcadeSyncClientScoreboardScore(ent);
 	}
 
 	if (!gameOver)
@@ -1673,6 +1684,19 @@ static void G_ArcadeFinishRound(qboolean gameOver, qboolean arcadeComplete)
 	}
 	else
 	{
+		int topScore = 0;
+		G_ArcadeSaveRunScore();
+		G_GetArcadeTopScore(level.rawmapname, &topScore, NULL, 0, NULL);
+		for (i = 0; i < MAX_CLIENTS; i++)
+		{
+			gentity_t *ent = &g_entities[i];
+			if (!level.arcadeParticipant[i] || !G_ArcadeCanReceiveMessages(ent))
+				continue;
+			G_ArcadeSendCenterMessage(ent,
+				arcadeComplete ? "^2ARCADE COMPLETE" : "^1GAME OVER",
+				arcadeComplete ? level.arcadeLastRoundScore[i] : level.arcadeScore[i],
+				level.arcadeScore[i], topScore, arcadeComplete && level.arcadeLastRoundFlawless[i]);
+		}
 		G_ArcadeBroadcastScoreSnapshot(arcadeComplete ? "ARCADE COMPLETE - FINAL SCORES" : "GAME OVER - FINAL SCORES", qtrue);
 	}
 

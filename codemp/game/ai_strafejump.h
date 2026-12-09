@@ -143,6 +143,23 @@ static inline int BotSFJ_FlagPostSettled(int settled, float distance2D, float he
 	return distance2D <= (settled ? BOT_FLAG_POST_LEAVE : BOT_FLAG_POST_ARRIVE);
 }
 
+static inline int BotSFJ_FlagTeamGoal(int goal, int hasSupport)
+{
+	return goal == BOT_SFJ_GOAL_FLAG_DEFEND && !hasSupport ?
+		BOT_SFJ_GOAL_FLAG_ATTACK : goal;
+}
+
+static inline int BotSFJ_FlagPostArrived(int goal, int settled,
+	float distance2D, float heightDelta)
+{
+	if (goal == BOT_SFJ_GOAL_ESCORT)
+		return isfinite(distance2D) && isfinite(heightDelta) &&
+			fabsf(heightDelta) <= 48.0f && distance2D <= (settled ? 192.0f : 128.0f);
+	if (goal != BOT_SFJ_GOAL_FLAG_DEFEND && goal != BOT_SFJ_GOAL_FLAG_WAIT)
+		return 0;
+	return BotSFJ_FlagPostSettled(settled, distance2D, heightDelta);
+}
+
 static inline int BotSFJ_DefenderGoal(int ownUnsafe, float ownCost, float teammateCost)
 {
 	if (ownUnsafe && ownCost >= 0.0f && (teammateCost < 0.0f || ownCost <= teammateCost))

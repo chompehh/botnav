@@ -3282,6 +3282,13 @@ static inline int BotNav_CrusherLethal(int damage, int crusherFlag)
 // change the world-space wish, which is kept through the aim turn.
 #define BOTCOMBAT_GUN_MOVEFIRE_MAX_RANGE 2048.0f
 
+static inline int BotCombat_RangedFireAllowed(int targetAlive, int targetEligible,
+	int targetVisible, float yawError, float pitchError)
+{
+	return targetAlive && targetEligible && targetVisible &&
+		fabsf(yawError) <= 45.0f && fabsf(pitchError) <= 45.0f;
+}
+
 static inline int BotCombat_GunMoveFireAllowed(int enabled, int holdingGun, int hasAmmo,
 	int enemyVisible, int enemyAlive, float enemyDistance)
 {
