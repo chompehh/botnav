@@ -4130,7 +4130,8 @@ void ClientSpawn(gentity_t *ent) {
 		client->ps.fd.forceDoInit = 1;
 		ClientUserinfoChanged(index);
 		G_WriteClientSessionData(client);
-		BroadcastTeamChange(client, client->sess.sessionTeam);
+		if (!(ent->r.svFlags & SVF_BOT))
+			BroadcastTeamChange(client, client->sess.sessionTeam);
 	}
 
 	//first we want the userinfo so we can see if we should update this client's saber -rww

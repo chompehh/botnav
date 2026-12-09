@@ -1,11 +1,113 @@
 #include "../codemp/qcommon/q_shared.h"
 #include "bg_public.h"
 #include "../codemp/game/g_arcade_rules.h"
+#include "sqlite3.h"
 #include <boost/test/unit_test.hpp>
+#include <algorithm>
+#include <fstream>
 #include <limits>
+#include <sstream>
 #include <string>
 
 BOOST_AUTO_TEST_SUITE(jvm_rules)
+
+static std::string ArcadeSQL(const std::string &marker)
+{
+	std::ifstream file(BOTNAV_SOURCE_DIR "/codemp/game/g_account.c");
+	std::ostringstream contents;
+	contents << file.rdbuf();
+	const std::string source = contents.str();
+	std::size_t pos = source.find("\"" + marker);
+	BOOST_REQUIRE(pos != std::string::npos);
+	std::string sql;
+	do
+	{
+		++pos;
+		while (pos < source.size() && source[pos] != '"')
+		{
+			if (source[pos] == '\\')
+				++pos;
+			sql += source[pos++];
+		}
+		pos = source.find_first_not_of(" \t\r\n", pos + 1);
+	} while (pos != std::string::npos && source[pos] == '"');
+	return sql;
+}
+
+BOOST_AUTO_TEST_CASE(arcade_team_schema_preserves_old_scores_and_full_team_records)
+{
+	sqlite3 *db = NULL;
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, ArcadeSQL("CREATE TABLE IF NOT EXISTS LocalArcade(").c_str(),
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"INSERT INTO LocalArcade(username,mapname,score) VALUES('solo','mp/ffa3',12345)",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, ArcadeSQL("ALTER TABLE LocalArcade ADD COLUMN player_scores").c_str(),
+		NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_stmt *stmt = NULL;
+	const std::string insert = ArcadeSQL("INSERT INTO LocalArcade(username, mapname, score, level, kills, end_time, player_scores)");
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db, insert.c_str(), -1, &stmt, NULL), SQLITE_OK);
+	const std::string names = "void-jundon-iceman";
+	const std::string scores = "30000-25000-20000";
+	BOOST_REQUIRE_EQUAL(sqlite3_bind_text(stmt, 1, names.c_str(), -1, SQLITE_TRANSIENT), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_bind_text(stmt, 2, "mp/ffa3", -1, SQLITE_STATIC), SQLITE_OK);
+	for (int param = 3; param <= 6; ++param)
+		BOOST_REQUIRE_EQUAL(sqlite3_bind_int(stmt, param, param == 3 ? 30000 : 10), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_bind_text(stmt, 7, scores.c_str(), -1, SQLITE_TRANSIENT), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_DONE);
+	sqlite3_finalize(stmt);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
+		"SELECT username,score,player_scores FROM LocalArcade ORDER BY score DESC", -1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0)), names);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 1), 30000);
+	BOOST_CHECK_EQUAL(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2)), scores);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0)), "solo");
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 1), 12345);
+	BOOST_CHECK_EQUAL(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2)), "");
+	BOOST_CHECK_EQUAL(sqlite3_step(stmt), SQLITE_DONE);
+	sqlite3_finalize(stmt);
+	sqlite3_close(db);
+}
+
+BOOST_AUTO_TEST_CASE(arcade_team_records_keep_ranked_names_and_scores_together)
+{
+	const int scores[] = {200, 300, 100, 300};
+	const char *names[] = {"jundon", "void", "iceman", "tied"};
+	int indices[] = {0, 1, 2, 3};
+	char teamNames[64] = {0};
+	char teamScores[64] = {0};
+	G_ArcadeRankPlayers(indices, 4, scores);
+	for (int index : indices)
+		BOOST_REQUIRE(G_ArcadeAppendTeamPlayer(teamNames, sizeof(teamNames),
+			teamScores, sizeof(teamScores), names[index], scores[index]));
+	BOOST_CHECK_EQUAL(teamNames, "void-tied-jundon-iceman");
+	BOOST_CHECK_EQUAL(teamScores, "300-300-200-100");
+	BOOST_CHECK_EQUAL(scores[0], 200);
+	BOOST_CHECK_EQUAL(scores[1], 300);
+	BOOST_CHECK(!G_ArcadeAppendTeamPlayer(teamNames, sizeof(teamNames),
+		teamScores, 16, "overflow", 123456));
+	BOOST_CHECK_EQUAL(teamNames, "void-tied-jundon-iceman");
+	BOOST_CHECK_EQUAL(teamScores, "300-300-200-100");
+}
+
+BOOST_AUTO_TEST_CASE(arcade_solo_and_full_teams_fit_without_losing_scores)
+{
+	char names[G_ARCADE_TEAM_NAMES_SIZE] = {0};
+	char scores[G_ARCADE_TEAM_SCORES_SIZE] = {0};
+	BOOST_REQUIRE(G_ArcadeAppendTeamPlayer(names, sizeof(names), scores, sizeof(scores),
+		"solo", 12345));
+	BOOST_CHECK_EQUAL(names, "solo");
+	BOOST_CHECK_EQUAL(scores, "12345");
+	names[0] = scores[0] = '\0';
+	for (int i = 0; i < MAX_CLIENTS; i++)
+		BOOST_REQUIRE(G_ArcadeAppendTeamPlayer(names, sizeof(names), scores, sizeof(scores),
+			"fifteencharname", std::numeric_limits<int>::max()));
+	BOOST_CHECK_EQUAL(std::count(names, names + strlen(names), '-'), MAX_CLIENTS - 1);
+	BOOST_CHECK_EQUAL(std::count(scores, scores + strlen(scores), '-'), MAX_CLIENTS - 1);
+}
 
 BOOST_AUTO_TEST_CASE(arcade_admission_respects_existing_reservations)
 {
@@ -583,14 +685,16 @@ BOOST_AUTO_TEST_CASE(legacy_clients_get_a_stock_gametype_with_profile)
 	for (int mode : {GT_FFA, GT_DUEL, GT_SIEGE, GT_CTF, GT_CTY})
 		BOOST_CHECK_EQUAL(JVM_LegacyClientGametype(mode), mode);
 
-	/* mode, gametype, bot, japro plugin, taystjk */
-	BOOST_CHECK(JVM_LegacyGametypeInfoWanted(1, GT_JVM, 0, 0, 0));
-	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(1, GT_JVM, 0, 1, 0));
-	BOOST_CHECK(JVM_LegacyGametypeInfoWanted(2, GT_JVM, 0, 1, 0));
-	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(2, GT_JVM, 0, 1, 1));
-	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(2, GT_JVM, 1, 0, 0));
-	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(0, GT_JVM, 0, 0, 0));
-	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(2, GT_CTF, 0, 0, 0));
+	/* Plugin clients need the same menu compatibility as base clients. */
+	for (int mode : {GT_ARCADE, GT_JVM, GT_JOM, GT_CTFC}) {
+		for (int setting : {1, 2}) {
+			BOOST_CHECK(JVM_LegacyGametypeInfoWanted(setting, mode, 0, 0));
+			BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(setting, mode, 0, 1));
+			BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(setting, mode, 1, 0));
+		}
+		BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(0, mode, 0, 0));
+	}
+	BOOST_CHECK(!JVM_LegacyGametypeInfoWanted(2, GT_CTF, 0, 0));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

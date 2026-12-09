@@ -19,6 +19,7 @@
 #include "sqlite3.h"
 #include "g_duel_export.h"
 #include "ai_combat_tuning.h"
+#include "g_arcade_rules.h"
 #include "g_bot_learning.h"
 #include "g_bot_counter_store.h"
 #include "g_duel_command_capture.h"
@@ -87,7 +88,6 @@ static char LOCAL_DUELTRACK_DB_PATH[MAX_OSPATH];
 #define TRACKED_COUNTER_WINDOW_MS 1200
 #define TRACKED_PUNISH_WINDOW_MS 900
 #define TRACKED_FORCE_TO_SABER_WINDOW_MS 1000
-#define TRACKED_ARCADE_LEADERBOARD_NAME_CHARS 18
 #define LOCAL_ARCADE_SCORE_ORDER "score DESC, end_time DESC"
 //#define GLOBAL_DB_PATH sv_globalDBPath.string
 //#define MAX_TMP_RACELOG_SIZE 80 * 1024
@@ -551,8 +551,7 @@ static void G_TrackedDBError(const char *context, sqlite3 *db, int status)
 
 static void G_FormatArcadeLeaderboardName(const char *input, char *output, int outputSize)
 {
-	char clean[MAX_NETNAME];
-	int visibleChars = 0;
+	char clean[G_ARCADE_TEAM_NAMES_SIZE];
 	int readIndex = 0;
 	int writeIndex = 0;
 
@@ -574,11 +573,9 @@ static void G_FormatArcadeLeaderboardName(const char *input, char *output, int o
 		return;
 	}
 
-	while (clean[readIndex] && writeIndex < outputSize - 1 &&
-		visibleChars < TRACKED_ARCADE_LEADERBOARD_NAME_CHARS)
+	while (clean[readIndex] && writeIndex < outputSize - 1)
 	{
 		output[writeIndex++] = clean[readIndex++];
-		visibleChars++;
 	}
 	output[writeIndex] = '\0';
 }
@@ -7496,6 +7493,7 @@ static void G_EnsureLocalArcadeSchema(sqlite3 *db)
 	char *sql;
 	int s;
 	qboolean hasMapname = qfalse;
+	qboolean hasPlayerScores = qfalse;
 
 	sql = "CREATE TABLE IF NOT EXISTS LocalArcade(id INTEGER PRIMARY KEY, username VARCHAR(16), mapname VARCHAR(64), score UNSIGNED INTEGER, level UNSIGNED SMALLINT, kills UNSIGNED SMALLINT, end_time UNSIGNED INTEGER)";
 	CALL_SQLITE(prepare_v2(db, sql, strlen(sql) + 1, &stmt, NULL));
@@ -7518,14 +7516,25 @@ static void G_EnsureLocalArcadeSchema(sqlite3 *db)
 		if (columnName && !Q_stricmp((const char *)columnName, "mapname"))
 		{
 			hasMapname = qtrue;
-			break;
 		}
+		if (columnName && !Q_stricmp((const char *)columnName, "player_scores"))
+			hasPlayerScores = qtrue;
 	}
 
 	if (s != SQLITE_DONE && s != SQLITE_ROW)
 		G_ErrorPrint("ERROR: SQL Select Failed (LocalArcade schema)", s);
 	CALL_SQLITE(finalize(stmt));
 	stmt = NULL;
+	if (!hasPlayerScores)
+	{
+		sql = "ALTER TABLE LocalArcade ADD COLUMN player_scores TEXT DEFAULT ''";
+		CALL_SQLITE(prepare_v2(db, sql, strlen(sql) + 1, &stmt, NULL));
+		s = sqlite3_step(stmt);
+		if (s != SQLITE_DONE && s != SQLITE_BUSY && s != SQLITE_LOCKED)
+			G_ErrorPrint("ERROR: SQL Alter Failed (LocalArcade player_scores)", s);
+		CALL_SQLITE(finalize(stmt));
+		stmt = NULL;
+	}
 
 	if (!hasMapname)
 	{
@@ -8653,7 +8662,7 @@ void Cmd_DuelTop10_f(gentity_t *ent) {
 		if (type == 21)
 		{
 			sql = "WITH has_map(map_exists) AS (SELECT EXISTS(SELECT 1 FROM LocalArcade WHERE mapname = ?)) "
-				"SELECT username, score, level, kills FROM LocalArcade, has_map "
+				"SELECT username, score, level, kills, player_scores FROM LocalArcade, has_map "
 				"WHERE (has_map.map_exists = 1 AND LocalArcade.mapname = ?) "
 				"OR (has_map.map_exists = 0 AND (LocalArcade.mapname = '' OR LocalArcade.mapname IS NULL)) "
 				"ORDER BY " LOCAL_ARCADE_SCORE_ORDER " LIMIT ?, 10";
@@ -8662,26 +8671,24 @@ void Cmd_DuelTop10_f(gentity_t *ent) {
 			CALL_SQLITE (bind_text (stmt, 2, level.rawmapname, -1, SQLITE_STATIC));
 			CALL_SQLITE (bind_int (stmt, 3, start));
 
-			trap->SendServerCommand(ent-g_entities, va("print \"Topscore results for arcade on %s:\n ^5#   Username           Score       Level     Kills\n\"", level.rawmapname));
+			trap->SendServerCommand(ent-g_entities, va("print \"Topscore results for arcade on %s:\n ^5#   Player(s) / Individual scores / Level / Kills\n\"", level.rawmapname));
 			while (1) {
 				s = sqlite3_step(stmt);
 				if (s == SQLITE_ROW) {
-					char *tmpMsg = NULL;
-					char displayName[32];
+					char displayName[G_ARCADE_TEAM_NAMES_SIZE];
+					char playerScores[G_ARCADE_TEAM_SCORES_SIZE];
+					const unsigned char *storedScores = sqlite3_column_text(stmt, 4);
 					int score = 0, levelReached = 0, kills = 0;
 
-					Q_strncpyz(username, (char*)sqlite3_column_text(stmt, 0), sizeof(username));
-					G_FormatArcadeLeaderboardName(username, displayName, sizeof(displayName));
+					G_FormatArcadeLeaderboardName((const char *)sqlite3_column_text(stmt, 0),
+						displayName, sizeof(displayName));
 					score = sqlite3_column_int(stmt, 1);
 					levelReached = sqlite3_column_int(stmt, 2);
 					kills = sqlite3_column_int(stmt, 3);
-
-					tmpMsg = va("^5%2i^3: ^3%-18s ^3%-11i ^3%-9i %i\n", start+row, displayName, score, levelReached, kills);
-					if (strlen(msg) + strlen(tmpMsg) >= sizeof(msg)) {
-						trap->SendServerCommand(ent-g_entities, va("print \"%s\"", msg));
-						msg[0] = '\0';
-					}
-					Q_strcat(msg, sizeof(msg), tmpMsg);
+					Q_strncpyz(playerScores, storedScores ? (const char *)storedScores : "", sizeof(playerScores));
+					trap->SendServerCommand(ent-g_entities, va("print \"^5%2i^3: %s \"", start+row, displayName));
+					trap->SendServerCommand(ent-g_entities, va("print \"^2%s ^3Level %i Kills %i\n\"",
+						playerScores[0] ? playerScores : va("%i", score), levelReached, kills));
 					row++;
 				}
 				else if (s == SQLITE_DONE) {
@@ -8825,7 +8832,7 @@ void G_AddDuel(char *winner, char *loser, int winnerLevel, int loserLevel, int s
 
 }
 
-qboolean G_AddArcadeScore(const char *username, const char *mapname, int score, int levelReached, int kills, int end_time)
+qboolean G_AddArcadeScore(const char *username, const char *mapname, int score, int levelReached, int kills, int end_time, const char *playerScores)
 {
 	sqlite3 *db;
 sqlite3_stmt *stmt = NULL;
@@ -8842,7 +8849,7 @@ int s = SQLITE_ERROR;
 	CALL_SQLITE(open(LOCAL_DB_PATH, &db));
 	sqlite3_busy_timeout(db, 100);
 	G_EnsureLocalArcadeSchema(db);
-	sql = "INSERT INTO LocalArcade(username, mapname, score, level, kills, end_time) VALUES (?, ?, ?, ?, ?, ?)";
+	sql = "INSERT INTO LocalArcade(username, mapname, score, level, kills, end_time, player_scores) VALUES (?, ?, ?, ?, ?, ?, ?)";
 	CALL_SQLITE(prepare_v2(db, sql, strlen(sql) + 1, &stmt, NULL));
 	for (busyRetry = 0; busyRetry <= maxBusyRetries; busyRetry++)
 	{
@@ -8854,6 +8861,7 @@ int s = SQLITE_ERROR;
 		CALL_SQLITE(bind_int(stmt, 4, levelReached));
 		CALL_SQLITE(bind_int(stmt, 5, kills));
 		CALL_SQLITE(bind_int(stmt, 6, end_time));
+		CALL_SQLITE(bind_text(stmt, 7, playerScores, -1, SQLITE_TRANSIENT));
 		s = sqlite3_step(stmt);
 		if ((s == SQLITE_BUSY || s == SQLITE_LOCKED) && busyRetry < maxBusyRetries)
 		{

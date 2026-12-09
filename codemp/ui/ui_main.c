@@ -6476,16 +6476,23 @@ void UI_GetNetworkSetup ( void ) {
  * custom modes. Siege keeps Objectives in that slot. */
 static void UI_ShowProfileButton( void )
 {
+	static const char *names[] = { "player", "account" };
 	menuDef_t *menu = Menus_FindByName( "ingame" );
 	itemDef_t *item;
+	int i;
 
 	if ( !menu || (int)trap->Cvar_VariableValue( "ui_about_gametype" ) == GT_SIEGE )
 		return;
-	item = Menu_FindItemByName( menu, "player" );
-	if ( !item )
-		return;
-	item->cvarFlags &= ~(CVAR_SHOW | CVAR_HIDE);
-	item->window.flags |= WINDOW_VISIBLE;
+	for ( i = 0; i < ARRAY_LEN( names ); i++ )
+	{
+		item = Menu_FindItemByName( menu, names[i] );
+		if ( !item )
+			continue;
+		if ( item->cvarTest && (!Q_stricmp( item->cvarTest, "g_gametype" ) ||
+			!Q_stricmp( item->cvarTest, "ui_about_gametype" )) )
+			item->cvarFlags &= ~(CVAR_SHOW | CVAR_HIDE | CVAR_ENABLE | CVAR_DISABLE);
+		item->window.flags |= WINDOW_VISIBLE;
+	}
 }
 
 static void UI_SetBotButton ( void )

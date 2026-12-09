@@ -56,7 +56,7 @@ BotGetAggressionBias = clamp(clamp(base, -1, 1) + healthComponent*bot_healthbias
 - Retreat thresholds: `hardRetreatHealth = 30 - aggression*25`, `softRetreatHealth = 60 - aggression*35`.
 - Light-side Protect normally requires its activation cost plus 50 FP, adjusted by ±10 for aggression; at 20 HP or less the reserve is waived, not the actual activation cost or legality checks. Absorb needs only its activation cost. A dark-side opponent also requires a usable, affordable Absorb after Protect; when `FT_FORCECOMBO` is enabled the bot can maintain both during a nearby saber exchange. Absorb also responds to dark-side push/pull exposure at a lethal edge. Protect is stopped below its reserve unless health is critical; both defenses stop after the threat passes and the engine's minimum activation time has elapsed.
 - A bot with under 20 FP retreats from nearby drain, a dark-side opponent, or, on the dark side, an absorbing opponent, subject to existing escape and hazard checks. Against a nearby dark-side opponent, a low-FP light-side bot saves for Absorb and attempts it when affordable, while retaining reactive counterpull priority. Dark-side bots may pursue a visibly healing enemy and defensive, injured bots may release an acquired grip for a legal recovery drain; the drain is revalidated after the engine releases the grip animation.
-- Light-side recovery against either side starts at 80% HP when healing is available, at the `bot_absorbFP` retreat threshold, before Absorb's final second, or below 40 FP under unabsorbed drain. Recovery uses the existing retreat/wall-escape and strafe-route intent. When safely separated it aims for full HP/FP, healing only when legal with 20 FP left afterward, including on recorded routes. Pursuit allows a smaller reentry budget (Absorb cost plus 40 FP and 90% HP); unavailable healing does not hold reentry. Absorb is retained around nearby hostile dark-side players even when the current target is light-side, and activated on approach rather than while safely regenerating. Observed nearby fleeing light-side opponents with low HP or FP also trigger dark-side pursuit before healing starts; existing defense and movement-safety gates still take priority.
+- Light-side recovery against either side starts at 80% HP when healing is available, at the `bot_absorbFP` retreat threshold, before Absorb's final second, or below 40 FP under unabsorbed drain. Recovery uses the existing retreat/wall-escape and strafe-route intent. At under 75% FP or 80% HP, the bot releases Absorb when its minimum hold expires and no immediate Force threat exists, allowing regeneration or healing; it avoids discretionary reactivation during that recovery. Active nearby Drain, Grip or Lightning, an incoming grip, a close dark-side pull/grip/drain threat and the existing lethal-edge or saber-exchange protections retain priority, including threats from other enemies. When safely separated it aims for full HP/FP, healing only when legal with 20 FP left afterward, including on recorded routes. Pursuit allows a smaller reentry budget (Absorb cost plus 40 FP and 90% HP); unavailable healing does not hold reentry. A completed recovery clears even when separated so the bot can resume engaging. Observed nearby fleeing light-side opponents with low HP or FP also trigger dark-side pursuit before healing starts; existing defense and movement-safety gates still take priority.
 - Saber throw defense break: skill 7+ or positive aggression pulls, otherwise pushes. It is timed for when the saber reaches the target (see the saber throw section).
 - **Disposition (negative aggression).** Below −0.15 the bot keeps its distance instead of always closing in. The kite range grows from 160 u at −0.15 to 600 u at −1. Every 2.5 s the bot rolls whether to engage for 1.2–2.2 s; the chance falls from 100% at −0.15 to 10% at −1. It always engages when cornered (touching a wall within 128 u) or when the enemy is open (knocked down, getting up, saber thrown, or at 25 HP+AP or less while weaker). Otherwise it retreats inside the kite range (wall escape or diagonal retreat, and strafe routes) and strafes sideways up to 200 u beyond it. In saber-only duels the saber controller resets instead of advancing; counters are kept. At −0.15 and above the old logic is unchanged.
 - Lightning: fires at/above `bot_lightningdistance` for bots that know lightning and have a usable lightning level. Each burst is held for 2–3 s (the engine stops lightning the moment the button is released and then debounces it for 1.5–3 s) and keeps going until the burst ends, the target leaves range/view, or force runs out; the 25-force cost only gates the start. While lightning is active the bot aims about 8 units above the target's head: the bolt is traced from the caster's waist, so that view line carries it through the upper body.
@@ -241,8 +241,8 @@ Tracked full-force duels separately aggregate observed push/pull → pull → ki
 
 | Cvar | Default | Description |
 |------|---------|-------------|
-| `bot_strafefrequency` | `0` | Base percentage chance (0-100) per think tick for the random strafe overlay; combat context can adjust it. In grounded saber-only idle footwork it also partly adjusts lateral-direction timing, so `0` does not disable that controller behavior. It does not choose attacks or change air inputs. |
-| `bot_strafeduration` | `50` | Scale (0-100) for sampled random-strafe duration: bounds are 80–300ms at 0, 290–1400ms at 50, and 500–2500ms at 100. In grounded saber-only idle footwork, the sampled value (capped at 900ms) partly adjusts lateral-direction timing; it does not choose attacks or change air inputs. |
+| `bot_strafefrequency` | `0` | Base percentage chance (0-100) for the random strafe overlay; combat context can adjust it. Grounded saber-controller idle footwork rolls once per sampled duration and chooses a safe random side on success. `0` disables this added overlay, not the controller's existing circling. It does not change committed attacks or air inputs. |
+| `bot_strafeduration` | `50` | Scale (0-100) for sampled random-strafe duration: bounds are 80–300ms at 0, 290–1400ms at 50, and 500–2500ms at 100. The saber-controller overlay holds its chosen side for the sampled interval while idle and safe. |
 | `bot_strafeOffset` | `0` | Legacy strafe offset. |
 | `bot_editmode` | `0` | Server-side recorded strafe-route inspection; enable with `bot_editmode 1` (or `rcon bot_editmode 1` remotely). No cheats or client update required. Cycles numbered start markers within 2,048 units for every human client, including spectators. Within 96 horizontal / 64 vertical units of a start, shows its connected landing markers numbered from hop 1; face the route direction to distinguish overlapping starts. In CTF/CTY, red or blue marks clear progress toward that flag's base, regardless of who carries the flag; neutral routes keep green starts and cyan landings. Problem routes are drawn in purple instead (and the details start with `PROBLEM ROUTE`): any recorded bot death or unsafe mark, any hop that has lost trust (`BotSFJ_TrackHopTrusted`), or failed/stalled runs outnumbering clean finishes after at least 3 runs. On-screen details refresh once per second: recording ID, landing count, recorded maximum speed (ups), flag direction where known, bot completions, failed/stalled attempts, interruptions and the hop with most failures. Entering a start also prints all per-hop passes/failures/deaths to that client's console; leave and re-enter to print again. Results sum all four Force Speed contexts; interruptions are not failures and hop failures can include retries on completed routes. Number labels use vanilla score plums (`cg_scorePlums 1`); lines remain visible without them. Visuals cycle in batches and expire within 4.5 seconds after disabling. This only inspects loaded routes; it does not change recordings, bot movement, recording controls or `bot_wp_edit`. |
 | `bot_strafejumps` | `1` | Enables human-shaped strafe jumping with circle-jump starts and landing chains. The strafe key matches the turn side (left turn: W+A or A, right turn: W+D or D), so the view stays within about 25° of the velocity like a human's. Each hop keeps turning toward the route (the side survives landings unless the route bends the other way), uses full beat below 400 u/s and half beat / side-only above, and may switch side mid-air at the recorded point. Aim is rate-limited by skill: a flick on the ground, a fast settle for 150 ms after takeoff (200 + 20 x skill °/s, unlimited at skill 10), then a slow tracking turn (60 + 6 x skill °/s), raised to the recorded human rates. While the view catches up, the keys whose direction is closest to the wanted wish (including W only) are pressed. Validated waypoint lookahead allows gentle curves; direct enemy corridors remain straight. In CTF, carrying a flag counts as escape and chasing an enemy flag carrier counts as chase. |
@@ -266,7 +266,7 @@ Tracked full-force duels separately aggregate observed push/pull → pull → ki
 | `bot_strafe_trusthuman` | `1` | `1` skips predictive arc, flight and ground checks on trusted recorded hops (no recorded death, failures within bounds), including circle preparation, landing-release commands and rejumps. Drift changes steering but does not end a trusted hop by itself. Collision, landing and progress checks still use actual movement. Recorded deaths make the hop untrusted. `0` restores hazard prediction. Ordinary walking approaches/connections and improvised jumps always keep their hazard checks. |
 | `bot_strafetrial` | `1` | Explore underused/untried recordings while retaining success-weighted selection. Two uninterrupted attempts resolve an ordinary trial; high-priority recordings get a bounded boost through four resolved attempts. Direct highways and highway feeders receive trial credit. `0` and flag carriers favor proven routes; carriers do not receive novelty bonuses. Player contact/combat interference earns neither success nor failure. Bonuses never override progress, legality or safety. |
 | `bot_route_combathold` | `1` | Holds incidental combat during recorded travel. In every mode, grounded non-carriers yield to a visible opponent within `bot_targetdistance` (capped at 2048 units; 512 when unlimited). Deliberate chase/escape travel can continue. Nearby flag threats take priority even for carriers. Airborne route input is preserved until landing. Waiting carriers do not start another route. `0` permits combat without releasing airborne recorded movement. Hard engine states and required interactions retain priority. |
-| `bot_route_gunfire` | `1` | Bots holding a gun with ammo keep aiming and firing at a visible enemy (within 2048 units) on recorded routes and during strafe jumps, including in mid-air. The view turns to the enemy while the movement keeps its planned world-space direction toward the landing. Queued gun fire no longer pauses strafe jumps. `0` restores `bot_route_combathold` behaviour for gun bots. |
+| `bot_route_gunfire` | `1` | Bots holding a gun with ammo keep aiming and firing at a visible enemy (within 2048 units) on recorded routes and during strafe jumps, including in mid-air. The view turns to the enemy while the movement keeps its planned world-space direction toward the landing. Mercs discard queued fire when their target is lost, invalid, obscured or outside the final command's 90-degree aim cone; valid aimed breakable shots and planted detpack detonation remain allowed. Queued gun fire no longer pauses strafe jumps. `0` restores `bot_route_combathold` behaviour for gun bots. |
 | `bot_gun_kitedistance` | `600` | Gun bots retreat (strafe-jumping away when a safe corridor exists) from enemies holding a saber or knowing push, pull, grip, lightning or drain, while closer than this many units, and keep shooting while they move. Flag carriers keep their own escape logic. `0` disables kiting. |
 | `bot_disruptor_sniperange` | `512` | At or beyond this range a disruptor bot not on a route taps alt-fire to zoom, waits for the zoom to lock, then holds attack without movement input (required by the engine) for a full charge (1500 ms by default). It can begin near a jump's apex with a target in view when its predicted ballistic path is safe; route and hazard movement take priority. It aims at head height and releases when its aim trace hits the enemy's head, or after 4 s. It unzooms when the enemy closes in, is lost, or it needs to move. The disruptor is also preferred at this range. `0` disables sniping. |
 | `bot_soakmode` | `0` | `1` bypasses NewBotAI's no-human sleep gate in humans-only target mode, allowing navigation and route learning on an unattended server; it does not enable bot enemies there. With `bot_strafetrial 1` and no connected humans, under-tried routes and nonlethal failures with fewer than eight resolved attempts receive additional selection weight; route legality, progress and hazard checks remain in force. With target mode `-5` and no connected humans, mode 1 also enables continuous bot saber duels as described below. `2` cycles recorded route starts while no humans are connected; `3` continues while connected humans are spectating, but yields when a human is connecting or playing. Each attempt teleports to a clear, safe start, waits grounded at zero velocity, and uses the ordinary route safety and result tracking; blocked, unavailable and previously lethal routes are skipped. Existing duels finish normally before route soaking begins. Independently of this cvar, a living bot that stays within 32u of one spot kills itself to respawn after 1 minute when no humans are connected, or after 15 minutes when humans are connected. Meditation restarts that timer, so a meditating bot never does this. |
@@ -329,7 +329,7 @@ FROM retreats GROUP BY ALL ORDER BY player;
 - **Plan stickiness.** A new plan replaces the previous first route only if it scores more than 1.15× higher. The previous plan is kept for 1.5 s; for flag carriers the margin is 1.35× and the plan is kept for 4 s. When the bot picks up or loses a flag, old plans and route-start walks are dropped. A carrier keeps walking to its chosen route start for at least 4 s. A route started before the pickup ends at the next landing unless its remaining landings get the bot at least 128 units closer to the capture point.
 - **Momentum floor.** A landing below 220 ups on a hop the human carried at 300+ ups can count as an ordinary momentum failure, never a death. This is evaluated only on the ground, at least 100 ms after launch; knockback and grabs are excluded. Airborne speed dips and collision evidence do not release steering before landing. Only genuine terrain deaths produce lethal evidence.
 - **Chain results.** Bots record each route-to-route chain they run in `botroutes/<map>.botroute_chains` (`botroute_chains 1`, then `fromId fromAt toId toAt successes failures` per line). Entries are matched by recording identity, keep up to 2,048 pairs, and halve old tallies above 24. A completed chained route is a success; a stall or failure is a failure; interruptions are ignored. Chain edge costs are multiplied by 0.5-1.5 based on these results, so a better chain can still win. The route a human ran next on a capture journey (`objective_next` in the export) counts as two prior successes. Right after a route, the seed cost of its proven follow-up gets the same factor.
-- **Flag post.** In CTF modes and CTY, a defender, or a carrier waiting at home, settles within 40 units of its flag post and stays settled until it drifts 96 units away, with no more than 48 units of height difference. While settled, the bot stands still and holds its view, and crouches after 3 s. Previously it kept walking at a point a few units away, overshot and turned back, which looked like a shuffle in place. A visible enemy, a flag threat, a moving post or starting a route ends the hold at once. Defenders do not run patrol routes around the base yet.
+- **Flag post.** In CTF modes and CTY, a defender with return-capable teammates, or a carrier waiting at home, settles within 40 units of its explicit post and stays settled through 96 units of drift, with no more than 48 units of height difference. Escorts settle within 128 units of a visible friendly flag carrier and resume following beyond 192 units. Waiting holds final movement and yaw, crouching after 3 s; it does not trigger stuck-navigation replans, stuck respawns or new routes. A changed objective/carrier, flag loss, nearby combat, damage or hazard/recovery movement releases the hold. Pickups, flag recovery and scoring never count as waiting posts, and airborne hops retain movement until landing. Defenders do not run patrol routes around the base yet.
 
 ### Goal-aware route acquisition and recovery
 
@@ -340,7 +340,8 @@ flag attack; an allied carrier selects escort. Nearby visible combat still takes
 input priority for non-carriers. Defenders pursue a stolen own flag (or recover
 its dropped location), unless a teammate carrying the enemy flag is closer to
 the bot; then they escort that teammate. Assigned defenders
-guard home or escort when their own flag is safe. Bots with negative effective
+escort when their own flag is safe, or guard home if a return-capable teammate
+is available; a lone defender attacks instead. Bots with negative effective
 aggression instead escort a teammate carrier or guard their home base, unless
 given an explicit non-defender role order. Base guards engage visible enemies
 within 512 units only while those enemies remain within 768 units of the base;
@@ -1478,12 +1479,23 @@ at the next round. A queued player already occupies a `g_maxGameClients` slot,
 including during promotion. Abandoned rounds are cleared even if opponent bots
 remain. The game-over delay completes before another round can start. If no
 opponent bot spawns, Arcade keeps the queue and reports the failure; check bot
-configuration and the server logs.
+configuration and the server logs. Managed opponents are looked up using their
+full bot-definition names, including color codes, rather than cleaned display
+names. Rejected bot connections log the reason and release their client slot.
+
+Arcade match scores remain individual. A multiplayer run saves one leaderboard
+entry with teammates ordered by descending final score, followed by their scores
+in the same order (for example `void-jundon-iceman 30000-25000-20000`).
+Runs rank by the leading player's score, not a sum that rewards larger teams;
+kills are the team's total. All teammates must be logged in to save the run.
+Solo entries and older records remain readable. Round/final score snapshots
+include participants and queued players, not unrelated spectators.
 
 ### Profile menu deployment
 
 The Profile item in `ui/jamp/ingame.menu` is hidden only for Siege (`7`), where
-Objectives occupies its slot. Arcade (`10`), Jedi-v-Merc (`11`), and JOM (`12`)
+Objectives occupies its slot. Arcade (`10`), Jedi-v-Merc (`11`), JOM (`12`),
+and CTF+Classes (`13`)
 should retain Profile. The UI now refreshes `ui_about_gametype` directly from
 `CS_SERVERINFO` whenever current server information is refreshed, including before
 opening the in-game menu, rather than relying solely on a previous cgame update.
@@ -1524,12 +1536,14 @@ real gametype. Scoreboards and HUDs on those clients show the stock mode.
 | `g_legacyGametypeInfo` | Who gets the stock gametype |
 |---|---|
 | `0` | Nobody |
-| `1` (default) | Clients without the JAPro client plugin (`cjp_client`), such as base JKA |
-| `2` | Also plugin clients that do not send `tjk_client` (EternalJK, JAPro, TaystJK builds older than this change) |
+| `1` (default) | All clients that do not send `tjk_client`, including base JKA, EternalJK, JAPro and older TaystJK builds |
+| `2` | Same as `1` (retained for existing configurations) |
 
 TaystJK clients send the `tjk_client` userinfo key and read `tjk_gametype`. Their UI
-also forces the Profile item visible outside Siege when the in-game menu opens, so
-other menu packs cannot hide it.
+also repairs gametype-based visibility and enable/disable gates on both Profile
+entry points outside Siege when the in-game menu opens. Other cvar gates, such as
+account/login restrictions, remain unchanged. Deploy the matching UI module for
+this repair; server compatibility alone cannot update a separately installed UI.
 
 Saber combat verification:
 - Enable `g_newBotAI 1` to exercise the shared technique controller; the legacy StandardBotAI fallback is unchanged.
@@ -1698,10 +1712,11 @@ defense recovery, attack legality or movement safety. `bot_learning_debug 1`
 logs each trial's source, swing/phase and range/closing bands, choices, accepted
 state and observed net damage.
 
-Idle grounded saber footing blends `bot_strafeduration` into its randomized
-side-switch timing when `bot_strafefrequency` is positive. Higher frequency also
-shortens that interval. Committed attack selection and airborne route inputs
-are not randomized by this adjustment.
+Idle grounded saber footing can sample an additional safe left/right strafe
+according to `bot_strafefrequency` and hold it for `bot_strafeduration`. Committed
+attack selection, defense/recovery and airborne route inputs are not randomized.
+Saber-only circle-jump retreats may chain one additional safety-checked hop while
+the opponent remains within 250 units, then re-engage.
 
 ### Route reactions, lethal hazards and wall grabs
 
@@ -2136,7 +2151,7 @@ cgame draws. This repo's cgame skips its own duplicate gametype line in that cas
 | `jedi_gripkickreduction` | 0 | Grip/flipkick damage reduction for Jedi-side classes, clamped 0–1, separate from Merc resistance. |
 | `jedi_alwaysabsorb` | 1 | Tanks passively resist Push, Pull and Grip as with level-3 Absorb. No visible Absorb activation or Force-energy gain; Drain and Lightning are unaffected. |
 | `jedi_pushpull` | 1 | Give Tanks rank-3 Push/Pull, subject to globally disabled powers. |
-| `jom_cycleloadout` | 0 | In JoM and CTF+Classes, `1` cycles everyone's class after death; `2` cycles only bots and leaves humans in their selected class. Order: Jedi → Merc → Tank → Jedi. `0` disables cycling. |
+| `jom_cycleloadout` | 0 | In JoM and CTF+Classes, `1` cycles everyone's class after death; `2` cycles only bots and leaves humans in their selected class. Order: Jedi → Merc → Tank → Jedi. `0` disables cycling. Automatic bot class cycles are not announced. JoM class-join announcements are console-only. |
 
 In JoM and CTF+Classes, bots added without a class rotate initial classes in that
 same order, independently of death cycling. To specify a class, use
@@ -2169,7 +2184,9 @@ heal only through health pickups (no medpac use, starting medpacs or external Fo
 In JoM full-force private duels, Mercs retain **only already owned** guns and ammo;
 duels do not grant new guns or replace their inventory with a saber. Gun-duel
 variants are disabled in JoM; saber-only duels require a saber on both sides.
-JoM duels retain current health/armor at acceptance; Mercs and Tanks do not
+JoM duels use `g_duelStartHealth` and `g_duelStartArmor` at acceptance just like
+other private duels. With `g_duelStartHealth 0`, current health/armor is retained.
+The configured start refill does not grant weapons or ammo. Mercs and Tanks do not
 receive the legacy automatic health/armor refill for winning a private duel.
 
 Tanks have a saber, rank-3 saber offense/defense/throw, and the same configured

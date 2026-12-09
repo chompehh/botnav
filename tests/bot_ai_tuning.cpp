@@ -89,6 +89,22 @@ BOOST_AUTO_TEST_CASE(absorb_recovery_starts_before_depletion_and_waits_for_reent
 	BOOST_CHECK(!NewBotAI_DenyRecoveryEscape(30, 10, 900.0f, 101.0f));
 }
 
+BOOST_AUTO_TEST_CASE(absorb_releases_for_health_or_force_only_when_threat_has_passed)
+{
+	BOOST_CHECK(NewBotAI_AbsorbRecoveryRelease(1, 1, 0, 60, 100, 100, 100, 1));
+	BOOST_CHECK(NewBotAI_AbsorbRecoveryRelease(1, 1, 0, 90, 100, 80, 100, 1));
+	BOOST_CHECK(!NewBotAI_AbsorbRecoveryRelease(1, 1, 1, 20, 100, 40, 100, 1));
+	BOOST_CHECK(!NewBotAI_AbsorbRecoveryRelease(1, 0, 0, 20, 100, 40, 100, 1));
+	BOOST_CHECK(!NewBotAI_AbsorbRecoveryRelease(0, 1, 0, 20, 100, 40, 100, 1));
+	BOOST_CHECK(!NewBotAI_AbsorbRecoveryRelease(1, 1, 0, 75, 100, 81, 100, 1));
+	BOOST_CHECK(!NewBotAI_AbsorbRecoveryRelease(1, 1, 0, 90, 100, 40, 100, 0));
+	BOOST_CHECK(NewBotAI_LightRecoveryFinished(1, 0, 1, 0, 0));
+	BOOST_CHECK(!NewBotAI_LightRecoveryFinished(0, 0, 1, 0, 0));
+	BOOST_CHECK(!NewBotAI_LightRecoveryFinished(1, 1, 1, 0, 0));
+	BOOST_CHECK(NewBotAI_LightRecoveryFinished(1, 1, 1, 1, 2000));
+	BOOST_CHECK(!NewBotAI_LightRecoveryFinished(1, 1, 1, 1, 1000));
+}
+
 BOOST_AUTO_TEST_CASE(backstab_requires_a_target_behind_and_in_range)
 {
 	BOOST_CHECK(BG_BackstabTargetBehind(-50, 0, 0, 1, 0, 128));
@@ -3336,6 +3352,10 @@ BOOST_AUTO_TEST_CASE( saber_idle_footing_responds_to_strafe_controls_without_cha
 		NewBotAI_SaberFootingStrafeMs( 10, 100, 80, 0 ) );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberFootingStrafeMs( 10, 200, 2000, 0 ),
 		NewBotAI_SaberFootingStrafeMs( 10, 100, 900, 0 ) );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberRandomStrafeSide(0, 1, 0), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberRandomStrafeSide(40, 40, 0), -1 );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberRandomStrafeSide(40, 40, 1), 1 );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberRandomStrafeSide(40, 41, 1), 0 );
 }
 
 BOOST_AUTO_TEST_CASE( descending_movers_threaten_only_players_beneath_them )
@@ -3515,6 +3535,18 @@ BOOST_AUTO_TEST_CASE( gun_bots_fire_on_the_move_and_kite_melee_threats )
 	BOOST_CHECK( !BotCombat_GunKiteWanted( 600.0f, 1, 0, 400.0f ) );
 	BOOST_CHECK( !BotCombat_GunKiteWanted( 600.0f, 1, 1, 700.0f ) );
 	BOOST_CHECK( !BotCombat_GunKiteWanted( 0.0f, 1, 1, 100.0f ) );
+}
+
+BOOST_AUTO_TEST_CASE( merc_fire_stops_on_target_loss_or_route_view_turn )
+{
+	BOOST_CHECK( BotCombat_RangedFireAllowed( 1, 1, 1, 10.0f, -5.0f ) );
+	BOOST_CHECK( !BotCombat_RangedFireAllowed( 1, 1, 0, 10.0f, -5.0f ) );
+	BOOST_CHECK( !BotCombat_RangedFireAllowed( 0, 1, 1, 10.0f, -5.0f ) );
+	BOOST_CHECK( !BotCombat_RangedFireAllowed( 1, 0, 1, 10.0f, -5.0f ) );
+	BOOST_CHECK( !BotCombat_RangedFireAllowed( 1, 1, 1, 90.0f, 0.0f ) );
+	BOOST_CHECK( !BotCombat_RangedFireAllowed( 1, 1, 1, 0.0f, -90.0f ) );
+	BOOST_CHECK( BotCombat_RangedFireAllowed( 1, 1, 1, -45.0f, 45.0f ) );
+	BOOST_CHECK( !BotCombat_RangedFireAllowed( 1, 1, 1, 45.1f, 0.0f ) );
 }
 
 BOOST_AUTO_TEST_CASE( disruptor_snipes_only_still_at_range_and_waits_for_the_head )
@@ -5396,7 +5428,12 @@ BOOST_AUTO_TEST_CASE( circle_jump_escape )
 	// already far enough: stop chaining
 	BOOST_CHECK_EQUAL( NewBotAI_CircleEscapeInputs( 900, 70.0f, 1, 400, 1, 2, 300, &f, &r, &j ), 0 );
 
-	BOOST_CHECK_EQUAL( NewBotAI_CircleEscapeChainHops( 1, 100 ), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_CircleEscapeChainHops( 1, 100 ), 1 );
+	BOOST_CHECK_EQUAL( NewBotAI_CircleEscapeChainHops( 1, 5 ), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_CircleEscapeInputs( 900, 70.0f, 1, 400, 1,
+		NewBotAI_CircleEscapeChainHops(1, 100), 150, &f, &r, &j ), 2 );
+	BOOST_CHECK_EQUAL( NewBotAI_CircleEscapeInputs( 1300, 30.0f, 1, 400, 1,
+		0, 150, &f, &r, &j ), 0 );
 	BOOST_CHECK_EQUAL( NewBotAI_CircleEscapeChainHops( 0, 5 ), 0 );
 	BOOST_CHECK_EQUAL( NewBotAI_CircleEscapeChainHops( 0, 50 ), NEWBOTAI_CIRCLE_FORCE_CHAIN_HOPS );
 }
@@ -7356,4 +7393,28 @@ BOOST_AUTO_TEST_CASE( flag_post_arrival_holds_through_small_overshoot )
 	BOOST_CHECK( BotSFJ_FlagPostSettled( 1, 96.0f, 0.0f ) );
 	BOOST_CHECK( !BotSFJ_FlagPostSettled( 1, 97.0f, 0.0f ) );
 	BOOST_CHECK( !BotSFJ_FlagPostSettled( 1, 10.0f, 64.0f ) );
+}
+
+BOOST_AUTO_TEST_CASE( flag_posts_only_hold_defense_wait_and_nearby_escorts )
+{
+	BOOST_CHECK( BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_FLAG_DEFEND, 0, 40.0f, 0.0f) );
+	BOOST_CHECK( BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_FLAG_WAIT, 1, 96.0f, 0.0f) );
+	for (int goal : {BOT_SFJ_GOAL_FLAG_ATTACK, BOT_SFJ_GOAL_FLAG_RECOVER,
+		BOT_SFJ_GOAL_FLAG_SCORE, BOT_SFJ_GOAL_ENEMY, BOT_SFJ_GOAL_NONE})
+		BOOST_CHECK( !BotSFJ_FlagPostArrived(goal, 1, 0.0f, 0.0f) );
+	BOOST_CHECK( BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_ESCORT, 0, 128.0f, 0.0f) );
+	BOOST_CHECK( !BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_ESCORT, 0, 129.0f, 0.0f) );
+	BOOST_CHECK( BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_ESCORT, 1, 192.0f, 0.0f) );
+	BOOST_CHECK( !BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_ESCORT, 1, 193.0f, 0.0f) );
+	BOOST_CHECK( !BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_ESCORT, 1, 64.0f, 64.0f) );
+	BOOST_CHECK( !BotSFJ_FlagPostArrived(BOT_SFJ_GOAL_ESCORT, 1, NAN, 0.0f) );
+}
+
+BOOST_AUTO_TEST_CASE( solo_flag_defenders_attack_without_overriding_recovery_or_escort )
+{
+	BOOST_CHECK_EQUAL( BotSFJ_FlagTeamGoal(BOT_SFJ_GOAL_FLAG_DEFEND, 0), BOT_SFJ_GOAL_FLAG_ATTACK );
+	BOOST_CHECK_EQUAL( BotSFJ_FlagTeamGoal(BOT_SFJ_GOAL_FLAG_DEFEND, 1), BOT_SFJ_GOAL_FLAG_DEFEND );
+	for (int goal : {BOT_SFJ_GOAL_FLAG_RECOVER, BOT_SFJ_GOAL_ESCORT,
+		BOT_SFJ_GOAL_FLAG_SCORE, BOT_SFJ_GOAL_FLAG_WAIT, BOT_SFJ_GOAL_NONE})
+		BOOST_CHECK_EQUAL( BotSFJ_FlagTeamGoal(goal, 0), goal );
 }

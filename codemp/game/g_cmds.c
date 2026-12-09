@@ -1079,7 +1079,7 @@ void BroadcastTeamChange( gclient_t *client, int oldTeam )
 		return;
 	}
 	if (level.gametype == GT_JOM && client->sess.sessionTeam == TEAM_FREE) {
-		trap->SendServerCommand(-1, va("cp \"%s^7 has joined the game (%s)\n\"",
+		trap->SendServerCommand(-1, va("print \"%s^7 has joined the game (%s)\n\"",
 			client->pers.netname, client->sess.jvmClass == JVM_MERC ? "Merc" :
 			client->sess.jvmClass == JVM_TANK ? "Tank" : "Jedi"));
 		return;
@@ -4786,7 +4786,7 @@ void Cmd_EngageDuel_f(gentity_t *ent, int dueltype)//JAPRO - Serverside - Fullfo
 				challenged->client->ps.saberHolstered = 2;
 				challenged->client->ps.weaponTime = 400;
 			}
-			if (g_duelStartHealth.integer && level.gametype != GT_JOM)
+			if (g_duelStartHealth.integer)
 			{
 				ent->client->ps.stats[STAT_ARMOR] = g_duelStartArmor.integer;
 				challenged->client->ps.stats[STAT_ARMOR] = g_duelStartArmor.integer;
