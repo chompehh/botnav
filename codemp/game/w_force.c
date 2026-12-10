@@ -3867,7 +3867,26 @@ void ForceThrow( gentity_t *self, qboolean pull )
 				if (!modPowerLevel && JVM_PassiveAbsorb(level.gametype,
 					JVM_ReplicatedClass(push_list[x]->client->ps.stats[STAT_RESTRICTIONS]),
 					jedi_alwaysabsorb.integer, 1, powerLevel) == 0)
+				{
+					gentity_t *target = push_list[x];
+					if (JVM_TankAbsorbStun(level.gametype,
+						JVM_ReplicatedClass(target->client->ps.stats[STAT_RESTRICTIONS]),
+						jedi_alwaysabsorb.integer, jedi_absorbtype.integer, modPowerLevel))
+					{
+						target->client->pushEffectTime = level.time + 600;
+						if (target->client->ps.forceHandExtend != HANDEXTEND_KNOCKDOWN &&
+							target->client->ps.forceHandExtend != HANDEXTEND_PRETHROWN &&
+							target->client->ps.forceHandExtend != HANDEXTEND_POSTTHROWN)
+						{
+							target->client->ps.forceHandExtend = HANDEXTEND_DODGE;
+							target->client->ps.forceDodgeAnim = BOTH_PAIN1;
+							target->client->ps.forceHandExtendTime = level.time + 400;
+						}
+						BotSFJ_Interference(target->s.number);
+						clientEffects++;
+					}
 					continue;
+				}
 			}
 
 			if (g_tweakWeapons.integer & WT_TRIBES) {
@@ -6405,6 +6424,10 @@ void WP_ForcePowersUpdate( gentity_t *self, usercmd_t *ucmd )
 		debounce = JVM_ForceRegenInterval(level.gametype,
 			JVM_ReplicatedClass(self->client->ps.stats[STAT_RESTRICTIONS]),
 			debounce, g_mercforceregentime.integer);
+		if (JVM_IsMode(level.gametype) &&
+			JVM_ReplicatedClass(self->client->ps.stats[STAT_RESTRICTIONS]) == JVM_TANK &&
+			jedi_forceregentime.integer >= 0)
+			debounce = Q_max(jedi_forceregentime.integer, 1);
 
 		while ( self->client->ps.fd.forcePowerRegenDebounceTime < level.time ) {
 			WP_ForcePowerRegenerate(self, overrideAmt);

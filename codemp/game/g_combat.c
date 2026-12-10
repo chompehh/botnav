@@ -5397,14 +5397,25 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, vec3_
 		mod != MOD_WATER && mod != MOD_TRIGGER_HURT && mod != MOD_CRUSH &&
 		mod != MOD_TELEFRAG && mod != MOD_TEAM_CHANGE && mod != MOD_TARGET_LASER &&
 		mod != MOD_UNKNOWN) {
-		damage = (int)(damage * JVM_DamageScale(
+		damage = (int)(damage * JVM_ClassDamageScale(
+			client ? JVM_ReplicatedClass(client->ps.stats[STAT_RESTRICTIONS]) : JVM_JEDI,
+			attacker->client ? JVM_ReplicatedClass(attacker->client->ps.stats[STAT_RESTRICTIONS]) : JVM_JEDI,
+			merc_damagetaken.value, merc_damageoutput.value) * JVM_DamageScale(
 			client ? JVM_ReplicatedClass(client->ps.stats[STAT_RESTRICTIONS]) : JVM_JEDI,
 			attacker->client ? JVM_ReplicatedClass(attacker->client->ps.stats[STAT_RESTRICTIONS]) : JVM_JEDI,
 			mod == MOD_SABER, (dflags & DAMAGE_JVM_GRIPKICK) != 0,
-			jedi_tankscale.value, jedi_saberdamagescale.value,
+			jedi_tankscale.value, JVM_TankSaberScale(
+				attacker->client && client && attacker->s.number < MAX_CLIENTS &&
+				attacker->client->ps.duelInProgress && client->ps.duelInProgress &&
+				attacker->client->ps.duelIndex == targ->s.number &&
+				client->ps.duelIndex == attacker->s.number &&
+				dueltypes[attacker->s.number] == 0,
+				(dflags & DAMAGE_JVM_SABER_THROW) != 0,
+				jedi_saberdamagescale.value, jedi_saberthrowdamagescale.value),
 			JVM_GripkickReduction(
 				client ? JVM_ReplicatedClass(client->ps.stats[STAT_RESTRICTIONS]) : JVM_JEDI,
-				jedi_gripkickreduction.value, merc_gripkickreduction.value)));
+				jedi_gripkickreduction.value, merc_gripkickreduction.value,
+				jedi_tankgripkickreduction.value)));
 		if (damage <= 0)
 			return;
 	}

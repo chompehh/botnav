@@ -4010,7 +4010,8 @@ void G_JVMApplyClass(gentity_t *ent, qboolean loadout) {
 		for (i = 0; i < NUM_FORCE_POWERS; i++) {
 			rank = JVM_ForceRankWithDisable(playerClass, client->ps.fd.forcePowerLevel[i],
 				i == FP_LEVITATION, i == FP_SABER_OFFENSE || i == FP_SABER_DEFENSE || i == FP_SABERTHROW,
-				merc_forcejumplevel.integer, g_forcePowerDisable.integer & (1 << i),
+				playerClass == JVM_TANK ? jedi_forcejumplevel.integer : merc_forcejumplevel.integer,
+				g_forcePowerDisable.integer & (1 << i),
 				i == FP_SABER_OFFENSE || i == FP_SABER_DEFENSE);
 			if (JVM_TankPushPull(client->ps.stats[STAT_RESTRICTIONS], i == FP_PUSH || i == FP_PULL) &&
 				!(g_forcePowerDisable.integer & (1 << i)))

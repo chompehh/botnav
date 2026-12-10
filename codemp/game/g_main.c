@@ -209,8 +209,8 @@ void G_CacheMapname( const vmCvar_t *mapname )
 #define ARCADE_BOT_LEVEL_OFFSET 2
 #define ARCADE_PRIMARY_BOT_LEVEL_MIN 3
 #define ARCADE_PRIMARY_BOT_LEVEL_MAX 10
-#define ARCADE_GAME_START_DELAY_MS 3500
-#define ARCADE_JOIN_QUEUE_DELAY_MS 1000
+#define ARCADE_JOIN_QUEUE_DELAY_MS 7000
+#define ARCADE_START_RETRY_DELAY_MS 1000
 #define ARCADE_CLEANUP_RETRY_DELAY_MS 50
 #define ARCADE_CLEANUP_RETRY_BUDGET 20
 #define ARCADE_BETWEEN_LEVEL_DELAY_MS 1500
@@ -390,11 +390,6 @@ static int G_ArcadeGetTimeBonus(int elapsed)
 	const float remainingRatio = (60000 - elapsed) / 60000.0f;
 
 	return (int)(2000.0f * (powf(2.0f, remainingRatio * 2.0f) - 1.0f));
-}
-
-static qboolean G_ArcadePlayerIsLoggedIn(const gentity_t *ent)
-{
-	return (ent && ent->client && ent->client->pers.userName[0]);
 }
 
 typedef enum
@@ -1402,7 +1397,7 @@ static void G_ArcadeStartRound(void)
 	if (targetBots <= 0)
 	{
 		level.arcadeRoundBotsTarget = 0;
-		level.arcadeRoundQueuedStart = level.time + ARCADE_JOIN_QUEUE_DELAY_MS;
+		level.arcadeRoundQueuedStart = level.time + ARCADE_START_RETRY_DELAY_MS;
 		level.arcadeCleanupRetryTime = 0;
 		level.arcadeCleanupPendingBots = 0;
 		level.arcadeCleanupRetryBudget = 0;
@@ -1429,7 +1424,7 @@ static void G_ArcadeStartRound(void)
 	{
 		G_ArcadeWarnBotStartupFailure();
 		level.arcadeRoundBotsTarget = 0;
-		level.arcadeRoundQueuedStart = level.time + ARCADE_JOIN_QUEUE_DELAY_MS;
+		level.arcadeRoundQueuedStart = level.time + ARCADE_START_RETRY_DELAY_MS;
 		level.arcadeCleanupRetryTime = 0;
 		level.arcadeCleanupPendingBots = 0;
 		level.arcadeCleanupRetryBudget = 0;
@@ -1440,7 +1435,7 @@ static void G_ArcadeStartRound(void)
 	{
 		G_ArcadeWarnBotStartupFailure();
 		level.arcadeRoundBotsTarget = 0;
-		level.arcadeRoundQueuedStart = level.time + ARCADE_JOIN_QUEUE_DELAY_MS;
+		level.arcadeRoundQueuedStart = level.time + ARCADE_START_RETRY_DELAY_MS;
 		level.arcadeCleanupRetryTime = 0;
 		level.arcadeCleanupPendingBots = 0;
 		level.arcadeCleanupRetryBudget = 0;
@@ -1571,7 +1566,6 @@ static void G_ArcadeSaveRunScore(void)
 	int count = 0;
 	int kills = 0;
 	int i;
-	qboolean loggedIn = qtrue;
 	qboolean saved = qfalse;
 	char names[G_ARCADE_TEAM_NAMES_SIZE] = {0};
 	char scores[G_ARCADE_TEAM_SCORES_SIZE] = {0};
@@ -1582,35 +1576,37 @@ static void G_ArcadeSaveRunScore(void)
 			continue;
 		indices[count++] = i;
 		kills += level.arcadeTotalKills[i];
-		if (!G_ArcadePlayerIsLoggedIn(&g_entities[i]))
-			loggedIn = qfalse;
 	}
 	if (!count)
 		return;
 	G_ArcadeRankPlayers(indices, count, level.arcadeScore);
-	if (loggedIn)
-	{
-		for (i = 0; i < count; i++)
-		{
-			const int clientNum = indices[i];
-			if (!G_ArcadeAppendTeamPlayer(names, sizeof(names), scores, sizeof(scores),
-				g_entities[clientNum].client->pers.userName, level.arcadeScore[clientNum]))
-			{
-				trap->Print("Arcade: team score record exceeds buffer capacity.\n");
-				break;
-			}
-		}
-		if (i == count)
-			saved = G_AddArcadeScore(names, level.rawmapname, level.arcadeScore[indices[0]],
-				level.arcadeLevel, kills, level.time, scores);
-	}
 	for (i = 0; i < count; i++)
 	{
-		if (!loggedIn)
-			trap->SendServerCommand(indices[i], count > 1 ?
-				"print \"^3Arcade: all teammates must /login to save team highscores.\n\"" :
-				"print \"^3Use /login to save highscores.\n\"");
-		else if (!saved)
+		const int clientNum = indices[i];
+		const gclient_t *client = g_entities[clientNum].client;
+		char guest[MAX_NETNAME];
+		char clean[MAX_NETNAME];
+		const char *name = client->pers.userName;
+		if (!name[0])
+		{
+			Q_strncpyz(clean, client->pers.netname, sizeof(clean));
+			Q_CleanStr(clean);
+			G_ArcadeGuestName(clean, guest, sizeof(guest));
+			name = guest;
+		}
+		if (!G_ArcadeAppendTeamPlayer(names, sizeof(names), scores, sizeof(scores),
+			name, level.arcadeScore[clientNum]))
+		{
+			trap->Print("Arcade: team score record exceeds buffer capacity.\n");
+			break;
+		}
+	}
+	if (i == count)
+		saved = G_AddArcadeScore(names, level.rawmapname, level.arcadeScore[indices[0]],
+			level.arcadeLevel, kills, level.time, scores);
+	for (i = 0; i < count; i++)
+	{
+		if (!saved)
 			trap->SendServerCommand(indices[i], "print \"^1Arcade: failed to save score.\n\"");
 	}
 }
@@ -1728,7 +1724,8 @@ static void G_ArcadeRunFrame(void)
 		level.arcadeInitialized = qtrue;
 		G_ArcadeResetScores();
 		level.arcadeLevel = ARCADE_START_LEVEL;
-		level.arcadeRoundQueuedStart = level.time + ARCADE_GAME_START_DELAY_MS;
+		level.arcadeRoundQueuedStart = 0;
+		level.arcadeJoinCountdown = 0;
 		level.arcadeCleanupRetryTime = 0;
 		level.arcadeCleanupPendingBots = 0;
 		level.arcadeCleanupRetryBudget = 0;
@@ -1757,7 +1754,8 @@ static void G_ArcadeRunFrame(void)
 		level.arcadeGameOverTime = 0;
 		G_ArcadeResetScores();
 		level.arcadeLevel = ARCADE_START_LEVEL;
-		level.arcadeRoundQueuedStart = level.time + ARCADE_GAME_START_DELAY_MS;
+		level.arcadeRoundQueuedStart = 0;
+		level.arcadeJoinCountdown = 0;
 		level.arcadeCleanupRetryTime = 0;
 		level.arcadeCleanupPendingBots = 0;
 		level.arcadeCleanupRetryBudget = 0;
@@ -1769,6 +1767,18 @@ static void G_ArcadeRunFrame(void)
 	}
 	if (level.arcadeGameOverTime)
 	{
+		return;
+	}
+	if (level.arcadeRoundStartTime <= 0 && G_ArcadeCountIngameHumans() <= 0)
+	{
+		level.arcadeRoundQueuedStart = 0;
+		level.arcadeJoinCountdown = 0;
+		level.arcadeCleanupRetryTime = 0;
+		level.arcadeCleanupPendingBots = 0;
+		level.arcadeCleanupRetryBudget = 0;
+		level.arcadeRoundBotsTarget = 0;
+		if (G_ArcadeCountManagedBotSlots() > 0)
+			G_ArcadeKickAllBots();
 		return;
 	}
 	if (level.arcadeCleanupRetryTime && level.time >= level.arcadeCleanupRetryTime)
@@ -1784,21 +1794,20 @@ static void G_ArcadeRunFrame(void)
 	}
 	if (level.arcadeRoundStartTime <= 0)
 	{
-		if (G_ArcadeCountIngameHumans() <= 0)
-		{
-			level.arcadeRoundQueuedStart = 0;
-			level.arcadeCleanupRetryTime = 0;
-			level.arcadeCleanupPendingBots = 0;
-			level.arcadeCleanupRetryBudget = 0;
-			level.arcadeRoundBotsTarget = 0;
-			if (G_ArcadeCountManagedBotSlots() > 0)
-			{
-				G_ArcadeKickAllBots();
-			}
-		}
-		else if (!level.arcadeRoundQueuedStart)
+		if (!level.arcadeRoundQueuedStart && !level.arcadeCleanupRetryTime)
 		{
 			level.arcadeRoundQueuedStart = level.time + ARCADE_JOIN_QUEUE_DELAY_MS;
+			level.arcadeJoinCountdown = 0;
+			trap->SendServerCommand(-1, "print \"^3Arcade: a player joined. Use /team free to join; the round starts in 7 seconds.\n\"");
+		}
+		if (level.arcadeLevel == ARCADE_START_LEVEL && level.arcadeRoundQueuedStart)
+		{
+			int countdown = G_ArcadeJoinCountdown(level.time, level.arcadeRoundQueuedStart);
+			if (countdown && countdown != level.arcadeJoinCountdown)
+			{
+				level.arcadeJoinCountdown = countdown;
+				trap->SendServerCommand(-1, va("cp \"^3Arcade starts in %i\n^7Use /team free to join\n\"", countdown));
+			}
 		}
 		return;
 	}
@@ -1811,6 +1820,7 @@ static void G_ArcadeRunFrame(void)
 		level.arcadeRoundBotsTarget = 0;
 		level.arcadeRoundQueuedStart = G_ArcadeCountIngameHumans() > 0 ?
 			level.time + ARCADE_JOIN_QUEUE_DELAY_MS : 0;
+		level.arcadeJoinCountdown = 0;
 		return;
 	}
 	if (aliveHumans <= 0)

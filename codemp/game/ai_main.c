@@ -7705,6 +7705,7 @@ static void BotSFJ_SampleTrackAttempt(bot_state_t *bs)
 {
 	const bot_sfj_track_route_t *route;
 	const playerState_t *ps;
+	qboolean deferHopFailure;
 	float distance, speed, reference;
 	int elapsed;
 
@@ -7716,6 +7717,8 @@ static void BotSFJ_SampleTrackAttempt(bot_state_t *bs)
 	if (bs->sfjRouteInterfered)
 		return;
 	route = &g_botSfjTrackRoutes[bs->sfjRoute - 1];
+	deferHopFailure = BotSFJ_SoakDefersHopFailure(bs->sfjSoakState,
+		bs->sfjRoute, bs->sfjRouteHopLaunched) ? qtrue : qfalse;
 	elapsed = level.time - bs->sfjRouteSampleTime;
 	if (elapsed <= 0)
 		return;
@@ -7736,13 +7739,26 @@ static void BotSFJ_SampleTrackAttempt(bot_state_t *bs)
 		const int launched = bs->sfjRouteLaunchedNode >= 0 &&
 			bs->sfjRouteLaunchedNode < BOT_SFJ_TRACK_MAX_NODES ? bs->sfjRouteLaunchedNode : 0;
 
-		BotSFJ_NoteHopFailure(bs, qfalse, qfalse);
-		bs->sfjRouteCollision = qtrue;
-		bs->sfjRouteCollisions = BOT_SFJ_TRUSTED_COLLISIONS;
-		BotSFJ_DebugEvent(bs, BOT_SFJ_DEBUG_ROUTE, BOT_SFJ_TONE_FAIL, BOT_SFJ_DEBUG_KIND_TRUST, 250,
-			"reject", "route %d hop %d: drifted into a %s wallrun, rejecting the takeoff",
-			bs->sfjRoute - 1, launched, ps->legsAnim == BOTH_WALL_RUN_LEFT ? "left" : "right");
-		return;
+		if (BotSFJ_WallContactFailsHop(bs->sfjSoakState, bs->sfjRoute,
+			bs->sfjRouteHopLaunched, 0, 0, 1))
+		{
+			BotSFJ_NoteHopFailure(bs, qfalse, qfalse);
+			bs->sfjRouteCollision = qtrue;
+			bs->sfjRouteCollisions = BOT_SFJ_TRUSTED_COLLISIONS;
+			BotSFJ_DebugEvent(bs, BOT_SFJ_DEBUG_ROUTE, BOT_SFJ_TONE_FAIL, BOT_SFJ_DEBUG_KIND_TRUST, 250,
+				"reject", "route %d hop %d: drifted into a %s wallrun, rejecting the takeoff",
+				bs->sfjRoute - 1, launched, ps->legsAnim == BOTH_WALL_RUN_LEFT ? "left" : "right");
+			return;
+		}
+		if (!bs->sfjRouteCollisions)
+		{
+			bs->sfjRouteCollisions++;
+			bs->sfjRouteAttemptCollisions++;
+			bs->sfjRouteCollisionTime = level.time;
+			BotSFJ_DebugEvent(bs, BOT_SFJ_DEBUG_ROUTE, BOT_SFJ_TONE_GOOD, BOT_SFJ_DEBUG_KIND_TRUST, 250,
+				"trial", "route %d hop %d: side wallrun, waiting for the actual landing",
+				bs->sfjRoute - 1, launched);
+		}
 	}
 	distance = sqrtf(BotSFJ_Dist2DSq(ps->origin, bs->sfjRouteSampleOrigin));
 	speed = sqrtf(ps->velocity[0] * ps->velocity[0] + ps->velocity[1] * ps->velocity[1]);
@@ -7776,14 +7792,14 @@ static void BotSFJ_SampleTrackAttempt(bot_state_t *bs)
 			bs->sfjRouteCollisionTime = level.time;
 			bs->sfjRouteCollisions++;
 			bs->sfjRouteAttemptCollisions++;
-			if (!combatInterrupted)
+			if (!combatInterrupted && !deferHopFailure)
 				bs->sfjRouteAttemptFlawed = qtrue;
-			if (!BotSFJ_CollisionEndsRoute(trusted, bs->sfjRouteCollisions))
+			if (!BotSFJ_WallContactFailsHop(bs->sfjSoakState, bs->sfjRoute,
+				bs->sfjRouteHopLaunched, trusted, bs->sfjRouteCollisions, 0))
 			{
-				/* A human carried speed through here: one bump is not proof the route is wrong. */
 				BotSFJ_DebugEvent(bs, BOT_SFJ_DEBUG_ROUTE, BOT_SFJ_TONE_GOOD, BOT_SFJ_DEBUG_KIND_TRUST, 250,
-					"trust", "route %d hop %d: wall contact %d/%d (speed %.0f -> %.0f), keeping the human line",
-					bs->sfjRoute - 1, launched, bs->sfjRouteCollisions, BOT_SFJ_TRUSTED_COLLISIONS,
+					"trust", "route %d hop %d: wall contact %d (speed %.0f -> %.0f), keeping the human line",
+					bs->sfjRoute - 1, launched, bs->sfjRouteCollisions,
 					bs->sfjRouteSampleSpeed, speed);
 			}
 			else
@@ -7795,7 +7811,7 @@ static void BotSFJ_SampleTrackAttempt(bot_state_t *bs)
 			}
 		}
 	}
-	if (!bs->sfjRouteMomentumLost && bs->sfjRouteLaunchTime > 0 &&
+	if (!bs->sfjRouteMomentumLost && !deferHopFailure && bs->sfjRouteLaunchTime > 0 &&
 		BotSFJ_RouteEntryKind(bs) == STRAFE_ROUTE_ENTRY_NORMAL)
 	{
 		const int launched = bs->sfjRouteLaunchedNode >= 0 &&
@@ -7922,6 +7938,12 @@ static void BotSFJ_NoteHopPass(bot_state_t *bs)
 				bs->sfjForceJumpHoldTrial * 0.4f);
 		}
 		g_botSfjRouteStatsDirty = qtrue;
+	}
+	if (BotSFJ_SoakDefersHopFailure(bs->sfjSoakState, bs->sfjRoute,
+		bs->sfjRouteHopLaunched))
+	{
+		bs->sfjPeakSpeed = 0.0f;
+		bs->sfjSlowedSince = 0;
 	}
 	bs->sfjRouteHopLaunched = qfalse;
 	bs->sfjRouteLaunchTrusted = qfalse;
@@ -10911,7 +10933,9 @@ static qboolean BotSFJ_ReplayWithinBounds(bot_state_t *bs, const playerState_t *
 		trusted = !stat || BotSFJ_TrackHopTrustedForSpeed(stat->hopDeaths[hop],
 			stat->hopRecentFailures[hop], stat->hopRecentPasses[hop], stat->speedContext > 0);
 	}
-	if (BotSFJ_ReplayAbandonTrusted(bs->sfjReplayDeviation, offMs, haveSamples,
+	if (!(bs->sfjRouteCollisions > 0 &&
+		BotSFJ_SoakDefersHopFailure(bs->sfjSoakState, bs->sfjRoute, bs->sfjRouteHopLaunched)) &&
+		BotSFJ_ReplayAbandonTrusted(bs->sfjReplayDeviation, offMs, haveSamples,
 		bot_strafe_trusthuman.integer && trusted))
 	{
 		BotSFJ_DebugInfo(bs, va("far off the human line on route %i node %i: %.0f units for %i ms; "
@@ -13964,7 +13988,9 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 	{
 		if (bs->sfjSlowedSince <= 0)
 			bs->sfjSlowedSince = time;
-		if (BotSFJ_SlowedOutShouldRelease(qtrue, bs->sfjSlowedSince, time))
+		if (BotSFJ_SlowedOutShouldRelease(qtrue, bs->sfjSlowedSince, time) &&
+			!BotSFJ_SoakDefersHopFailure(bs->sfjSoakState, bs->sfjRoute,
+				bs->sfjRouteHopLaunched))
 		{
 			if (BotSFJ_TrackRecoveryAllows(bot_strafe_loosen.integer, bs->sfjRoute, grounded,
 				time - bs->sfjRouteTime,
