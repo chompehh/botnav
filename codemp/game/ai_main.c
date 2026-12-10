@@ -1121,7 +1121,7 @@ static void NewBotAI_ApplyJumpSwing(bot_state_t *bs, usercmd_t *ucmd, int time)
 {
 	const playerState_t *ps;
 	const playerState_t *eps;
-	qboolean grounded, saberBusy, enemySwinging, enemyDown, pursuit;
+	qboolean grounded, saberBusy, enemySwinging, enemyDown, pursuit, routePursuit;
 	vec3_t toEnemy;
 	float dist, moveYaw, awaySpeed, yawOffset;
 	int forward, right;
@@ -1129,12 +1129,15 @@ static void NewBotAI_ApplyJumpSwing(bot_state_t *bs, usercmd_t *ucmd, int time)
 	if (!bs || !ucmd || !g_entities[bs->client].client)
 		return;
 	ps = &g_entities[bs->client].client->ps;
+	routePursuit = (bs->sfjPursuitLatched &&
+		bs->sfjIntent == BOT_SFJ_INTENT_PURSUIT) ? qtrue : qfalse;
 	if (!g_newBotAI.integer || ps->weapon != WP_SABER || ps->saberInFlight || ps->saberHolstered ||
 		!bs->currentEnemy || !bs->currentEnemy->client || bs->currentEnemy->health <= 0 ||
-		bs->currentEnemy->client->ps.weapon != WP_SABER || bs->sfjOwnsInput ||
+		bs->currentEnemy->client->ps.weapon != WP_SABER || (bs->sfjOwnsInput && !routePursuit) ||
 		bs->navWallJumpUntil > time || bs->flipkickInputTime > time || bs->gripkickActive ||
 		bs->circleEscapeStart || bs->postKickEscapeUntil > time || bs->lightRecoveryTarget ||
-		bs->pullKickJumpTime != 0 || bs->saberDefenseActive || BotNav_ShouldHoldCombat(bs) ||
+		bs->pullKickJumpTime != 0 || bs->saberDefenseActive ||
+		(BotNav_ShouldHoldCombat(bs) && !routePursuit) ||
 		NewBotAI_GetThrowSurvivalDefense(bs) != NEWBOTAI_THROW_DEFENSE_NONE ||
 		NewBotAI_IsRecoveryMovementActive(bs) || !bs->frame_Enemy_Vis ||
 		ps->forceHandExtend != HANDEXTEND_NONE || ps->fd.forceGripBeingGripped > level.time)
@@ -1160,7 +1163,7 @@ static void NewBotAI_ApplyJumpSwing(bot_state_t *bs, usercmd_t *ucmd, int time)
 			(eps->velocity[0] * toEnemy[0] + eps->velocity[1] * toEnemy[1]) / dist : 0.0f;
 		pursuit = NewBotAI_JumpSwingPursuit(
 			(ps->duelInProgress && ps->duelIndex == bs->currentEnemy->s.number) ||
-			level.gametype == GT_DUEL || level.gametype == GT_POWERDUEL,
+			level.gametype == GT_DUEL || level.gametype == GT_POWERDUEL || routePursuit,
 			eps->groundEntityNum == ENTITYNUM_NONE, eps->velocity[2], awaySpeed,
 			bs->jumpSwingPursuitTarget == bs->currentEnemy->s.number + 1) ? qtrue : qfalse;
 		if (pursuit)
@@ -10635,8 +10638,8 @@ static qboolean BotSFJ_PursuitAdvantage(bot_state_t *bs)
 
 static float BotSFJ_PursuitStartFor(bot_state_t *bs)
 {
-	return BotSFJ_PursuitStartDistance(BotSFJ_MinStrafeDistance(), BotGetAggressionBias(bs),
-		BotSFJ_PursuitAdvantage(bs));
+	return BotSFJ_EscapingPursuitStartDistance(BotSFJ_MinStrafeDistance(),
+		BotGetAggressionBias(bs), BotSFJ_PursuitAdvantage(bs));
 }
 
 static qboolean BotSFJ_PostKickRetreat(bot_state_t *bs)
@@ -12695,14 +12698,35 @@ static void BotNav_UpdateFlagPost(bot_state_t *bs)
 	}
 }
 
+static qboolean BotNav_SaberOnlyFallback(const bot_state_t *bs)
+{
+	const int offensivePowers = (1 << FP_PUSH) | (1 << FP_PULL) | (1 << FP_GRIP) |
+		(1 << FP_LIGHTNING) | (1 << FP_DRAIN) | (1 << FP_SABERTHROW) |
+		(1 << FP_SPEED) | (1 << FP_RAGE);
+
+	return bs && g_newBotAI.integer &&
+		BotNav_SaberOnlyFallbackEnabled(level.gametype == GT_FFA &&
+			BotTargetModeIsDuelOnly(BotGetNewBotAITargetMode()),
+			bs->cur_ps.weapon == WP_SABER, g_flipKick.integer,
+			(unsigned int)bs->cur_ps.fd.forcePowersKnown,
+			(unsigned int)g_forcePowerDisable.integer,
+			(unsigned int)offensivePowers) ?
+		qtrue : qfalse;
+}
+
 static qboolean BotNav_CombatPriority(bot_state_t *bs, const playerState_t *ps)
 {
 	gentity_t *enemy = bs->currentEnemy;
 	qboolean flagThreat;
+	qboolean passiveDuelTarget;
+	qboolean saberOnlyFallback;
 
 	if (!enemy || !enemy->client || enemy->health <= 0 ||
 		!PassStandardEnemyChecks(bs, enemy))
 		return qfalse;
+	passiveDuelTarget = (g_newBotAI.integer && level.gametype == GT_FFA &&
+		BotTargetModeIsDuelOnly(BotGetNewBotAITargetMode())) ? qtrue : qfalse;
+	saberOnlyFallback = BotNav_SaberOnlyFallback(bs);
 	flagThreat = BotNav_HasFlagThreat(bs, ps);
 	if (bs->sfjTravelGoalValid && bs->sfjTravelGoalType == BOT_SFJ_GOAL_FLAG_DEFEND &&
 		!flagThreat && Distance(ps->origin, enemy->client->ps.origin) > 256.0f)
@@ -12710,8 +12734,8 @@ static qboolean BotNav_CombatPriority(bot_state_t *bs, const playerState_t *ps)
 	return BotNav_RouteCombatPriority(ps->groundEntityNum != ENTITYNUM_NONE,
 		bs->frame_Enemy_Vis, Distance(ps->origin, enemy->client->ps.origin),
 		bot_targetdistance.value,
-		BotNav_DuelRouteCombatTravel(g_newBotAI.integer && level.gametype == GT_FFA &&
-			BotTargetModeIsDuelOnly(BotGetNewBotAITargetMode()), BotSFJ_CombatTravel(bs, ps)),
+		BotNav_DuelRouteCombatTravel(passiveDuelTarget && !saberOnlyFallback,
+			BotSFJ_CombatTravel(bs, ps)),
 		BotSFJ_ClientCarriesFlag(g_entities[bs->client].client),
 		flagThreat) ? qtrue : qfalse;
 }
@@ -12733,13 +12757,15 @@ static qboolean BotSFJ_CombatTravel(const bot_state_t *bs, const playerState_t *
 	outward = DotProduct(enemy->client->ps.velocity, direction);
 	speed = sqrtf(enemy->client->ps.velocity[0] * enemy->client->ps.velocity[0] +
 		enemy->client->ps.velocity[1] * enemy->client->ps.velocity[1]);
-	if ((bs->sfjRoute || bs->sfjWalking) && DotProduct(direction, bs->sfjIntentDirection) <= 0.5f)
+	if ((bs->sfjRoute || bs->sfjWalking) &&
+		DotProduct(direction, bs->sfjIntentDirection) <= 0.5f &&
+		!BotNav_SaberOnlyFallback(bs))
 		return qfalse;
 	{
 		bot_state_t *self = (bot_state_t *)bs;
 		const qboolean advantage = BotSFJ_PursuitAdvantage(self);
 
-		return BotSFJ_OpponentEscapingEx(distance, BotSFJ_PursuitStartDistance(
+		return BotSFJ_OpponentEscapingEx(distance, BotSFJ_EscapingPursuitStartDistance(
 				BotSFJ_MinStrafeDistance(), BotGetAggressionBias(self), advantage),
 			speed, outward, BotSFJ_EscapingOpponentSpeed(BotGetAggressionBias(self), advantage)) ?
 			qtrue : qfalse;
@@ -12765,7 +12791,8 @@ static qboolean BotNav_ShouldHoldCombat(bot_state_t *bs)
 	if (ps->duelInProgress)
 		return qfalse;
 	if (g_entities[bs->client].health > 0 && g_newBotAI.integer &&
-		NewBotAI_PassiveDuelMode(BotGetNewBotAITargetMode(), ps->duelInProgress))
+		NewBotAI_PassiveDuelMode(BotGetNewBotAITargetMode(), ps->duelInProgress) &&
+		!BotNav_SaberOnlyFallback(bs))
 		return qtrue;
 	if (BotNav_CombatPriority(bs, ps) || BotNav_CarrierWaiting(bs, ps))
 		return qfalse;
@@ -27752,9 +27779,13 @@ static int NewBotAI_GetAntiDrainWeight(bot_state_t *bs)
 	const int enemyForce = bs->currentEnemy->client->ps.fd.forcePower;
 	const int ourForce = bs->cur_ps.fd.forcePower;
 	const int forceDisadvantage = enemyForce - ourForce;
+	const int forceLead = ourForce - enemyForce;
 	const qboolean lowForceAntiDrain = (ourForce <= 25 && enemyForce >= 20) ? qtrue : qfalse;
 	const qboolean enemyCanDrain = ((bs->currentEnemy->client->ps.fd.forcePowersKnown & (1 << FP_DRAIN)) ||
 		(bs->currentEnemy->client->ps.fd.forcePowersActive & (1 << FP_DRAIN))) ? qtrue : qfalse;
+	const qboolean pressure = NewBotAI_ShouldUseAntiDrainPressure(enemyCanDrain,
+		totalHealthDelta, forceLead, ourForce, bs->frame_Enemy_Len, MAX_DRAIN_DISTANCE) ?
+		qtrue : qfalse;
 	int weight;
 
 	if (antiDrainBias <= 0.0f || !enemyCanDrain || bs->cur_ps.weapon != WP_SABER)
@@ -27763,14 +27794,19 @@ static int NewBotAI_GetAntiDrainWeight(bot_state_t *bs)
 	}
 
 	//Antidrain is for situations where we can spend force to deny enemy healing while
-	//we still hold a sizeable health edge despite losing the force economy.
-	if (!lowForceAntiDrain &&
+	//we still hold a sizeable health edge despite losing the force economy. A clear
+	//health and force lead also supports ranged pressure or a measured re-entry spend.
+	if (!lowForceAntiDrain && !pressure &&
 		(forceDisadvantage < 20 || totalHealthDelta < 30 || ourForce < 20))
 	{
 		return 0;
 	}
 
 	weight = 45;
+	if (pressure)
+	{
+		weight += 20;
+	}
 	if (enemyHealth <= 30)
 	{
 		weight += 20;

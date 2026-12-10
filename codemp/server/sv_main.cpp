@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #include "server.h"
 #include "qcommon/vstr_shortcut.h"
+#include "qcommon/q_fakeclients.h"
 
 #include "ghoul2/ghoul2_shared.h"
 #include "sv_gameapi.h"
@@ -433,6 +434,37 @@ qboolean SVC_RateLimitAddress( const netadr_t *from, int burst, int period, int 
 	return SVC_RateLimit( bucket, burst, period, now );
 }
 
+static qboolean SV_FakeClientEligible(int clientNum)
+{
+	client_t *cl = &svs.clients[clientNum];
+
+	if (cl->state < CS_CONNECTED || cl->netchan.remoteAddress.type != NA_BOT)
+		return qfalse;
+	if (!Cvar_VariableIntegerValue("g_fakeClientsSpectators") &&
+		SV_GameClientNum(clientNum)->pm_type == PM_SPECTATOR)
+		return qfalse;
+	return qtrue;
+}
+
+static qboolean SV_IsFakeBotClient(int clientNum)
+{
+	int limit = Cvar_VariableIntegerValue("g_fakeClients");
+	int eligibleIndex = 0;
+	int i;
+
+	if (limit <= 0 || !SV_FakeClientEligible(clientNum))
+		return qfalse;
+	for (i = sv_privateClients->integer; i <= clientNum; i++)
+	{
+		if (!SV_FakeClientEligible(i))
+			continue;
+		if (i == clientNum)
+			return BotFakeClientSlotSelected(limit, eligibleIndex) ? qtrue : qfalse;
+		eligibleIndex++;
+	}
+	return qfalse;
+}
+
 /*
 ================
 SVC_Status
@@ -450,6 +482,7 @@ void SVC_Status( const netadr_t *from ) {
 	playerState_t	*ps;
 	int		statusLength;
 	int		playerLength;
+	int		ping;
 	char	infostring[MAX_INFO_STRING];
 
 	// ignore if we are in single player
@@ -476,8 +509,11 @@ void SVC_Status( const netadr_t *from ) {
 		cl = &svs.clients[i];
 		if ( cl->state >= CS_CONNECTED ) {
 			ps = SV_GameClientNum( i );
+			ping = cl->ping;
+			if (SV_IsFakeBotClient(i))
+				ping = BotFakeClientPing(1, Cvar_VariableIntegerValue("bot_delay"));
 			Com_sprintf (player, sizeof(player), "%i %i \"%s\"\n",
-				ps->persistant[PERS_SCORE], cl->ping, cl->name);
+				ps->persistant[PERS_SCORE], ping, cl->name);
 			playerLength = strlen(player);
 			if (statusLength + playerLength >= (int)sizeof(status) ) {
 				break;		// can't hold any more
@@ -530,6 +566,9 @@ void SVC_Info( const netadr_t *from ) {
 		if ( svs.clients[i].state >= CS_CONNECTED ) {
 			count++;
 			if ( svs.clients[i].netchan.remoteAddress.type != NA_BOT ) {
+				humans++;
+			}
+			else if (SV_IsFakeBotClient(i)) {
 				humans++;
 			}
 		}

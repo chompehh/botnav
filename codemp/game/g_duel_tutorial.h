@@ -28,6 +28,7 @@ typedef struct
 	char guestIdentity[64], syncedAccount[64], activeIdentity[64];
 	int activeIdentityKind;
 	unsigned char guestLessons[DUEL_CURRICULUM_COUNT];
+	unsigned char guestWinFacts[DUEL_TUTORIAL_WIN_FACT_COUNT];
 } duel_tutorial_session_t;
 
 static inline int G_DuelTutorialEnabled(int mode, int consent)
@@ -133,11 +134,10 @@ static inline int G_DuelTutorialBeginner(int storedDuels, int storedWins,
 		G_DuelTutorialPreferBasics(session, push, pull, lightning, mindtrick);
 }
 
-/* New per-lesson records do not infer delivery from legacy cursors, which also
- * advanced past unavailable lessons. */
+/* Curriculum V3 isolates new ordering from lesson indices recorded for V2. */
 static inline int G_DuelTutorialLessonsInit(sqlite3 *db)
 {
-	return sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS LocalBotTutorialLessonV2("
+	return sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS LocalBotTutorialLessonV3("
 		"identity TEXT NOT NULL,kind INTEGER NOT NULL,lesson INTEGER NOT NULL,"
 		"PRIMARY KEY(identity,kind,lesson))", NULL, NULL, NULL);
 }
@@ -147,7 +147,7 @@ static inline int G_DuelTutorialLessonMark(sqlite3 *db, const char *identity, in
 	sqlite3_stmt *stmt = NULL;
 	int rc = G_DuelTutorialLessonsInit(db);
 	if (rc == SQLITE_OK)
-		rc = sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO LocalBotTutorialLessonV2 VALUES(?,?,?)", -1, &stmt, NULL);
+		rc = sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO LocalBotTutorialLessonV3 VALUES(?,?,?)", -1, &stmt, NULL);
 	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, identity, -1, SQLITE_TRANSIENT);
 	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, kind);
 	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, lesson);
@@ -168,7 +168,7 @@ static inline int G_DuelTutorialLessonRead(sqlite3 *db, const char *identity, in
 	memset(seen, 0, count);
 	rc = G_DuelTutorialLessonsInit(db);
 	if (rc == SQLITE_OK)
-		rc = sqlite3_prepare_v2(db, "SELECT lesson FROM LocalBotTutorialLessonV2 WHERE identity=? AND kind=?", -1, &stmt, NULL);
+		rc = sqlite3_prepare_v2(db, "SELECT lesson FROM LocalBotTutorialLessonV3 WHERE identity=? AND kind=?", -1, &stmt, NULL);
 	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, identity, -1, SQLITE_TRANSIENT);
 	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, kind);
 	if (rc == SQLITE_OK)
@@ -191,6 +191,75 @@ static inline int G_DuelTutorialMergeSessionLessons(sqlite3 *db, const char *ide
 	if (rc != SQLITE_OK) return rc;
 	for (i = 0; i < count && rc == SQLITE_OK; ++i)
 		if (seen[i]) rc = G_DuelTutorialLessonMark(db, identity, kind, i);
+	if (rc == SQLITE_OK) rc = sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
+	if (rc != SQLITE_OK) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+	return rc;
+}
+
+static inline int G_DuelTutorialWinFactsInit(sqlite3 *db)
+{
+	return sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS LocalBotTutorialWinFactV1("
+		"identity TEXT NOT NULL,kind INTEGER NOT NULL,fact INTEGER NOT NULL,"
+		"PRIMARY KEY(identity,kind,fact))", NULL, NULL, NULL);
+}
+
+static inline int G_DuelTutorialWinFactRead(sqlite3 *db, const char *identity, int kind,
+	unsigned char *seen, int count)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc, fact;
+
+	memset(seen, 0, count);
+	rc = G_DuelTutorialWinFactsInit(db);
+	if (rc == SQLITE_OK)
+		rc = sqlite3_prepare_v2(db,
+			"SELECT fact FROM LocalBotTutorialWinFactV1 WHERE identity=? AND kind=?",
+			-1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, identity, -1, SQLITE_TRANSIENT);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, kind);
+	if (rc == SQLITE_OK)
+	{
+		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
+		{
+			fact = sqlite3_column_int(stmt, 0);
+			if (fact >= 0 && fact < count) seen[fact] = 1;
+		}
+		if (rc == SQLITE_DONE) rc = SQLITE_OK;
+	}
+	sqlite3_finalize(stmt);
+	return rc;
+}
+
+static inline int G_DuelTutorialWinFactMark(sqlite3 *db, const char *identity,
+	int kind, int fact)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc = G_DuelTutorialWinFactsInit(db);
+
+	if (rc == SQLITE_OK)
+		rc = sqlite3_prepare_v2(db,
+			"INSERT OR IGNORE INTO LocalBotTutorialWinFactV1(identity,kind,fact) VALUES(?,?,?)",
+			-1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, identity, -1, SQLITE_TRANSIENT);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, kind);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, fact);
+	if (rc == SQLITE_OK)
+	{
+		rc = sqlite3_step(stmt);
+		if (rc == SQLITE_DONE) rc = SQLITE_OK;
+	}
+	sqlite3_finalize(stmt);
+	return rc;
+}
+
+static inline int G_DuelTutorialMergeSessionWinFacts(sqlite3 *db,
+	const char *identity, int kind, const unsigned char *seen, int count)
+{
+	int i, rc = sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL);
+
+	if (rc != SQLITE_OK) return rc;
+	for (i = 0; i < count && rc == SQLITE_OK; ++i)
+		if (seen[i]) rc = G_DuelTutorialWinFactMark(db, identity, kind, i);
 	if (rc == SQLITE_OK) rc = sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
 	if (rc != SQLITE_OK) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
 	return rc;
@@ -296,8 +365,12 @@ enum { DUEL_TUTORIAL_EVENT_SPEND, DUEL_TUTORIAL_EVENT_KNOCKDOWN, DUEL_TUTORIAL_E
 
 static inline int G_DuelTutorialPatternAllowedInMode(int pattern, int fullForce)
 {
-	return !fullForce || (pattern != DUEL_TUTORIAL_STRAIGHT &&
-		pattern != DUEL_TUTORIAL_RECOVERY);
+	if (fullForce)
+		return pattern != DUEL_TUTORIAL_STRAIGHT &&
+			pattern != DUEL_TUTORIAL_RECOVERY;
+	return pattern == DUEL_TUTORIAL_KNOCKDOWN ||
+		pattern == DUEL_TUTORIAL_STRAIGHT ||
+		pattern == DUEL_TUTORIAL_RECOVERY;
 }
 
 typedef struct
@@ -566,6 +639,18 @@ static inline int G_DuelTutorialForceRating(sqlite3 *db, const char *name, int *
 static inline int G_DuelTutorialUseBasics(int tier, int legacyPreferBasics)
 {
 	return tier == DUEL_TUTORIAL_LEGACY && legacyPreferBasics;
+}
+
+/* Evidence-driven advice is for players past the beginner curriculum or Elo tier. */
+static inline int G_DuelTutorialEvidenceAllowed(int tier, int beginnerPending)
+{
+	return tier != DUEL_TUTORIAL_LEGACY || !beginnerPending;
+}
+
+/* Without an Elo tier, evidence advice takes one coached loss in three; other losses prefer advanced lessons. */
+static inline int G_DuelTutorialEvidenceTurn(int tier, int rotation)
+{
+	return tier != DUEL_TUTORIAL_LEGACY || ((rotation % 3) + 3) % 3 == 0;
 }
 
 static inline int G_DuelTutorialStockFirst(int tier)

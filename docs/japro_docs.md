@@ -130,7 +130,8 @@ and aim without sending chat messages. Disable it after investigation.
 	g_consoleMOTD				""
 	g_centerMOTDTime			5	
 	g_centerMOTD				""
-	g_fakeClients				0	
+	g_fakeClients				0	//Advertise this many public bots as player entries; synthetic ping uses bot_delay.
+	g_fakeClientsSpectators		0	//Allow spectator bots in the g_fakeClients player-entry cap.
 	g_lagIcon					0	
 	g_allowSamePlayerNames		0	
 	sv_maxTeamSize				0	

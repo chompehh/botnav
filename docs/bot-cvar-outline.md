@@ -237,6 +237,9 @@ Tracked full-force duels separately aggregate observed push/pull → pull → ki
 | `bot_delayresponsetime` | `0` | Legacy alias for `bot_delay`. |
 | `bot_responseTimeDelay` | `0` | Legacy alias for `bot_delay`. |
 
+| `g_fakeClients` | `0` | Advertise up to this many connected public bots as player entries in server status/browser listings. Their reported ping and all bot pings on `+scores` use clamped `bot_delay` (0 displays as 1 ms); this is simulated, not measured network latency. |
+| `g_fakeClientsSpectators` | `0` | When enabled, spectator bots may occupy one of the `g_fakeClients` advertised player entries. It does not create clients or reserve additional client slots. |
+
 ## Movement & Strafe
 
 | Cvar | Default | Description |

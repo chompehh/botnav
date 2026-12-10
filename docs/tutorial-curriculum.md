@@ -21,17 +21,27 @@ into an account on login. A server may also define a `tutorial` vstr and
 enable vstr voting so players can use `/callvote vstr tutorial` to enable
 coaching server-wide.
 
-The catalog contains 150 beginner and 150 advanced original messages, plus
-100 evidence-selected, personalized long-chain messages in **Group C** below. The
+The ordered catalog contains 110 foundation (Tier B) and 110 advanced
+decision-making (Tier A) lessons, followed by 90 evidence-selected,
+personalized long-chain messages in **Group C** below. The first 28 lesson
+rotations preserve the beginner loop: controls and health, Push/Pull,
+strafe-jumping, then flipkick and sidekick. Subsequent lessons follow the
+topic order below; advanced Tier A lessons are not moved ahead of the
+foundation curriculum for new learners.
 Force duels activate loss coaching. Players with at least ten saber or Force
 duels and three wins, evidenced by stored tracked summaries, rated duel history
 or the current session, are treated as experienced. Tutorial-history duel
 counts can contribute to the total but do not by themselves prove wins.
-Otherwise losing more than winning, low Push or Pull, level 3
-Lightning, level 2+ Mind Trick, and no observed flipkick are beginner signals.
-A winning session record offsets one such signal. Advanced and personalized
-advice is only offered after a Force-duel loss, not a win or draw. A player
-who has started beginner lessons can finish eligible beginner lessons after
+Other beginner signals include losing more than winning, low Push or Pull,
+level 3 Lightning, level 2+ Mind Trick, and no observed flipkick.
+A winning session record offsets one such signal. Group C pattern advice is
+selected after qualifying Force-duel losses, not draws. A win against a bot
+instead earns the next unseen fact from a separate ordered advanced-reward
+list, independent of beginner status and curriculum progress; it does not
+advance the lesson catalog. Saber-duel wins and losses can deliver an eligible
+mode-independent curriculum lesson, while Force-duel-only lessons remain
+filtered out. A player who has started beginner lessons can finish eligible
+beginner lessons after
 losses even if later classified as experienced, unless their Force rating
 selects a higher tier. At a stored, rated **Force** Elo of 1100 through 1200
 inclusive, the welcome and all beginner lessons are skipped; eligible lessons
@@ -46,8 +56,11 @@ classification and selection behavior applies. Skipping does not mark a
 lesson delivered, and normal consent, availability, loss and evidence gates
 still apply.
 The catalog is scanned in order and each delivered lesson is recorded per
-account or guest identity. Unavailable or unrenderable lessons remain unheard
-and may be offered later if they become eligible; the catalog does not wrap.
+account or guest identity. This reordered catalog uses a new progress-table
+version so old numeric lesson indices cannot incorrectly mark different
+lessons as seen. Older lesson records are left untouched; some lessons may be
+offered again. Unavailable or unrenderable lessons remain unheard and may be
+offered later if they become eligible; the catalog does not wrap.
 On login, only lessons actually delivered to the guest during that connection
 are merged into the account. Other guest history is not linked to the account,
 and accounts sharing an IP are not linked to each other.
@@ -66,18 +79,21 @@ When coaching is enabled, a bot automatically sends the first two unheard
 introductory messages to an active player with beginner signals, without
 requiring a duel. After the first human loss in a Force duel, a bot can send
 stock advice even if the opponent was human or the capture was incomplete.
-Personalized advice requires three informative tracked Force duels. After ten
-saber duels in a session, a bot may suggest a Force duel once to a beginner.
+Personalized advice requires three informative tracked Force duels, with
+matching evidence recurring in at least two distinct duels. Group C counts
+refer to matching bounded exchange windows versus all observed windows for
+that chain and opponent kind. Bot-success evidence aggregates across bots;
+the message still summarizes the latest chain. Chain summaries retain the `You:`/`Me:` sides and are abbreviated to keep
+rendered messages below 150 bytes. After ten saber duels in a session, a bot
+may suggest a Force duel once to a beginner.
 The follow-up explains `/bind key engage_fullforceduel` (with the desired key
 in place of `key`) and the Force-duel binding in the TaystJK controls menu.
-Arcade and saber duels do not otherwise produce tutorial advice.
-In-game lesson text highlights Force points in cyan (`^5`), health and
-damage in red (`^1`), and concepts such as PK, GK and drainlock in yellow
-(`^3`). The catalog below omits the color codes for readability.
-
-The Drain example describes ten successful processed ticks, not a fixed
-full-hold duration: available Force, target Force, missing health and actual
-tick cadence limit the result.
+Arcade duels do not produce tutorial lessons.
+In-game lesson text highlights Force points in cyan (`^5`), health, damage and
+armor in red (`^1`), and named attacks and core concepts such as
+PK, GK, PTK and drainlock in yellow (`^3`). The base lesson text and initial
+prompt are white (`^7`); the initial prompt only says to type yes or no. The
+catalog below omits color codes for readability.
 
 ## Integration and safety
 
@@ -148,497 +164,440 @@ conditions apply:
 | `LIGHTNING_SHOT_COST`, `LIGHTNING_SHOT_MS` | The current level's table cost and nominal 50 ms (`codemp/game/w_force.c:4842`, `codemp/game/w_force.c:5024`). |
 | `LIGHTNING_BASE_MAX` | With a saber, the base hit roll is 1..1 if `g_fixLightning > 1`, otherwise 1..2, before Absorb and other damage rules. Leave invalid for non-saber cases (`codemp/game/w_force.c:1984`). |
 
-## Checked mechanics and caveats
-
-- Force table values are level-dependent (`codemp/game/bg_pmove.c:140`).
-  Charged jumping checks FP and has variable expenditure (`codemp/game/w_force.c:2653`,
-  `codemp/game/w_force.c:2818`, `codemp/game/bg_saber.c:55`).
-- Heal adds 5, 10 or 25 HP at levels 1, 2 or 3, capped at maximum health
-  (`codemp/game/w_force.c:1220`). Protect spends FP to reduce qualifying
-  damage (`codemp/game/g_combat.c:6041`). Absorb interactions depend on
-  incoming power, levels and settings (`codemp/game/w_force.c:877`).
-- Protect, Absorb and Rage normally switch each other off unless the
-  Force-combo tweak permits coexistence (`codemp/game/w_force.c:1779`,
-  `codemp/game/w_force.c:1830`, `codemp/game/w_force.c:1892`);
-  `g_tweakForce` defaults to 0 (`codemp/game/g_xcvar.h:232`).
-- The tutorial recommends level 3 Throw; its steering traces both world solids
-  and players
-  (`codemp/game/w_saber.c:7530`). The saber travels toward the traced point;
-  it does not teleport. Release, maximum duration and distance can recall it
-  (`codemp/game/w_saber.c:7495`).
-- Flipkick uses `DAMAGE_NO_ARMOR`, but the damage branches differ. In the
-  `g_flipKick == 2` branch, speed above the threshold becomes 20 plus the
-  glitch bonus before scaling; other values use different calculations
-  (`codemp/game/g_active.c:5724`). Defaults are `g_flipKick 0` and
-  `g_flipKickDamageScale 1` (`codemp/game/g_xcvar.h:252`,
-  `codemp/game/g_xcvar.h:294`). Thus 20 is not a universal kick damage.
-  Knockdown also depends on target state and settings (`codemp/game/g_active.c:5750`).
-  Armor bypass does not imply bypassing every other protection
-  (`codemp/game/g_combat.c:3289`, `codemp/game/g_combat.c:6041`).
-- Drain's regeneration delays currently use 800/500 ms because `_draintest`
-  is zero. The alternative build branch uses the corresponding cvars
-  (`codemp/game/w_force.c:2327`, `codemp/game/g_xcvar.h:621`).
-  Arithmetic examples are labeled as examples; live placeholders report
-  verified activation requirements, expenditures, damage and recovery timing.
-- Level-3 Grip applies 40 base choke damage after three seconds; level 2
-  applies 20 (`codemp/game/w_force.c:4588`, `codemp/game/w_force.c:4690`).
-  Three 20-damage kicks plus a 40-damage choke total 100 only if all connect
-  and deal those amounts. Rage, escape, protection and damage modifiers prevent
-  that from being a guaranteed kill.
-- A ready grounded defender may automatically counter Push or Pull if the
-  power is usable; movement reduces defense level, and the relative power
-  levels determine whether movement is prevented (`codemp/game/w_force.c:3229`,
-  `codemp/game/w_force.c:3917`). Counter animation is not a guaranteed stun.
-- The Pull-throw lesson combines live initial costs and base throw damage.
-  At 20 FP each it shows 40 FP and 30 base damage; activation thresholds,
-  regeneration, blocks and later modifiers remain separate. The swing plus
-  PTK example assumes a 30-damage swing and uses verified throw and kick base
-  values. Neither sum promises damage or that a sequence connects. The
-  historical manual describes pull-throw-kick and its usual 30 plus 20 damage,
-  but does not establish a reliable 130+ follow-up in this implementation.
-- Drainlock describes repeated hits delaying recovery, not an unavoidable
-  state. Anti-Drain can deny a heal by spending FP but exposes the attacker to
-  counters. Rage requires 10 HP, an available power and enough FP; health
-  drain and recovery remain risks. Advice to escape Grip with Rage describes a
-  survival technique, not an automatic release of Grip.
-
-The historical Shades manual was consulted for topics, particularly Force
-management, pull/kick and laser-pointer steering; messages are newly written
-and mechanics were checked against this mod rather than taken as current
-rules. The earlier example chats were unavailable, so their exact wording
-cannot be reconstructed.
+---
 
 ## Catalog
 
-The entries below reproduce the catalog text. `B`/`A` are the tiers; `any`
-means either duel mode, while `force` requires full Force. Requirements list
-all player powers, with `@2`/`@3` for minimum levels. `none` means no player
-power is required. `%d` values are the checked inputs in the format column.
-The first lessons cover binds and the level-3 loadout, Push/Pull stuns and the
-below-20-FP counter/displacement risk, throw vulnerability and laser-pointer
-steering, then flipkick, PK/PTK, GK/Rage and Drain/Heal. Push is not taught as
-pushing an opponent into the blade: its longer counter stun is the opening.
+### Tier B: Foundation (110 Messages — Core Mechanics & Step-by-Step Drills)
+
+#### B1. Controls, Loadout & Early Health Management (1–6)
 
 | # | Tier | Mode | Required | Format inputs | Message |
 |---:|:---:|:---:|---|---|---|
-| 1 | B | force | none | literal | Bind your Force powers to keys you can reach, so you can react without cycling through the list. |
-| 2 | B | force | none | literal | Choose level 3 Push, Pull and Saber Throw; take level 3 Drain for dark side, or Heal and Absorb for light side. |
-| 3 | B | force | Push@1 | cost PUSH | Push spends %d FP. It can stun a ready defender during their counter, leaving an opening for saber throw. |
-| 4 | B | force | Pull@1 | cost PULL | Pull spends %d FP. Its counter stun briefly exposes a ready defender to saber throw. |
-| 5 | B | force | Push@1, Pull@1 | literal | Push and Pull can stun a grounded opponent. Push has a slightly longer stun than Pull. |
-| 6 | B | force | Push@1, Pull@1 | literal | Airborne or attacking opponents, or those below 20 FP, can be moved by Push or Pull instead of stunned. |
-| 7 | B | force | Throw@1 | value THROW_BASE_DAMAGE | A saber throw can deal %d base damage on contact. |
-| 8 | B | force | Throw@1 | literal | A throw can catch an opponent while they attack, recover or cannot block; watch for their defense. |
-| 9 | B | force | Throw@3 | literal | Think of your crosshair as a laser pointer: the flying saber steers toward the traced point. |
-| 10 | B | force | Push@1, Throw@1 | literal | Push can stun the opponent during their counter; throw into that opening for up to 30 base damage. |
-| 11 | B | force | Pull@1, Throw@1 | cost PULL; cost THROW; sum; value THROW_BASE_DAMAGE | Pull %d FP plus throw %d FP costs %d FP; an unblocked throw deals %d base damage. |
-| 12 | B | any | none | literal | A flipkick is a wall-flip off your opponent: get close and jump into them as if they were a wall. |
-| 13 | B | any | none | literal | For a front flipkick, hold forward and tap jump again while rising near your opponent. For a side flip, strafe and jump. |
-| 14 | B | any | none | value FLIPKICK_BASE_DAMAGE | A flipkick can deal %d base damage; it bypasses armor and can knock the opponent down. |
-| 15 | B | any | none | literal | If you use TaystJK, you can bind flipkick in the JAPro menu instead of timing the jumps manually. |
-| 16 | B | force | Pull@1 | literal | Pullkick (PK): Pull, then flipkick as the opponent reaches you. |
-| 17 | B | force | Pull@1, Throw@1 | literal | PTK: throw, Pull into the blade, then flipkick. If the hits deal 30 and 20, that totals 50 damage. |
-| 18 | B | force | Grip@1 | threshold GRIP; cost GRIP | Grip needs %d FP available; acquiring a target spends %d FP, then holding spends more. |
-| 19 | B | force | Grip@1 | literal | Gripkick (GK): Grip the target, look down to bring them closer, and flipkick while holding them. |
-| 20 | B | force | Grip@3 | literal | Level 3 Grip deals 40 base choke damage after about 3 seconds; reductions or escape can change the outcome. |
-| 21 | B | force | Grip@1 | literal | Example: three 20-damage kicks plus a level 3 Grip's 40 choke total 100 HP, enough to defeat a 100-HP target. |
-| 22 | B | force | Rage@1 | minimum RAGE; action cost RAGE | Rage needs %d FP and spends %d FP to activate; use it before Grip's choke damage, then escape. |
-| 23 | B | force | Drain@2 | 10 x DRAIN_SHOT_COST; 10 x DRAIN_HEAL_GAIN; 10 x DRAIN_TARGET_LOSS | Ten clean Drain ticks cost %d FP, heal up to %d HP and remove up to %d enemy FP. |
-| 24 | B | force | Drain@1 | literal | A held Drain has no fixed total: its effect depends on your FP, missing HP, target FP and time held. |
-| 25 | B | force | Pull@1, Drain@1 | literal | A drainlock delays FP recovery. Keeping an opponent below 20 FP can deny their Pull and expose them to your pullkick. |
-| 26 | B | force | Heal@1 | cost HEAL; value HEAL_GAIN | Heal spends %d FP for up to %d HP at your level, capped by missing HP. |
-| 27 | B | force | Heal@1 | literal | If you have 40 HP and the opponent has 80, create space and Heal rather than charging into another exchange. |
-| 28 | B | force | none | literal | If you have 80 HP and the opponent has 40, press the advantage, but leave enough FP to answer a counter. |
-| 29 | B | force | Grip@1 | threshold GRIP; cost GRIP | Grip requires %d FP to start, then takes %d FP on acquisition plus 1 FP per hold tick. |
-| 30 | B | force | Drain@1 | value DRAIN_SHOT_MS; value DRAIN_SHOT_COST | Drain fires at a nominal %d ms cadence and costs %d FP per processed shot; line misses can skip the cost. |
-| 31 | B | force | Lightning@1 | value LIGHTNING_SHOT_COST; value LIGHTNING_SHOT_MS | Lightning's ongoing ticks cost %d FP each at a nominal %d ms cadence. |
-| 32 | B | force | Heal@1 | literal | Level 1 Heal restores up to 5 HP per activation, limited by your maximum health. |
-| 33 | B | force | Heal@2 | literal | Level 2 Heal restores up to 10 HP per activation, limited by your maximum health. |
-| 34 | B | force | Heal@3 | literal | Level 3 Heal restores up to 25 HP per activation, limited by your maximum health. |
-| 35 | B | force | Heal@1 | literal | Heal cannot restore armor. Use it to repair health lost in the last exchange. |
-| 36 | B | force | Heal@1, Push@1 | literal | After Push creates separation, Heal can trade FP for health before the opponent closes again. |
-| 37 | B | force | Heal@1 | literal | A heal spends FP that might otherwise answer Push or Grip. Consider the next exchange first. |
-| 38 | B | force | Heal@1 | literal | Example: at 90 of 100 HP, a 25 HP heal can restore only 10 HP. |
-| 39 | B | force | Heal@1 | cost HEAL | Heal costs %d FP even if the health cap limits its gain. Escape before paying that cost. |
-| 40 | B | force | Heal@1 | literal | If the opponent is closing, healing in place may cost you the space needed to defend. |
-| 41 | B | force | Push@1 | literal | Push can interrupt an approaching opponent and create space for a Heal or a counterattack. |
-| 42 | B | force | Push@1 | literal | Push can create space after a close exchange. Reposition instead of immediately following them. |
-| 43 | B | force | Push@1 | cost PUSH | Push spends %d FP even if it misses; repeated attempts leave less FP for a counter. |
-| 44 | B | force | Push@1 | literal | A Push into open space gives you room to recover; a nearby wall limits the space gained. |
-| 45 | B | force | Push@1, Throw@1 | cost PUSH; cost THROW; sum | Push then throw costs %d and %d FP: reserve %d FP before using both. |
-| 46 | B | force | Push@1 | literal | After pushing an opponent away, avoid running straight into the counterattack. |
-| 47 | B | force | Push@1 | literal | A failed Push still leaves you facing an opponent. Keep an exit direction in mind. |
-| 48 | B | force | Push@1 | literal | Watch for an opponent's active Absorb before depending on Push to create space. |
-| 49 | B | force | Push@1, Throw@1 | literal | A Push counter briefly occupies the defender; a 30-base-damage saber throw can punish that stun. |
-| 50 | B | force | Pull@1, Drain@1 | literal | Pull-Drain can bring an opponent into Drain range; follow only if you have enough FP to use Drain. |
-| 51 | B | force | Pull@1 | literal | Pull draws the fight closer. Prepare for a saber attack at the new distance. |
-| 52 | B | force | Pull@1 | cost PULL | Pull spends %d FP on use; bringing the opponent closer also exposes your HP. |
-| 53 | B | force | Pull@1 | cost PULL | Pull costs %d FP; delay your kick until the target is close enough to connect. |
-| 54 | B | force | Pull@1 | literal | Pull toward open ground rather than trapping yourself against a wall. |
-| 55 | B | force | Pull@1 | literal | After a missed Pull, move sideways instead of standing still in front of the opponent. |
-| 56 | B | force | Pull@1 | literal | A close Pull can change the spacing quickly. Leave room to react rather than holding forward. |
-| 57 | B | force | Pull@1 | literal | Against Absorb, Pull may be weakened; do not assume the opponent will move. |
-| 58 | B | force | Pull@1, Throw@1 | literal | Pull-throw can catch a target moving toward the blade; a clean throw has 30 base damage before reductions. |
-| 59 | B | force | Pull@1 | literal | After Pull, a close-range kick can knock the opponent down and open a saber follow-up. |
-| 60 | B | force | Pull@1 | literal | Vary a Pull approach with movement so the opponent cannot prepare for the same entry each time. |
-| 61 | B | force | Grip@1 | literal | Gripkick: hold Grip and flipkick. A 20-damage kick plus level 3 Grip's 40 choke can total 60 HP if both land. |
-| 62 | B | force | Grip@1 | literal | You can steer a gripped target with your view; abrupt turns can make their movement hard to predict. |
-| 63 | B | force | Grip@1 | literal | A Grip attempt can fail against active Absorb. Keep a second plan for that response. |
-| 64 | B | force | Grip@1 | literal | During Grip, watch the opponent's movement and your own distance; a kick can punish close range. |
-| 65 | B | force | Grip@1 | value GRIP_HOLD_COST; value GRIP_HOLD_MS | Grip's hold ticks spend %d FP at a nominal %d ms interval after acquisition. |
-| 66 | B | force | Grip@1 | literal | A gripped opponent may have a counter. Leave room instead of assuming they are helpless. |
-| 67 | B | force | Grip@1 | literal | Grip from farther away reduces your exposure to a close kick, but gives the target time to respond. |
-| 68 | B | force | Grip@1 | literal | After Grip ends, check the opponent's position before choosing a saber follow-up. |
-| 69 | B | force | Grip@1 | literal | A Grip into a wall gives the target less room to move, but also brings the wall into your escape path. |
-| 70 | B | force | Grip@1 | value GRIP_START_COST | Successful Grip spends %d FP immediately; reserve more for the hold and your escape. |
-| 71 | B | force | Lightning@1 | value LIGHTNING_SHOT_COST | Lightning needs 25 FP to start and its ongoing ticks cost %d FP each. |
-| 72 | B | force | Lightning@1 | value LIGHTNING_SHOT_COST; value LIGHTNING_SHOT_MS | Lightning spends %d FP per tick at a nominal %d ms cadence; track the moving target. |
-| 73 | B | force | Lightning@1 | value LIGHTNING_BASE_MAX | With a saber, Lightning rolls 1 to %d base damage per hit before Absorb or other reductions. |
-| 74 | B | force | Drain@1 | value DRAIN_SHOT_COST | Drain needs 25 FP to start and costs %d FP per processed shot; a line miss can skip that cost. |
-| 75 | B | force | Drain@1 | value DRAIN_TARGET_LOSS | A clean Drain hit can remove up to %d FP at your level; Absorb and target FP alter the result. |
-| 76 | B | force | Drain@1 | literal | After Drain, watch whether the opponent retreats or closes before choosing a saber attack. |
-| 77 | B | force | Drain@1 | value DRAIN_HEAL_GAIN | A clean Drain hit can restore up to %d HP at your level, capped by missing HP. |
-| 78 | B | force | Lightning@1 | literal | Absorb changes the result of incoming Force attacks. Watch for it before holding Lightning. |
-| 79 | B | force | Lightning@1 | literal | Switching from Lightning to a saber approach changes the distance you need to manage. |
-| 80 | B | force | Drain@1 | literal | Drain heals only while there is missing HP; stop when you have recovered enough. |
-| 81 | B | force | Protect@1 | cost PROTECT | Protect costs %d FP to activate and drains additional FP while active or absorbing damage. |
-| 82 | B | force | Protect@1, Absorb@1 | literal | Protect and Absorb answer different threats: damage protection is not the same as Force absorption. |
-| 83 | B | force | Absorb@1 | literal | Absorb can lessen incoming Push, Pull or Grip; compare its effect with the attacker's power level. |
-| 84 | B | force | Absorb@1 | cost ABSORB | Absorb costs %d FP to activate and drains more while active; turn it on before a Force attack. |
-| 85 | B | force | Push@1, Protect@1 | cost PROTECT; cost PUSH; sum | Protect then Push costs %d plus %d FP, or %d FP before Protect's ongoing drain. |
-| 86 | B | force | Protect@1, Absorb@1 | literal | Neither Protect nor Absorb removes the need to track an opponent's saber. |
-| 87 | B | force | Absorb@1 | literal | Absorb can change a Force exchange, but it does not make close-range positioning irrelevant. |
-| 88 | B | force | Protect@1, Absorb@1 | literal | Watch your active powers after switching defenses; the earlier defense may have stopped. |
-| 89 | B | force | Protect@1, Absorb@1 | literal | Choose a defensive power based on the threat you see, then keep an escape route open. |
-| 90 | B | force | Protect@1, Absorb@1 | literal | A defensive power can end or be switched off. Recheck its active state before the next exchange. |
-| 91 | B | force | Speed@1 | cost SPEED | Speed spends %d FP to start. Stop at saber range instead of overshooting your opponent. |
-| 92 | B | force | Speed@1 | literal | Speed can help you close on an opponent who is trying to regenerate FP. |
-| 93 | B | force | Speed@1 | literal | Speed can help you retreat; avoid running backward into walls or ledges. |
-| 94 | B | force | Speed@1 | literal | A fast approach spends FP and can carry you past your target. Leave room to turn. |
-| 95 | B | force | Rage@1 | value RAGE_HEALTH_DRAIN; value RAGE_DRAIN_MS | Rage requires 10 HP to start and drains %d HP per tick at a nominal %d ms interval. |
-| 96 | B | force | Rage@1 | literal | Rage has a recovery period after it ends. Plan your next exchange around that downtime. |
-| 97 | B | force | Grip@1, Rage@1 | literal | Rage can help you survive a Grip; activate it before the choke damage if you can, then get away. |
-| 98 | B | force | Rage@1, Drain@1 | literal | Rage consumes health and eventually ends. Leave the attacker's Drain range before turning it off. |
-| 99 | B | force | Rage@1, Drain@1 | literal | If you can afford it, keep enough FP after Rage to Drain once you have escaped. |
-| 100 | B | force | Drain@1 | literal | Drain has a short tail after release. Let go early near full HP so extra shots do not waste FP. |
-| 101 | B | force | Throw@3 | literal | Use level 3 Saber Throw: the crosshair is a laser pointer, and the blade heads toward the point it hits. |
-| 102 | B | force | Throw@3 | literal | The flying saber takes time to reach the pointer's destination; a stun can give it time to hit. |
-| 103 | B | force | Throw@3 | literal | Pull's counter stun creates a short opening for a throw with 30 base damage. |
-| 104 | B | force | Throw@3 | literal | Push's longer counter stun gives a 30-base-damage throw more time to connect. |
-| 105 | B | force | Throw@3 | literal | An opponent can block a throw after recovering from a stun; use the opening before their defense returns. |
-| 106 | B | force | Throw@3 | literal | A wall can stop the blade before it reaches the target; the crosshair cannot make it pass through cover. |
-| 107 | B | force | Throw@3 | literal | An attacking opponent cannot auto-counter Pull; pulling toward a flying blade can add 30 base damage. |
-| 108 | B | force | Throw@3 | literal | Below 20 FP, an opponent loses their normal Push/Pull counter; expect movement rather than a counter stun. |
-| 109 | B | force | Throw@1 | literal | Release alternate attack to recall a thrown saber after its initial flight period. |
-| 110 | B | force | Throw@1 | value THROW_BASE_DAMAGE | A thrown saber's base contact damage is %d before reductions; blocks can prevent the hit. |
-| 111 | B | force | Push@1, Throw@1 | cost PUSH; cost THROW; sum | Push then saber throw costs %d plus %d FP, or %d FP; the throw can punish their retreat. |
-| 112 | B | force | Pull@1 | cost PULL | Pull costs %d FP; confirm the target moved before following with a saber swing. |
-| 113 | B | force | Drain@1 | literal | A short Drain tap can heal after a hit; stop early so you retain FP for the next exchange. |
-| 114 | B | force | Speed@1 | cost SPEED | Speed costs %d FP to start; stop at saber range instead of running past the target. |
-| 115 | B | force | Grip@1 | literal | A Grip attempt followed by a saber attack needs both FP and a clear route to the opponent. |
-| 116 | B | force | Drain@1 | literal | Use Drain to pressure FP, then judge whether the opponent has closed into saber range. |
-| 117 | B | force | Heal@1, Push@1 | cost PUSH; cost HEAL; sum | Push and Heal spend %d plus %d FP, or %d FP; use the separation to restore HP. |
-| 118 | B | force | Pull@1 | literal | Pull and a kick require close spacing; time the flipkick as the opponent reaches you. |
-| 119 | B | force | Throw@1 | literal | A thrown saber may return while you reposition. Watch its path before starting another approach. |
-| 120 | B | force | Push@1, Lightning@1 | cost PUSH | Push costs %d FP; reserve that much after using Lightning if you need Push to escape. |
-| 121 | B | any | none | literal | A flipkick can knock an opponent down, creating an opening for a follow-up. |
-| 122 | B | any | none | value FLIPKICK_BASE_DAMAGE | A flipkick can deal %d base damage; the actual hit can differ. |
-| 123 | B | any | none | literal | After a kick, watch the opponent's recovery before committing to a saber follow-up. |
-| 124 | B | any | none | literal | A kick that misses leaves you close to the opponent. Plan your landing direction. |
-| 125 | B | any | none | literal | After a knockdown, watch the opponent's recovery before committing to another close attack. |
-| 126 | B | any | none | literal | If you are knocked down, watch the attacker and choose a recovery direction away from hazards. |
-| 127 | B | any | none | literal | A wall behind you reduces retreat space after a kick. Move away from it before re-engaging. |
-| 128 | B | force | Pull@1 | literal | For a pullkick, Pull first and kick as the target reaches you. |
-| 129 | B | force | Pull@1, Throw@1 | example swing; value THROW_BASE_DAMAGE; value FLIPKICK_BASE_DAMAGE; sum | Example: swing, throw and kick deal %d, %d and %d; swing + PTK totals %d damage. |
-| 130 | B | any | none | literal | Approach at an angle to leave room to evade after a close-range kick. |
-| 131 | B | any | none | literal | Track the opponent's position while retreating; turning away can hide their approach. |
-| 132 | B | any | none | literal | Move sideways as well as backward to avoid being driven into a wall. |
-| 133 | B | any | none | literal | A missed attack is a cue to restore distance before starting another one. |
-| 134 | B | any | none | literal | Vary your approach after a knockdown; a repeated close entry is easier to counter. |
-| 135 | B | any | none | literal | Keep your footing in view near ledges; a retreat is only useful if it has room. |
-| 136 | B | force | none | literal | After the opponent spends FP, watch for their next movement rather than assuming they are empty. |
-| 137 | B | any | none | literal | If both players are low on HP, a reckless approach can end the duel before your attack lands. |
-| 138 | B | any | none | literal | An opponent backing away may be preparing a power. Do not follow in a straight line every time. |
-| 139 | B | any | none | literal | After your saber returns, check spacing before pressing the next attack. |
-| 140 | B | any | none | literal | Keep a clear route out of close range before starting an attack. |
-| 141 | B | force | Throw@1 | literal | A thrown saber has travel time. Move out of its path rather than waiting for it to reach you. |
-| 142 | B | force | Throw@1 | literal | Cover can obstruct a thrown saber. Keep track of the opponent while moving behind it. |
-| 143 | B | force | Throw@1 | literal | The opponent can steer a level 3 throw. Watch the blade, not only the thrower. |
-| 144 | B | force | Throw@1 | literal | An opponent's returning saber is still a moving object. Watch its path as you change position. |
-| 145 | B | force | Throw@1 | literal | Closing on an opponent whose saber is away can pressure them, but watch for Force counters. |
-| 146 | B | force | Throw@1 | literal | If the opponent attacks while throwing, watch both the blade and their approach. |
-| 147 | B | force | Throw@1 | literal | If a throw passes you, track where the thrower is aiming before moving into its path again. |
-| 148 | B | force | Throw@1 | literal | Move sideways against a direct throw, then check whether the blade is turning toward you. |
-| 149 | B | force | Throw@1 | literal | At close range, a thrower can still reposition. Do not aim your approach at their old location. |
-| 150 | B | force | Throw@1 | literal | Avoid backing into a wall while tracking a throw; you need space to dodge its changing path. |
-| 151 | A | force | Heal@1, Speed@1 | cost SPEED; cost HEAL; sum | Speed plus Heal costs %d and %d FP, totaling %d FP before regeneration or any other drain. |
-| 152 | A | force | Drain@1 | literal | Anti-Drain means denying healing: spend or preserve FP deliberately, and pressure the opponent's approach. |
-| 153 | A | force | Pull@1, Throw@1 | cost PULL; cost THROW; sum; value THROW_BASE_DAMAGE | Pull %d plus throw %d costs %d FP; a clean throw has %d base damage before reductions. |
-| 154 | A | force | Speed@1, Absorb@1 | cost ABSORB; cost SPEED; sum | Absorb and Speed cost %d and %d FP, totaling %d FP before Absorb's ongoing drain. |
-| 155 | A | force | Pull@1, Protect@1 | cost PROTECT; cost PULL; sum | Protect and Pull cost %d and %d FP, totaling %d FP before Protect's ongoing drain. |
-| 156 | A | force | Grip@1 | threshold GRIP; cost GRIP | Keep %d FP before Grip; the grab takes %d FP, then each hold tick takes 1 FP more. |
-| 157 | A | force | Drain@1 | literal | After Drain, both players have a recovery delay; repeated clean hits can keep the target's delay refreshed. |
-| 158 | A | force | Lightning@1 | literal | Lightning can interrupt an opponent's approach; combine it with movement to control the distance. |
-| 159 | A | force | Throw@1 | cost THROW | Throw spends %d FP on launch; normal FP regeneration is suppressed while the blade is in flight. |
-| 160 | A | force | Heal@1 | cost HEAL; value HEAL_GAIN | Heal spends %d FP for at most %d HP at your level. The health cap can reduce that return. |
-| 161 | A | force | Drain@1 | literal | A drainlock is repeated Drain pressure that delays an opponent's FP recovery and limits their options. |
-| 162 | A | force | Drain@1 | literal | Drainlock is not permanent: breaking range or line of sight can let the target regenerate. |
-| 163 | A | force | Drain@1 | literal | A successful Drain delays the target's FP regeneration, helping you create a temporary Force advantage. |
-| 164 | A | force | Drain@1 | value DRAIN_TARGET_LOSS | A clean Drain hit can remove up to %d FP; Absorb and the target's remaining FP affect the result. |
-| 165 | A | force | Drain@1 | value DRAIN_HEAL_GAIN | A clean Drain hit can restore up to %d HP; your missing HP and target conditions limit the gain. |
-| 166 | A | any | none | literal | A flipkick can knock an opponent down; use the opening to control the next exchange. |
-| 167 | A | force | Drain@1 | literal | In a drainlock, short taps can refresh the target's recovery delay without spending as much as a long hold. |
-| 168 | A | force | Drain@1 | literal | Drain costs FP too: holding it too long can leave you unable to capitalize on your opponent's low FP. |
-| 169 | A | force | Drain@1 | literal | Escape Drain by breaking line of sight or moving out of range; avoid spending the FP you need for defense. |
-| 170 | A | any | none | literal | After an exchange, consider your remaining health and position before committing again. |
-| 171 | A | force | Heal@3 | literal | Example: at 75 of 100 HP, level 3 Heal can restore 25 HP; at 95 it restores only 5. |
-| 172 | A | force | Heal@2 | literal | Example: at 88 of 100 HP, a level 2 Heal restores 10 HP, leaving 98 HP. |
-| 173 | A | force | Heal@1 | literal | Example: at 97 of 100 HP, even a level 1 Heal is capped to 3 HP restored. |
-| 174 | A | force | Heal@1 | cost HEAL; value HEAL_GAIN | Heal spends %d FP for at most %d HP; near maximum health its FP-to-HP return is worse. |
-| 175 | A | force | Drain@1 | literal | After Drain stops there is a restart delay, so time your next attempt instead of assuming it fires immediately. |
-| 176 | A | force | Heal@1 | literal | If the opponent is about to re-enter saber range, account for the time spent healing. |
-| 177 | A | force | Heal@3 | literal | Level 3 Heal trades FP for up to 25 HP. Its actual gain is smaller near maximum health. |
-| 178 | A | force | Heal@1 | literal | After healing, compare your remaining FP with the cost of the defense you might need next. |
-| 179 | A | force | Speed@1 | literal | Closing with Speed can surprise a player waiting for FP regeneration, but costs part of your own reserve. |
-| 180 | A | force | Heal@1, Push@1 | literal | Push can buy time to Heal, but an opponent with room to chase can close the gap again. |
-| 181 | A | force | Push@1 | literal | Push creates separation in the direction of the exchange; position yourself before choosing the direction. |
-| 182 | A | force | Push@1 | literal | Push near a wall can leave the opponent nearby. Prepare for the rebound in spacing. |
-| 183 | A | force | Push@1 | literal | If the opponent activates Absorb, test their response with movement rather than repeatedly spending on Push. |
-| 184 | A | force | Push@1 | literal | Use Push to interrupt an entry, then move off the line the opponent used to approach. |
-| 185 | A | force | Heal@1, Push@1 | literal | Use the space after Push to decide between healing and preserving FP for a counter. |
-| 186 | A | force | Pull@1, Drain@1 | literal | A quick pullkick can interrupt an opponent trying to close for Drain. |
-| 187 | A | force | Push@1 | literal | If Push fails, retreat around cover rather than continuing the same close-range approach. |
-| 188 | A | force | Push@1 | literal | Against a close gripper, Push can be a response; face the attacker and check available FP. |
-| 189 | A | force | Push@1 | literal | Push toward open ground and keep a different path for your own retreat. |
-| 190 | A | force | Push@1 | cost PUSH | Push spends %d FP each use; two attempts cost twice that amount before regeneration. |
-| 191 | A | force | Pull@1 | literal | Pull changes both players' threat distance. Prepare a landing or escape route before drawing them in. |
-| 192 | A | force | Pull@1 | literal | Pull toward your saber range, not blindly into contact; the opponent can attack at close range too. |
-| 193 | A | force | Pull@1 | literal | A Pull and kick sequence needs aim, spacing and timing; the Pull alone does not guarantee a knockdown. |
-| 194 | A | force | Pull@1 | literal | After Pull moves a target, a saber reply avoids paying for another Force attack; its damage depends on the swing and hit. |
-| 195 | A | force | Pull@1 | cost PULL | Pull spends %d FP even if the follow-up swing misses; reposition before the opponent counters. |
-| 196 | A | force | Pull@1 | literal | Pulling an opponent near a wall can shorten their travel; do not time the follow-up as if space were open. |
-| 197 | A | force | Pull@1 | literal | After an opponent resists Pull, change angle before spending on the same entry again. |
-| 198 | A | force | Pull@1 | literal | Watch whether Pull actually displaced the opponent before committing to a kick. |
-| 199 | A | force | Pull@1 | literal | Pull then retreat is a spacing mix-up: it creates a close threat without requiring an immediate swing. |
-| 200 | A | force | Pull@1, Drain@1 | literal | Pull-Drain can bring a target into range to recover HP, but missing Pull wastes FP before the Drain. |
-| 201 | A | force | Grip@1 | literal | A wall can break Grip's connection; use the opening to change position or recover FP. |
-| 202 | A | force | Grip@1 | literal | A gripped opponent close enough to kick may punish the hold. Control separation during acquisition. |
-| 203 | A | force | Grip@1 | literal | Grip followed by a saber approach requires releasing the hold and tracking the target's new location. |
-| 204 | A | force | Grip@1 | literal | An opponent's Absorb can reduce or prevent Grip effects; watch the result before closing. |
-| 205 | A | force | Grip@1 | threshold GRIP; cost GRIP | Grip can't start below %d FP; once it grabs, it takes %d FP plus 1 FP per hold tick. |
-| 206 | A | force | Grip@1 | literal | Choose the Grip line before starting: terrain can obstruct the target or your own retreat. |
-| 207 | A | force | Grip@1 | literal | A failed Grip leaves a committed attacker; strafe out of the opponent's counterattack line. |
-| 208 | A | force | Grip@1 | literal | If a Grip ends without moving the opponent as expected, do not swing at their assumed landing spot. |
-| 209 | A | force | Push@1, Grip@1 | cost PUSH | After Grip, Push spends %d FP; Grip's acquisition and hold are additional costs. |
-| 210 | A | force | Grip@1 | literal | An opponent attempting Grip needs a line to you. Break that line with terrain and change position. |
-| 211 | A | force | Drain@1 | literal | After hurting an opponent, watch for their attempt to Drain you back to recover health. |
-| 212 | A | force | Drain@1 | value DRAIN_TARGET_REGEN_DELAY_MS; value DRAIN_SELF_REGEN_DELAY_MS | Drain delays target FP recovery by %d ms after a valid hit and yours by %d ms per processed shot. |
-| 213 | A | force | Pull@1, Drain@1, Throw@1 | literal | Repeated Drain taps can deny regeneration while leaving more FP for a later pull-throw-kick. |
-| 214 | A | force | Drain@1, Throw@1 | literal | Against a throw used to deny Drain, evade the blade and look for the return before draining. |
-| 215 | A | force | Drain@1 | value DRAIN_TARGET_LOSS; value DRAIN_HEAL_GAIN | A clean Drain hit can remove up to %d enemy FP and restore up to %d HP; both depend on conditions. |
-| 216 | A | force | Lightning@1 | literal | Lightning can pressure at a distance, but a close opponent may interrupt your sustained attack. |
-| 217 | A | force | Push@1, Lightning@1 | cost PUSH | Push costs %d FP; reserve it after Lightning's starting and ongoing costs. |
-| 218 | A | force | Lightning@1 | value LIGHTNING_BASE_MAX | With a saber, Lightning rolls 1 to %d base damage per hit; Absorb and armor change the result. |
-| 219 | A | force | Lightning@1 | literal | If Lightning is absorbed or the target reaches cover, stop spending and change the angle. |
-| 220 | A | force | Drain@1 | value DRAIN_SHOT_COST | Drain spends %d FP per processed shot. After a hit, a saber approach pressures HP as well as FP. |
-| 221 | A | force | Absorb@1 | literal | Absorb can weaken incoming Push, Pull and Grip; stronger attacks may still affect you. |
-| 222 | A | force | Absorb@1 | literal | Absorb can convert some incoming Force into FP; check the exchange before relying on it. |
-| 223 | A | force | Protect@1 | cost PROTECT | Protect costs %d FP to activate, then spends more over time and on qualifying damage. |
-| 224 | A | force | Protect@1 | literal | Protect does not replace movement: each protected hit can still consume resources or deal damage. |
-| 225 | A | force | Rage@1 | literal | Rage can buy time against Grip or a drainlock, but needs enough HP and FP to activate. |
-| 226 | A | force | Grip@1, Rage@1 | literal | Rage before choke damage can preserve more health than waiting until after it lands. |
-| 227 | A | force | Rage@1, Drain@1 | literal | After escaping with Rage, leave Drain range before ending it; then recover FP and look for a short Drain. |
-| 228 | A | force | Protect@1, Absorb@1 | literal | Pick Absorb for an incoming Force threat and Protect for qualifying damage; they are not interchangeable. |
-| 229 | A | force | Rage@1 | literal | Rage drains HP over time. Do not stay in it longer than needed to escape. |
-| 230 | A | force | Push@1, Pull@1, Grip@1 | literal | An opponent's active Absorb changes the expected value of Grip, Push and Pull; change the approach. |
-| 231 | A | force | Speed@1 | literal | Speed helps close a gap, but an overshoot gives the opponent your back. Brake before saber range. |
-| 232 | A | force | Speed@1 | literal | Speed also helps disengage; steer around terrain rather than spending the full duration against a wall. |
-| 233 | A | force | Speed@1, Pull@1 | cost SPEED; cost PULL; sum | Speed plus Pull costs %d plus %d FP, or %d FP before regeneration; stop at saber range. |
-| 234 | A | force | Pull@1, Drain@1 | literal | When the opponent tries to Drain, a pullkick can interrupt their healing attempt and threaten low HP. |
-| 235 | A | force | Drain@1, Throw@1 | literal | A flying saber suppresses your normal FP regeneration; an opponent cannot Drain FP you do not have. |
-| 236 | A | force | Speed@1, Drain@1, Throw@1 | literal | Speed plus throw can deny Drain by spending FP and pressuring the opponent, but leaves little reserve. |
-| 237 | A | force | Rage@1 | value RAGE_HEALTH_DRAIN; value RAGE_DRAIN_MS | Rage needs 10 HP to start and drains %d HP every nominal %d ms; it stops at 1 HP. |
-| 238 | A | force | Drain@1 | literal | Anti-Drain has a tradeoff: empty FP denies healing, but also prevents your own Force defense. |
-| 239 | A | force | Drain@1, Throw@1 | literal | Against anti-Drain, wait for their saber to return and FP to recover, then use a brief Drain. |
-| 240 | A | force | Drain@1 | literal | A drainlock can be broken by cover, distance or a counterattack; none works in every position. |
-| 241 | A | force | Throw@3 | literal | Level 3 throw traces players and solid cover; the blade heads toward the crosshair's destination. |
-| 242 | A | force | Throw@3 | literal | At throw level 3, the steering trace includes players, allowing direct aim at the target. |
-| 243 | A | force | Throw@3 | literal | Treat the crosshair as a laser pointer: a nearby wall becomes the steering destination. |
-| 244 | A | force | Throw@3 | literal | A counter-stunned opponent has fewer immediate saber options; a 30-base-damage throw can exploit that delay. |
-| 245 | A | force | Throw@3 | literal | A moving or attacking opponent resists Pull less effectively; confirm whether they moved before following. |
-| 246 | A | force | Throw@3 | literal | Below 20 FP, an opponent is vulnerable to Pull movement and a 20-damage flipkick if it connects. |
-| 247 | A | force | Throw@3 | literal | Push near an unguarded ledge threatens a low-FP target through displacement, not guaranteed throw damage. |
-| 248 | A | force | Throw@3 | literal | A low-FP defender may still evade or block after movement; low FP does not guarantee your next hit. |
-| 249 | A | force | Throw@3 | literal | A distant pointer destination and a nearby destination produce different paths from the saber's position. |
-| 250 | A | force | Throw@3 | literal | The saber's travel time can outlast Pull's stun; an opening is not proof the blade will arrive in time. |
-| 251 | A | force | Throw@3 | literal | Cover can end a throw's pressure; continuing to hold it also delays your own FP regeneration. |
-| 252 | A | force | Throw@3 | literal | A defender may sidestep your throw after a stun; repeated failed throws spend FP without returning damage. |
-| 253 | A | force | Throw@3 | literal | A throw that never connects still costs FP and delays recovery; recall before committing to the same entry. |
-| 254 | A | force | Throw@3 | literal | Watch the flying saber as well as the pointer: it approaches the traced point from its location. |
-| 255 | A | force | Throw@3 | literal | Push and Pull stun through a defender's counter animation; the blade still needs an unblocked contact to deal 30 base damage. |
-| 256 | A | force | Throw@3 | literal | Use Push or Pull to stun opponents and open them up to incoming attacks. |
-| 257 | A | force | Throw@1 | literal | Release alternate attack after the initial flight period to call the saber back rather than hold it out. |
-| 258 | A | force | Throw@1 | literal | The saber also returns at its range limit or after its maximum flight time; do not plan an indefinite hold. |
-| 259 | A | force | Throw@1 | literal | During the return, move to avoid the opponent while tracking where your saber will reach you. |
-| 260 | A | force | Drain@1, Throw@1 | literal | A throw used to deny Drain also delays your own FP recovery; recall before you need a Force response. |
-| 261 | A | force | Push@1, Throw@1 | cost PUSH; cost THROW; sum | Push then throw spends %d plus %d FP, or %d FP; Push's counter stun can expose the target to 30 base damage. |
-| 262 | A | force | Throw@3 | literal | Pull's counter stun and a flying blade can combine for 30 damage. |
-| 263 | A | force | Throw@3 | literal | After a Grip release, a 30-base-damage throw is another threat, but spending its FP can leave no reserve for escape. |
-| 264 | A | force | Throw@3 | literal | A throw can punish a Force counter's stun without committing you to a close kick; its clean base damage is 30. |
-| 265 | A | force | Throw@3 | literal | After a blocked throw, repeated Pull attempts may spend FP without any HP return; change the next response. |
-| 266 | A | force | Throw@1 | literal | After an unsuccessful throw, check your FP and recall the saber before entering close range. |
-| 267 | A | force | Throw@1 | literal | Use a throw to pressure retreat, then keep enough distance to react if the opponent closes instead. |
-| 268 | A | force | Pull@1, Throw@1 | literal | A successful pull-throw can push the fight toward a close kick; judge the target's movement first. |
-| 269 | A | force | Throw@3 | literal | A target behind cover can recover FP while your saber stays out; holding a blocked line may lose your resource advantage. |
-| 270 | A | force | Throw@1 | literal | A returning saber changes your attack options; create space until you can use it again. |
-| 271 | A | force | Pull@1, Throw@1 | literal | For PTK, throw, Pull the target into the blade, then kick; hits dealing 30 and 20 total 50 damage. |
-| 272 | A | any | none | value FLIPKICK_BASE_DAMAGE | A flipkick can deal %d base damage; Grip and other factors can alter the hit. |
-| 273 | A | force | Pull@1, Throw@1 | literal | If the throw in a PTK is blocked, the kick can still threaten; do not assume both hits land. |
-| 274 | A | any | none | literal | A kick's knockdown is not guaranteed; the target's state can affect the outcome. |
-| 275 | A | any | none | literal | Do not commit to a grounded follow-up until the kick actually knocks the opponent down. |
-| 276 | A | force | Grip@1 | literal | During Grip, a close opponent can kick. Distance reduces that counter's immediate reach. |
-| 277 | A | force | Pull@1 | literal | Pull can set up a close kick, but the opponent's counterattack has the same short distance. |
-| 278 | A | any | none | literal | After a kick, use the resulting spacing to decide between pursuit and retreat, not an automatic chain. |
-| 279 | A | any | none | literal | After a flipkick lands, watch the knockdown before choosing whether to pursue or recover FP. |
-| 280 | A | any | none | literal | At low HP, treat a close kick as a direct HP threat even with substantial armor remaining. |
-| 281 | A | force | Pull@1, Throw@1 | literal | Mix pullkick and pull-throw-kick rather than committing to an identical entry every time. |
-| 282 | A | force | Drain@1 | literal | Short Drain taps after successful attacks can keep pressure on a low-FP opponent while recovering HP. |
-| 283 | A | force | Speed@1 | cost SPEED | Speed spends %d FP; close and stop at saber range rather than running past the target. |
-| 284 | A | force | Pull@1 | cost PULL | Pull spends %d FP; confirm displacement before committing to a close kick. |
-| 285 | A | force | Grip@1 | threshold GRIP; cost GRIP | Grip needs %d FP, takes %d on the grab plus hold ticks; release and track the target before swinging. |
-| 286 | A | force | Push@1, Lightning@1 | cost PUSH | Push spends %d FP; keep that reserve after Lightning if you plan to Push away. |
-| 287 | A | force | Pull@1, Throw@1 | literal | After a saber hit, PTK adds a throw and kick threat while the opponent recovers. |
-| 288 | A | force | Absorb@1 | literal | Absorb, close distance, then use the saber: active defense does not guarantee the opponent cannot counter. |
-| 289 | A | force | Protect@1 | literal | Protect, move off the attack line, then reassess FP: absorbing damage consumes resources. |
-| 290 | A | force | Pull@1, Throw@1 | literal | Example: a 30 swing, 20 kick, 50 PTK and 30 throw total 130 damage if every hit deals those amounts. |
-| 291 | A | force | Heal@1, Throw@1 | cost HEAL; cost THROW; sum | Heal then throw costs %d plus %d FP, or %d FP; a full-health player cannot use Heal. |
-| 292 | A | force | Speed@1, Throw@1 | cost SPEED; cost THROW; sum | Speed plus throw costs %d + %d = %d FP; the low reserve can deny Drain healing but leaves you exposed. |
-| 293 | A | force | Heal@1, Absorb@1 | cost ABSORB; cost HEAL; sum | Absorb and Heal cost %d plus %d FP, or %d FP before Absorb's ongoing drain. |
-| 294 | A | force | Drain@1 | literal | An opponent can counter a long Drain hold: leave enough FP and space to react. |
-| 295 | A | force | Pull@1, Throw@1 | cost PULL; cost THROW; sum; value THROW_BASE_DAMAGE | Pull %d plus throw %d FP totals %d FP; a clean throw has %d base damage. |
-| 296 | A | force | Push@1, Pull@1, Grip@1 | literal | Break an enemy Grip with Push or Pull if you can target the attacker and have enough FP. |
-| 297 | A | force | Drain@1 | literal | After escaping a drainlock, regenerate enough FP for a counter before entering the same Drain range. |
-| 298 | A | force | none | literal | If the opponent moves behind cover, cancel the aimed follow-up and choose a new line. |
-| 299 | A | force | none | literal | If a defensive power ends during a sequence, do not assume it remains active for the next hit. |
-| 300 | A | force | none | literal | When a combination fails, identify whether aim, distance, FP or an enemy counter caused the failure. |
-## Group C: personalized long-chain messages
+| 1 | B | force | none | literal | Bind Push, Pull, Throw, Grip, Drain, and Heal to keys near WASD so you never cycle powers mid-duel. |
+| 2 | B | force | none | literal | Place Grip on a key that lets you keep fingers free for WASD and jump so you can steer and kick cleanly. |
+| 3 | B | force | none | literal | Bind Drain to an accessible key like Shift so you can tap or hold Drain while moving and aiming smoothly. |
+| 4 | B | force | none | literal | Run level 3 Push, Pull, and Saber Throw; take level 3 Drain on Dark Side, or Heal and Absorb on Light Side. |
+| 5 | B | force | none | literal | Heal or Drain often in force duels: damage happens fast, so build toward 100 HP before spending heavy FP on attacks. |
+| 6 | B | any | none | literal | Manage your HP lead: at 80 HP vs 40, press steadily while keeping 20+ FP for Pull; at 40 HP vs 80, make space to Drain. |
 
-These 100 templates are selected from recurring two-sided exchanges, not a
-stock rotation. `%s` is the latest compact chain summary, with `You:` on the
-left and `Me:` on the right; the stored signature retains the exact action
-order even when the label is abbreviated. Every message has two `%d` inputs.
-Their meaning is stated in the table below. Counts refer to matching bounded
+#### B2. Push & Pull Fundamentals (7–17)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 7 | B | force | Push@1 | cost PUSH | Push spends %d FP to knock opponents back, creating breathing room when you need space or an interrupt. |
+| 8 | B | force | Pull@1 | cost PULL | Pull spends %d FP to yank opponents toward you, setting up close-range kicks and saber attacks. |
+| 9 | B | force | Push@1, Pull@1 | literal | Pull executes faster than Push, letting you recover first and start follow-up attacks sooner. |
+| 10 | B | force | Push@1, Pull@1 | literal | Push is slightly slower than Pull, and creates a Grounded Stun when a grounded defender counters it. |
+| 11 | B | force | Push@1, Pull@1 | literal | Grounded Stun happens on grounded targets with 20+ FP; Push's slightly longer stun opens a clean saber throw. |
+| 12 | B | force | Push@1, Pull@1 | literal | Displacement applies to airborne targets and grounded targets under 20 FP—Push and Pull move them instead of stunning. |
+| 13 | B | force | Push@1, Pull@1 | literal | Swinging your saber or channeling Force powers also leaves you open to displacement instead of a Grounded Stun. |
+| 14 | B | force | Push@1 | literal | Push toward open space rather than into a nearby wall so the opponent does not rebound right back into saber range. |
+| 15 | B | any | none | literal | Avoid getting backed into walls and corners; bait a Push, Pull, and/or flipkick as a last resort. |
+| 16 | B | force | Pull@1 | literal | Spam Pull to bring an escaping opponent back into range—if they are running, they have a disadvantage or want range. |
+| 17 | B | force | Push@1, Pull@1 | literal | Players below 20 FP lose their Grounded Stun, leaving them wide open to displacement and follow-up kicks. |
+
+#### B3. Foundational Strafe Jumping (18–21)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 18 | B | any | none | literal | Strafe jump by holding W + A or W + D, jumping, and turning smoothly toward your strafe side to build speed. |
+| 19 | B | any | none | literal | Aim roughly 20 to 30 degrees off your travel direction while strafe jumping—widening slightly as your speed builds. |
+| 20 | B | any | none | literal | Keep your yaw turn slow and steady in the air—jerking your view too fast overshoots the angle and loses speed. |
+| 21 | B | any | none | literal | Keep hopping during duels: chaining strafe jumps accelerates your speed and keeps your landing spot hard to read. |
+
+#### B4. Flipkick & Sidekick Mechanics (22–31)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 22 | B | any | none | literal | Flipkick is a wall-flip off your opponent: get close, hold forward, and double-tap jump as you rise into them. |
+| 23 | B | any | none | value FLIPKICK_BASE_DAMAGE | Flipkick deals %d base damage, bypasses armor completely, and knocks opponents flat onto the ground. |
+| 24 | B | any | none | literal | You only need to hold forward during the two jump taps of a flipkick; once airborne, steer freely with WASD. |
+| 25 | B | any | none | literal | Hold backward after triggering a flipkick to bounce up to ten feet away from close-range saber retaliation. |
+| 26 | B | any | none | literal | Keep holding forward through a flipkick to land directly on top of your target for an immediate second kick. |
+| 27 | B | any | none | literal | You can trigger Force powers like Pull mid-flipkick, and your Force pool continues regenerating while you are airborne. |
+| 28 | B | any | none | literal | Sidekick (hold A or D and tap jump once) executes faster than flipkick and delivers strong horizontal knockback. |
+| 29 | B | any | none | literal | Sidekick halts your Force regeneration until your feet touch the ground—strafe away immediately after landing the kick. |
+| 30 | B | any | none | literal | In TaystJK, you can bind flipkick directly in the JAPro controls menu instead of timing double-jumps manually. |
+| 31 | B | any | none | literal | Approach at a slight angle before flipkicking so a missed kick leaves you beside their swing arc rather than in front. |
+
+#### B5. Pullkick (PK) Execution (32–41)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 32 | B | force | Pull@1 | cost PULL | Pullkick (PK) is your bread and butter: spend %d FP to Pull a displaced or vulnerable target, then flipkick on arrival. |
+| 33 | B | force | Pull@1 | literal | Look directly at your target when pulling for a PK and press flipkick roughly half a second after the Pull connects. |
+| 34 | B | force | Pull@1 | literal | Pull opponents for a PK while they are jumping, knocked down, swinging their saber, or using Drain, Grip, or Speed. |
+| 35 | B | force | Pull@1 | literal | When pulling a knocked-down opponent, pause briefly before kicking so they do not slide underneath you. |
+| 36 | B | force | Pull@1 | literal | Pulling an airborne target into a flipkick knocks them flat—follow immediately with a second PK while they are down. |
+| 37 | B | force | Pull@1 | literal | If they push you away after a knockdown PK, Pull again right away to bring them back into range. |
+| 38 | B | force | Pull@1 | literal | Chain PKs rapidly by pressing Pull while still airborne in your flipkick to close the gap before they stand up. |
+| 39 | B | force | Pull@1 | literal | When a knocked-down opponent stays flat, they are 40% harder to hit with a raw flipkick—Pull them first to line up the kick. |
+| 40 | B | force | Pull@1 | literal | Pulling an opponent near a wall shortens their travel distance—trigger your flipkick earlier than you would in open space. |
+| 41 | B | force | Pull@1 | literal | Confirm that your Pull actually displaced the target before committing to the flipkick so you do not jump into a swing. |
+
+#### B6. Grip Defense & Gripkick (GK) Basics (42–54)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 42 | B | force | Grip@1 | threshold GRIP; cost GRIP | Grip requires %d FP to start and spends %d FP on grab, plus 1 FP per hold tick—save enough FP to kick or escape. |
+| 43 | B | force | Grip@1 | literal | A gripped target naturally hovers ten feet in front of your crosshair, and you run and jump faster than they drift. |
+| 44 | B | force | Grip@1 | literal | Look downward while holding Grip—since your target cannot pass through the floor, they slide right next to your feet. |
+| 45 | B | force | Grip@1 | literal | Gripkick (GK): Grip your target, look down to pull them close, and flipkick while holding them in place. |
+| 46 | B | force | Grip@3 | literal | Level 3 Grip deals 40 choke damage after 3 seconds; three 20-damage kicks plus choke equals 100 HP. |
+| 47 | B | force | Push@1, Pull@1 | literal | To break an enemy Grip, read the backdrop to spot where they stand, snap your aim to them, and Pull or Push. |
+| 48 | B | force | Push@1, Pull@1 | literal | Pull recovers faster (up to 4 pulls per Grip vs 3 pushes) to counter close; Push helps push them away when low on HP. |
+| 49 | B | force | Grip@1 | literal | Never bring a gripped opponent back to the same room backdrop between kicks, or they will snap-turn and Pull free. |
+| 50 | B | force | Grip@1 | literal | Shift your angle around the room between each kick in a GK so the opponent loses track of your position. |
+| 51 | B | force | Grip@1 | literal | Grip from mid-range rather than point-blank so the victim cannot immediately flipkick you during the grab animation. |
+| 52 | B | force | Grip@1 | literal | Grip when your opponent is focused elsewhere or mid-fan rather than charging straight into their crosshair. |
+| 53 | B | force | Grip@1 | literal | After Grip ends or breaks, check where the target landed before swinging so you do not slash empty air. |
+| 54 | B | any | none | literal | Vary your PK and GK entries with lateral strafe jumps so your opponent cannot pre-swing into a straight-line rush. |
+
+#### B7. Saber Throw & Pull-Throw-Kick (PTK) (55–66)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 55 | B | force | Throw@1 | value THROW_BASE_DAMAGE | Saber throw deals %d base damage on contact and catches opponents while they swing, cast Force, or recover. |
+| 56 | B | force | Throw@1 | cost THROW | Throw spends %d FP on launch, and your normal Force regeneration pauses while the blade is flying through the air. |
+| 57 | B | force | Throw@3 | literal | Aim level 3 Throw like a laser pointer: your flying blade steers straight toward whatever surface or player you trace. |
+| 58 | B | force | Throw@3 | literal | If you throw far across the room and then aim at a nearby wall, your blade immediately backtracks to the new point. |
+| 59 | B | force | Throw@3 | literal | Start throws aimed directly at your opponent, then flick your crosshair to an unguarded side at the last instant to hit. |
+| 60 | B | force | Throw@3 | literal | Leading a throw too early to one side lets your opponent turn and block—hide the curve until the blade closes in. |
+| 61 | B | force | Push@1, Throw@1 | cost PUSH; cost THROW; sum | Push (%d FP) + Throw (%d FP) costs %d FP; use Push's longer Grounded Stun to hold them still for the flying blade. |
+| 62 | B | force | Pull@1, Throw@1 | cost PULL; cost THROW; sum; value THROW_BASE_DAMAGE | Pull (%d FP) + Throw (%d FP) costs %d FP total; yank them into the blade's path for %d base damage. |
+| 63 | B | force | Pull@1, Throw@1 | literal | Pull-Throw-Kick (PTK): throw your saber, Pull the target into the blade, then flipkick—30 throw + 20 kick deals 50 damage. |
+| 64 | B | force | Pull@1, Throw@1 | literal | Sequence your PTK cleanly: launch the throw first, Pull them into the incoming blade, and flipkick as they arrive. |
+| 65 | B | force | Pull@1, Throw@1 | literal | Chain 2 to 3 PTKs in a row against a panicked defender by starting the next throw as your flipkick lands. |
+| 66 | B | force | Throw@1 | literal | Watch cover when throwing: walls block your blade's path and leave you unarmed while the saber travels back. |
+
+#### B8. Saber Fanning, Shield Shaving & Yellow Poke (67–76)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 67 | B | any | none | literal | Fanning—sweeping your saber side-to-side while strafing—builds an active block box and shreds enemy shields. |
+| 68 | B | any | none | literal | Use yellow stance for fast, agile fanning swings that let you stay mobile without locking yourself into slow animations. |
+| 69 | B | any | none | literal | Shave their shields early: HP can be drained or healed back, but lost armor is gone for the rest of the duel. |
+| 70 | B | any | none | literal | Fan straight into a predictable PK rush; you trade a small amount of HP while stripping away their unrecoverable shields. |
+| 71 | B | any | none | literal | Once your opponent's shields are stripped, every late-game throw, kick, and lightning tick cuts straight into HP. |
+| 72 | B | any | none | literal | Yellow poke: aim right of your target, swing right-to-left (D + attack), then turn back against the swing to isolate the blade. |
+| 73 | B | any | none | literal | Turning back against a yellow poke swing isolates the blade inside their hitbox for extra damage through guards. |
+| 74 | B | any | none | literal | Use yellow poke to punish opponents who open a duel with a reckless kata or stand still waiting for a Grounded Stun. |
+| 75 | B | any | none | literal | Swipe-kick: with yellow or staff stance, step forward with a horizontal slash and immediately flipkick while they recover. |
+| 76 | B | any | none | literal | Wall-running straight up: space out your initial jump taps to gain a higher starting point and jump off at the peak. |
+
+#### B9. Foundational Drain & Health Economy (77–91)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 77 | B | force | Drain@1 | value DRAIN_SHOT_COST; value DRAIN_SHOT_MS | Drain needs 25 FP to start and fires every %d ms in %d-FP ticks; missing a line trace skips the FP cost. |
+| 78 | B | force | Drain@1 | value DRAIN_TARGET_LOSS; value DRAIN_HEAL_GAIN | Each 5-FP Drain tick steals up to %d enemy FP and heals %d HP—giving you the full 4 HP even if they only had 1 FP left. |
+| 79 | B | force | Drain@1 | literal | Drain Tap conversions: 1 tick (5 FP) steals 4 FP for 4 HP; 2 ticks (10 FP) steals 8 FP for 8 HP. |
+| 80 | B | force | Drain@1 | literal | A Triple-Tap (15 FP) steals up to 12 FP for 12 HP; even if they only have 9 FP, that 3rd tick still takes 15 FP for 12 HP. |
+| 81 | B | force | Drain@1 | literal | Because any leftover enemy FP in a tick still awards the full 4 HP, short 1- to 3-tick Drain taps give huge HP value. |
+| 82 | B | force | Drain@1 | literal | Drain stops spending FP once your pool hits 20—never hold Drain down to 20 FP when you only needed a few ticks. |
+| 83 | B | force | Drain@1 | literal | Over-draining down to 20 FP wastes your reserve and hands your opponent more Force than you have to counter. |
+| 84 | B | force | Drain@1 | literal | Wait a split second before draining if your FP ends in 9 or 4 so you get a clean 5-FP tick down to 20 instead of stopping at 24. |
+| 85 | B | force | Drain@1 | literal | Drain only heals missing HP—release it the instant you top off your health so extra ticks do not burn your FP pool. |
+| 86 | B | force | Drain@1 | literal | Release Drain a split second early near full health because the power has a brief tail tick after you let go. |
+| 87 | B | force | Drain@1 | literal | Drain multiplies its healing when hitting multiple targets in TFFA, restoring 4 HP per target on every clean tick. |
+| 88 | B | force | Pull@1, Drain@1 | literal | Drainlock traps an opponent in repeated Drain ticks; keeping them below 20 FP removes Grounded Stun and opens PKs. |
+| 89 | B | force | Drain@1 | literal | Stop fanning and tap Drain after a close exchange to shave shields and steal HP while your opponent recovers. |
+| 90 | B | any | none | literal | Horizontal wall-running: hold forward along curved or flat walls to travel farther and faster in the same time. |
+| 91 | B | any | none | literal | Hold backward during a horizontal wall-run to stall your distance and bait an opponent into misjudging your landing. |
+
+#### B10. Defensive Powers, Speed & Knockdown Survival (92–110)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 92 | B | force | Heal@1 | cost HEAL; value HEAL_GAIN | Heal spends %d FP for %d HP (capped at max health); create space with Push or cover before casting. |
+| 93 | B | force | Heal@1 | cost HEAL | Heal always spends %d FP even if you are only missing 5 HP—do not cast Heal near full health when FP is tight. |
+| 94 | B | force | Heal@1, Push@1 | cost PUSH; cost HEAL; sum | Push (%d FP) + Heal (%d FP) costs %d FP; knock the attacker back first so they cannot punish your Heal animation. |
+| 95 | B | force | Absorb@1 | cost ABSORB | Absorb spends %d FP to blunt Push, Pull, and Grip while converting incoming Force attacks into extra FP for you. |
+| 96 | B | force | Grip@1 | literal | Against an Absorb user, hold Grip steady to drain their FP or switch to saber fanning—never waste Force on raw Push. |
+| 97 | B | force | Protect@1 | cost PROTECT | Protect spends %d FP to cut incoming saber and kick damage, while Absorb handles Force powers—keep them distinct. |
+| 98 | B | force | Protect@1, Absorb@1 | literal | Activating Protect, Absorb, or Rage switches off your previous defensive buff—recheck your active power after swapping. |
+| 99 | B | force | Rage@1 | minimum RAGE; action cost RAGE | Rage needs %d FP and 10 HP to start, spending %d FP; activate level 3 Rage before Grip's choke lands to survive. |
+| 100 | B | force | Rage@1 | literal | Triggering Rage before Grip's 40-damage choke saves that HP; once Grip ends, strafe out of Drain range before de-raging. |
+| 101 | B | force | Rage@1, Drain@1 | literal | Keep at least 75 FP before popping Rage so you have 25 FP left to Drain back lost health right after de-raging. |
+| 102 | B | force | Speed@1 | cost SPEED | Speed spends %d FP to burst across the arena; tap it to catch regenerating opponents, but brake before overshooting. |
+| 103 | B | force | Speed@1 | literal | Use Speed around corners to surprise an anti-draining opponent, Drain with your remaining 50 FP, and escape cleanly. |
+| 104 | B | any | none | literal | Know all 9 ways to survive a Gripkick: Pull, Push, Drain, Rage, counter-Grip, Absorb, Protect, Heal, and staying flat. |
+| 105 | B | any | none | literal | When knocked down inside a Gripkick, stay flat—lying down makes you 40% harder to kick until you target-jump-Pull. |
+| 106 | B | any | none | literal | In open combat, crouch + Push or Pull gets you off the ground fastest while immediately threatening a counter PK. |
+| 107 | B | force | Drain@1 | literal | When knocked down at low HP, hold Drain while pressing A or D to steal health and roll 90 degrees away from throws. |
+| 108 | B | any | none | literal | Use a forward get-up roll with directional steering to circle behind an opponent who tries to fan you while you are down. |
+| 109 | B | force | Grip@1 | literal | Avoid slow backward get-ups in the open unless you Grip the attacker mid-animation and yank them behind your feet. |
+| 110 | B | any | none | literal | Use no-force strafe jumps when repositioning to preserve your Force pool while still moving faster than a sprint. |
+
+---
+
+### Tier A: Advanced Decision-Making (110 Messages — Advanced Strafe Physics, Drain Mastery, Grip & Meta)
+
+#### A1. Advanced Strafe-Jump Angles, Input Methods & Aerial Defense (111–122)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 111 | A | any | none | literal | Strafe jumping works because the engine caps single-axis speed; angling W + A/D near 20°–30° off-center adds acceleration. |
+| 112 | A | any | none | literal | As your air speed climbs across jumps, the optimal acceleration angle widens slightly—keep your mouse yaw smooth and gradual. |
+| 113 | A | any | none | literal | Fullbeat strafing alternates W + A and W + D on each jump with a smooth yaw switch, keeping your travel line straight. |
+| 114 | A | any | none | literal | Halfbeat strafing holds a single strafe key (A or D) across multiple hops with slow continuous yaw for high-speed curves. |
+| 115 | A | any | none | literal | Tap jump as briefly as possible on touchdown—holding jump down longer than needed trims your air acceleration rate. |
+| 116 | A | any | none | literal | Start a strafe chain with a circle jump—turn ~45°–90° smoothly into your first jump while holding W + A/D for max launch speed. |
+| 117 | A | any | none | literal | Crouch-jump when strafing laterally; your lit saber creates a large block box that deflects incoming throws mid-air. |
+| 118 | A | any | none | literal | While crouch-jumping, only your top and bottom angles are exposed—keep your crosshair tracking the flying blade. |
+| 119 | A | any | none | literal | Always crouch-jump during mid-range exchanges because a fast PTK can catch a standing strafe at any instant. |
+| 120 | A | any | none | literal | Keep your crosshair on an incoming throw until half a second before impact, then glance at the thrower to spot a flank. |
+| 121 | A | any | none | literal | Against a direct throw, strafe sideways first and watch whether the blade curves toward your new line before jumping. |
+| 122 | A | force | Throw@1 | literal | Watch your opponent's returning saber just as closely as the outgoing throw—the return path still deals full contact damage. |
+
+#### A2. Intermediate & Advanced Drain Mastery (123–138)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 123 | A | force | Drain@1 | value DRAIN_TARGET_REGEN_DELAY_MS; value DRAIN_SELF_REGEN_DELAY_MS | Drain delays their FP regen by %d ms vs your %d ms—you recover 5 FP sooner, letting you lock their Force pool down. |
+| 124 | A | force | Drain@1 | literal | Because your Force regenerates 5 FP sooner after Drain, repeated triple-taps keep you at 20–35 FP while draining them dry. |
+| 125 | A | force | Drain@1 | literal | Drain-Rise: once they are drainlocked, space out brief taps so your FP climbs to 40 (Toss-Kick) or 60 (Grip) while theirs stays dry. |
+| 126 | A | force | Drain@1 | literal | Drain-rising to 40 FP sets up a Toss-Kick while your opponent is still locked under 20 FP without a Grounded Stun. |
+| 127 | A | force | Speed@1, Drain@1 | literal | Drain-rise to 50 FP and pop Speed against a low-HP, drainlocked opponent to shred them with fast saber fans before they recover. |
+| 128 | A | force | Grip@1, Drain@1 | literal | Drain-rising all the way to 60 FP lets you grab an opponent who has zero FP left to Pull out of your Grip. |
+| 129 | A | force | Pull@1, Drain@1 | literal | Drain-Fall: with a big Force lead, alternate PK damage with timed Drain taps so they never reach 20 FP to break lock. |
+| 130 | A | force | Pull@1, Drain@1 | literal | During a Drain-Fall, match each Drain tap's length to your last hit so you never over-drain and run out of PK Force. |
+| 131 | A | force | Drain@1 | literal | Anti-Drain denies their heal: dump your FP with Throw or Speed so they gain nothing, or break line of sight around cover. |
+| 132 | A | force | Drain@1, Throw@1 | literal | Against a throw-based anti-drainer, dodge the blade and tap Drain half a second after their saber returns while their FP is still low. |
+| 133 | A | force | Pull@1, Drain@1 | literal | When an anti-drainer dumps their FP to zero with throws, punish them immediately with PK—they have no Force left to resist. |
+| 134 | A | force | Drain@1 | literal | Break an enemy drainlock by rounding a corner to cut line of sight or strafing outside Drain range—never waste FP on panic casts. |
+| 135 | A | force | Drain@1 | literal | Memorize exact Drain range so you never walk into saber range unnecessarily or miss a Drain and expose your position. |
+| 136 | A | force | Drain@1 | literal | Missing Drain just outside range leaves your target's Force pool untouched, telling them immediately that they have the Force lead. |
+| 137 | A | force | Drain@1 | literal | Roll-Drain: press Drain right before rolling sideways to dodge incoming PKs and throws while stealing HP around corners. |
+| 138 | A | force | Drain@1 | literal | Use Roll-Drain to chase anti-drainers hugging corners—the roll closes distance while draining continuously through the motion. |
+
+#### A3. Offensive Balance & Psychological Mindgames (139–152)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 139 | A | force | none | literal | Split your offense evenly: 1/3 PTK, 1/3 saber fanning/pokes, and 1/3 Grip—never rely on one predictable attack. |
+| 140 | A | force | Grip@1 | literal | Save Grip for 15–20% of your offense; an unexpected Grip lands far more often than forcing grabs under pressure. |
+| 141 | A | force | Grip@1 | literal | Never grip twice in a row—after one Grip attempt, switch to PTK or saber pressure so your opponent cannot time a pre-Pull. |
+| 142 | A | force | none | literal | Copy-Cat-Catchon: opponents naturally mirror whatever attack you repeat—bait them with one style, then counter their copy. |
+| 143 | A | force | none | literal | Wave a yellow fan in front of a saber-happy opponent to trigger Copy-Cat-Catchon, then punish their incoming fan with Throw or Grip. |
+| 144 | A | force | Pull@1, Throw@1 | literal | Bait a PTK mirror with Copy-Cat-Catchon, then crouch-jump their throw and counter with a utility Grip or saber swipe. |
+| 145 | A | force | none | literal | Stone Demeanor: hide your tells after taking a heavy staff kick—keep pressing briefly so they drop anti-drain and open up. |
+| 146 | A | force | none | literal | Reverse Stone Demeanor: after taking a tiny 10-shield scratch, backward-strafe fast to bait them into reckless finisher attempts. |
+| 147 | A | force | none | literal | Dead-On Run: sprint straight at a cautious opponent without fanning or casting, then veer off at 8–10 feet to force an early move. |
+| 148 | A | any | none | literal | Side-Side Shifty: snap from forward/back movement into a sharp A/D strafe to dodge red swings and DFAs in the ping gap. |
+| 149 | A | any | none | literal | After dodging a heavy swing with Side-Side Shifty, immediately retaliate with a PK or quick swipe before they recover. |
+| 150 | A | any | none | literal | Sticky Crosshair: at low HP, keep your crosshair locked on their blade while circling with A/D + mouse turn to snap-break. |
+| 151 | A | any | none | literal | Circle opponents using A or D plus opposite mouse turn rather than WASD diagonals so your crosshair never leaves their saber. |
+| 152 | A | any | none | literal | Berserk only when both players are near death or you are trapped in a drainlock—overwhelm them with fast fans and kicks. |
+
+#### A4. Map Control, Chase & Animation Tricks (153–162)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 153 | A | any | none | literal | Map mastery wins chases: memorize direct room-to-room strafe routes and exact gap jumps to cut off fleeing opponents. |
+| 154 | A | any | none | literal | Chain no-force strafe jumps across wide gaps to overtake fleeing targets while arriving with a full 100-FP pool. |
+| 155 | A | any | none | literal | Chase and fan simultaneously: swing while airborne and tap jump on every landing so you keep strafe momentum while slashing. |
+| 156 | A | any | none | literal | Double-roll in the same direction to freeze your roll animation on your opponent's screen, hiding where your second roll ends. |
+| 157 | A | any | none | literal | Repeat a forward staff kick twice in a row—the second kick turns invisible on your opponent's screen, catching fanners off guard. |
+| 158 | A | any | none | literal | Place staff kicks where a rushing opponent is moving rather than where they stand to score clean 150-damage knockdowns. |
+| 159 | A | any | none | literal | Hold the final pose of a butterfly or duals kata by tapping jump on each landing without pressing directional keys mid-touchdown. |
+| 160 | A | any | none | literal | Maintain an immediate warm-up: drill strafe jumps, PK timing, and Drain taps before your first duel so you start at full speed. |
+| 161 | A | any | none | literal | Practice comeback discipline when down 17 HP to 100: play pure Sticky Crosshair defense, shave shields, and punish every overextension. |
+| 162 | A | any | none | literal | Identify why a combo failed—aim, spacing, FP cost, or a counter—and adjust your next entry instead of forcing the same line. |
+
+#### A5. Grip Mastery: Train Tracks, Velocity & Angles (163–178)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 163 | A | force | Grip@1 | literal | The server updates your gripped target's destination six times per second—smoothly space your turns like train tracks so they never stall. |
+| 164 | A | force | Grip@1 | literal | Jerking your crosshair wildly back and forth in Grip causes your target to stall in mid-air and gives them an easy Pull break. |
+| 165 | A | force | Grip@1 | literal | Move gripped targets at maximum velocity at all times—time your sudden directional shifts right as they turn to Pull out. |
+| 166 | A | force | Grip@1 | literal | Short yanks snap your view to a new angle before the target finishes traveling, pulling them in tight, fast straight-line cuts. |
+| 167 | A | force | Grip@1 | literal | Avoid long yanks in Grip—waiting for the target to reach the end of a wide track gives them time to read your angle and Pull. |
+| 168 | A | force | Grip@1 | literal | Outer revolutions orbit a gripped target at max 10-foot radius using a smooth turn speed around cl_yawspeed 235. |
+| 169 | A | force | Grip@1 | literal | Inner revolutions turn faster (up to cl_yawspeed 310), pulling the target into a tighter, faster arc right around your body. |
+| 170 | A | force | Grip@1 | literal | Alternate between outer and inner revolutions mid-Grip so your victim cannot predict your radial distance or turn speed. |
+| 171 | A | force | Grip@1 | literal | Randomize your Grip kick angles by 120°–210° around the room rather than predictable 90° or 180° turns. |
+| 172 | A | force | Grip@1 | literal | Never use a sidekick to bring a gripped target back in front of the same room backdrop you used on the previous kick. |
+| 173 | A | force | Grip@1 | literal | Pre-kick in Grip: trigger your flipkick slightly before the target reaches the track on your screen to beat server ping delay. |
+| 174 | A | force | Grip@1 | literal | Overkick: whip your gripped target in a tight vertical arc directly over your head and flipkick as they drop down the front. |
+| 175 | A | force | Grip@1 | literal | Hold backward after an overkick so your airborne momentum carries you cleanly into position for a second arc. |
+| 176 | A | force | Grip@1 | literal | Underkick: look straight down to flipkick first, then 180 and hold back to sweep the target underneath you to the far side. |
+| 177 | A | force | Grip@1 | literal | Air-kick in Grip: pause slightly between your two flipkick jumps to strike higher and keep your victim suspended off the floor. |
+| 178 | A | force | Grip@1 | literal | Thunderkick: pull your gripped target directly above your head, crouch, and sidekick to launch them diagonally at high speed. |
+
+#### A6. Named GK Tech, Grip Starts & Post-Grip Finishers (179–198)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 179 | A | force | Grip@1 | literal | Watch sidekick Force costs inside Grip: three sidekicks burn 48 FP and stall regen, leaving zero FP for a post-Grip PK. |
+| 180 | A | force | Grip@1 | literal | Pump-fake Grip starts: yank up briefly so they 180 and look down to Pull, then drop them right back in front of you. |
+| 181 | A | force | Grip@1 | literal | Inside Turning: flick fast in the opposite direction to pull your target across a tight inner arc toward your other side. |
+| 182 | A | force | Grip@1 | literal | Merry-go-Round: hold your gripped target stationary while you orbit around them with WASD, reversing direction mid-spin. |
+| 183 | A | force | Grip@1 | literal | Roll-Over GK start: roll sideways, Grip mid-roll, and whip the target over you with a 150°–210° inner revolution. |
+| 184 | A | force | Grip@1 | literal | Loop-d-Loop: underkick your gripped target, then arc them straight back over your head in a continuous vertical loop. |
+| 185 | A | force | Grip@1 | literal | Intercept Thunderkick: yank wide, 180-yank them straight into your body, and crouch-sidekick as they pass overhead. |
+| 186 | A | force | Grip@1 | literal | Axial Fake-Out: hold your victim directly above or below you while strafing in all four directions so they cannot tell which way to 180. |
+| 187 | A | force | Grip@1 | literal | Sector-GK: flipkick upward, yank 120° to one side, and strafe over your target to land on their blind side before they Pull. |
+| 188 | A | force | Pull@1, Grip@1, Throw@1 | literal | Throw-Toss-Kick: yank your gripped target straight up, release Grip so they fly behind you, then 180 and PTK their down-Pull. |
+| 189 | A | force | Grip@1 | literal | Utility Grip: if their saber is mid-throw, hold them at steady speed so the blade stays out of their hand and they cannot Pull. |
+| 190 | A | force | Grip@1 | literal | Undergripping just outside Grip range flickers your hand and wastes 20 FP; learn exact lock-on distance before committing. |
+| 191 | A | force | Grip@1 | literal | Manipulate your victim's mind's eye by moving them first, then strafing yourself while keeping them pinned in one spot. |
+| 192 | A | force | Grip@1 | literal | Pre-pull right before rolling into a Grip start—the brief Pull stun guarantees you win the Grip grab first. |
+| 193 | A | force | Pull@1, Grip@1 | literal | Vertical PK: aim slightly above an airborne target so they land at your feet rather than your head, and delay your second jump. |
+| 194 | A | force | Pull@1, Grip@1 | literal | Post-Grip finisher: if they survive and jump away to Drain, immediately vertical-PK into their airborne escape path. |
+| 195 | A | force | Pull@1, Grip@1, Throw@1 | literal | Combine a saber throw with a vertical PK post-Grip to dump your FP to zero, denying their Drain while hitting them mid-air. |
+| 196 | A | force | Push@1, Pull@1, Grip@1 | literal | If they survive Grip and roll away, stun them with Push or Pull to interrupt their Drain and finish with a kick. |
+| 197 | A | force | Speed@1, Grip@1 | literal | Post-Grip Speed trap: pop Speed and stand still until they try to Drain, then burst forward into a finishing kick. |
+| 198 | A | force | Grip@1 | value GRIP_HOLD_COST; value GRIP_HOLD_MS | Grip drains %d FP every %d ms after grab; track your remaining FP during long holds so you always have 20 FP to finish. |
+
+#### A7. Rolling Combos, Toss Rejection & Meta Counters (199–220)
+
+| # | Tier | Mode | Required | Format inputs | Message |
+|---:|:---:|:---:|---|---|---|
+| 199 | A | force | Pull@1, Throw@1 | literal | Toss Kick: throw your saber at close range and immediately Pull-kick so the blade strikes first and your flipkick lands second. |
+| 200 | A | force | Pull@1, Throw@1 | literal | Landing two Toss Kicks in a row deals 100 combined HP and shield damage—follow with Push after the second kick to reset safely. |
+| 201 | A | force | Pull@1, Throw@1 | literal | Roll-PTK: launch your saber, then Pull while rolling sideways—the roll moves you automatically while keeping your aim free. |
+| 202 | A | force | Pull@1, Throw@1 | literal | Roll forward during a Roll-PTK to keep offensive pressure on, or roll backward if you expect an immediate counter-Drain. |
+| 203 | A | force | Pull@1, Grip@1, Throw@1 | literal | Pull-Throw-Roll-Grip requires 100 FP (20 throw + 20 pull + 60 grip)—use fast kicks because you have zero FP left for a post-Grip PK. |
+| 204 | A | force | Throw@1 | literal | Clouded Toss Rejection (dual sabers): time a forward swing's 'X' animation into an incoming throw to knock it out of the air. |
+| 205 | A | force | Throw@1 | literal | Grounded Toss Rejection: crouch to lower your dual-saber hitbox, then release crouch as you swing so the 'X' traps the blade from below. |
+| 206 | A | force | Throw@1 | literal | Jumping Toss Rejection: jump, swing forward, and crouch right as the 'X' forms to catch high diving throws above your head. |
+| 207 | A | force | Throw@1 | literal | Laser-Sight Toss Rejection: steer your own throw slightly above or below an incoming blade to knock their saber out of the sky. |
+| 208 | A | force | Throw@1 | literal | Close-quarters throw control: practice steering a level 3 throw inside tight rooms without letting the blade clip a wall. |
+| 209 | A | force | Rage@1 | value RAGE_HEALTH_DRAIN; value RAGE_DRAIN_MS | Rage drains %d HP every %d ms; against a PK-spamming Light Sider, pop level 3 Rage to eat two kicks and burn 40 of their FP. |
+| 210 | A | force | Speed@1, Rage@1 | literal | Rage-Speed anti-drain: pop Speed and Rage at 100 FP and rush a low-HP drainer—if they Grip you, spam forward flipkicks to pummel them. |
+| 211 | A | force | Speed@1, Rage@1 | literal | Duel-start Rush: activate Speed and Rage right before a duel begins to enter with 100 FP plus active speed and damage buffs. |
+| 212 | A | force | Lightning@1 | value LIGHTNING_SHOT_COST; value LIGHTNING_BASE_MAX | Level 2 Lightning reaches half the map at %d FP/tick (1–%d dmg); use it to finish a fleeing, shield-stripped opponent. |
+| 213 | A | force | Lightning@1 | literal | Lightning-Roll: tap Lightning right before rolling sideways to shock an approaching opponent while evading their swing line. |
+| 214 | A | force | Throw@1 | literal | Duel opening vs Throw: crouch-jump strafe laterally while keeping your crosshair on the blade, or counter-throw into their Pull. |
+| 215 | A | force | Pull@1, Throw@1 | literal | Duel opening vs Jumpers: wait until an airborne opponent reaches the peak of their jump, then PK them and follow with a steered throw. |
+| 216 | A | force | Pull@1, Grip@1 | literal | Open with a single PK for 20 damage—opponents rarely Drain after one kick, leaving them at 80 HP where a two-kick GK finishes them. |
+| 217 | A | force | Throw@1 | literal | Duel opening vs Fanners: backstep out of saber range and launch one or two steered throws straight into their swing path. |
+| 218 | A | force | Speed@1 | literal | Against a Light Sider spamming Absorb-rolls, pop Speed and fan aggressively to strip their shields and stop their Force gain. |
+| 219 | A | force | Grip@1 | literal | Break out of Grip with a Pull-kick: snap toward the gripper, Pull to break the hold, and flipkick immediately in the same motion. |
+| 220 | A | force | none | literal | Meta-game mastery means turning every clean opening into a killing sequence while using your opponent's own habits against them. |
+
+---
+
+## Group C: Personalized Long-Chain Messages (90 Messages)
+
+These 90 templates are selected from recurring two-sided exchanges, not a
+stock rotation. For C001-C060, `%s` is the latest compact chain summary, with
+`You:` on the left and `Me:` on the right; the stored signature retains the
+exact action order even when the label is abbreviated. Their two `%d` inputs
+are described in the table below. Counts refer to matching bounded
 windows out of all observations of that chain against the same opponent kind,
 not the total number of duels. Evidence must recur in two distinct duels.
 Bot-success counts can span different bots; the latest summary concerns the
 bot giving the message.
 
-The full capture, confidence, recovery-readiness and cooldown conditions,
-historical release sample and executable query are in
-`tutorial-sequence-evidence.md`. Numerical combo examples are illustrative
-base arithmetic, not guarantees that every hit landed or that an untried
-counter would work. Damage totals for saber-reply messages cover the whole
-exchange, not just saber hits.
-
 | # | Evidence theme | Inputs after chain summary | Message |
 |---|---|---|---|
-| C001 | Poor Force | matching windows; all observations | %s: No damage credited, worse Force balance in %d/%d attempts; try a saber reply. |
-| C002 | Poor Force | matching windows; all observations | %s: No damage and net Force loss in %d/%d attempts; retreat briefly to rebuild. |
-| C003 | Poor Force | matching windows; all observations | %s: %d/%d attempts: zero credited damage, worse Force balance; save Force for defense. |
-| C004 | Poor Force | matching windows; all observations | %s: %d/%d no-damage FP losses; don't pay for a second Pull before the first throw arrives. |
-| C005 | Poor Force | matching windows; all observations | %s: %d/%d attempts had no credited damage and worse net Force; reset before another attack. |
-| C006 | Poor Force | matching windows; all observations | %s: %d/%d no-damage FP losses. Pull+Throw costs 40 FP for 30 damage. |
-| C007 | Poor Force | matching windows; all observations | %s: %d/%d attempts: no damage credited, net Force down; break off and recover. |
-| C008 | Poor Force | matching windows; all observations | %s: %d/%d no-damage FP losses; let my kick finish, then test a saber reply instead of casting. |
-| C009 | Poor Force | matching windows; all observations | %s: %d/%d attempts had no damage and lost Force; recover before returning. |
-| C010 | Poor Force | matching windows; all observations | %s: No damage credited, Force balance worsened in %d/%d attempts; test a low-cost saber option. |
-| C011 | Drain Exposure | matching windows; all observations | %s: Drain active in %d/%d attempts; net Force fell, own Force ended under 20. Make space. |
-| C012 | Drain Exposure | matching windows; all observations | %s: Drain active in %d/%d attempts; net Force fell, your Force ended under 20. Reset. |
-| C013 | Drain Exposure | matching windows; all observations | %s: %d/%d ended below 20 FP with my Drain active earlier; another Pull delays recovery. |
-| C014 | Drain Exposure | matching windows; all observations | %s: Drain active, net Force down, your Force under 20 at end: %d/%d attempts. Save reserve. |
-| C015 | Drain Exposure | matching windows; all observations | %s: %d/%d attempts: Drain active, net Force fell, your Force ended below 20; break contact. |
-| C016 | Drain Exposure | matching windows; all observations | %s: %d/%d fell below 20 FP with my Drain earlier; break range before spending on a reply. |
-| C017 | Drain Exposure | matching windows; all observations | %s: %d/%d fell below 20 FP with my Drain earlier; break line of sight to recover. |
-| C018 | Drain Exposure | matching windows; all observations | %s: %d/%d attempts ended below 20 Force after Drain; break contact. |
-| C019 | Drain Exposure | matching windows; all observations | %s: %d/%d FP losses under 20 with my Drain earlier; rebuild first, not another costly PTK. |
-| C020 | Drain Exposure | matching windows; all observations | %s: Net Force fell in %d/%d attempts with Drain active and your Force under 20; reset. |
-| C021 | Low Health | trainee HP; opponent HP | %s: Attack at %d HP vs %d; no recovery followed. Use the available Heal or Drain. |
-| C022 | Low Health | trainee HP; opponent HP | %s: Later attack: %d HP to their %d; Heal or Drain was available, but unused afterward. |
-| C023 | Low Health | trainee HP; opponent HP | %s: You attacked at %d HP vs %d; no recovery followed. Use available Heal or Drain. |
-| C024 | Low Health | trainee HP; opponent HP | %s: %d HP vs %d, still attacking; recovery was usable. Make room to Heal or reach with Drain. |
-| C025 | Low Health | trainee HP; opponent HP | %s: %d HP to their %d at attack; no later recovery attempt. Heal or Drain was available. |
-| C026 | Low Health | trainee HP; opponent HP | %s: Attack snapshot: %d HP vs %d; no recovery followed. Use the available Heal or Drain. |
-| C027 | Low Health | trainee HP; opponent HP | %s: Later attack at %d HP, they had %d; no recovery followed though Heal or Drain was legal. |
-| C028 | Low Health | trainee HP; opponent HP | %s: %d HP vs %d, no recovery; Heal/Drain was usable. Recover before trying the same entry. |
-| C029 | Low Health | trainee HP; opponent HP | %s: At the later attack: %d HP vs %d; no recovery followed; Heal or Drain was available. |
-| C030 | Low Health | trainee HP; opponent HP | %s: %d HP against their %d at attack; recovery wasn't tried despite legal Heal or Drain. |
-| C031 | Force Deficit | trainee FP; opponent FP | %s: At attack: %d own Force to their %d; retreat briefly and rebuild your reserve. |
-| C032 | Force Deficit | trainee FP; opponent FP | %s: You had %d Force, they had %d; avoid optional casts until you recover. |
-| C033 | Force Deficit | trainee FP; opponent FP | %s: At attack: %d own Force, %d theirs; step back and regain Force. |
-| C034 | Force Deficit | trainee FP; opponent FP | %s: %d FP vs my %d; a saber reply to PTK can return damage without paying for another Pull. |
-| C035 | Force Deficit | trainee FP; opponent FP | %s: %d own Force to their %d; a saber reply avoids extra activation costs. |
-| C036 | Force Deficit | trainee FP; opponent FP | %s: At attack: %d own Force vs %d theirs; save reserve for defense, not optional casts. |
-| C037 | Force Deficit | trainee FP; opponent FP | %s: %d FP vs my %d; Pull+Throw costs 40 FP in the base example. Repeating it widens the gap. |
-| C038 | Force Deficit | trainee FP; opponent FP | %s: Attack snapshot: %d Force for you, %d for them; wait for a useful opening. |
-| C039 | Force Deficit | trainee FP; opponent FP | %s: You had %d Force to their %d; favor a low-cost reply while recovering. |
-| C040 | Force Deficit | trainee FP; opponent FP | %s: %d own Force against their %d at attack; conserve it for a meaningful response. |
-| C041 | Vs Ptk | matching windows; all observations | %s: Observed PTK with bad HP/AP trades in %d/%d attempts; reset your defense. |
-| C042 | Vs Ptk | matching windows; all observations | %s: Observed PTK, poor trades: %d/%d attempts; saber reply during recovery can save Force. |
-| C043 | Vs Ptk | matching windows; all observations | %s: %d/%d bad trades with my PTK; test a saber swing as my kick ends, rather than a second Pull. |
-| C044 | Vs Ptk | matching windows; all observations | %s: %d/%d bad trades with my PTK; vary your saber entry between my throw and kick, not every cast. |
-| C045 | Vs Ptk | matching windows; all observations | %s: Observed PTK, %d/%d negative HP/AP trades; retreat to regain Force before re-entry. |
-| C046 | Vs Ptk | matching windows; all observations | %s: %d/%d poor trades alongside observed PTK; answer with saber to conserve Force. |
-| C047 | Vs Ptk | matching windows; all observations | %s: %d/%d bad PTK trades. Example: 30 saber + 30 throw + 20 kick = 80 damage if all land. |
-| C048 | Vs Ptk | matching windows; all observations | %s: %d/%d negative trades with PTK observed; avoid spending Force on a repeated plan. |
-| C049 | Vs Ptk | matching windows; all observations | %s: Observed PTK accompanied %d/%d poor trades; reset defense, then choose a new entry. |
-| C050 | Vs Ptk | matching windows; all observations | %s: %d/%d bad PTK trades; a fresh Pull+Throw example costs 40 FP for 30 damage if it lands. |
-| C051 | Vs Pk | matching windows; all observations | %s: Observed PK with bad HP/AP trades in %d/%d attempts; change your response. |
-| C052 | Vs Pk | matching windows; all observations | %s: PK pattern, %d/%d poor trades; a saber reply during recovery can conserve Force. |
-| C053 | Vs Pk | matching windows; all observations | %s: %d/%d bad PK trades; test a saber reply after my kick. Pull's base cost is 20 FP. |
-| C054 | Vs Pk | matching windows; all observations | %s: Bad trades in %d/%d attempts with PK observed; retreat and recover before re-engaging. |
-| C055 | Vs Pk | matching windows; all observations | %s: %d/%d bad PK trades; rebuild FP before re-entry. Under 20, another Pull can move you. |
-| C056 | Vs Pk | matching windows; all observations | %s: %d/%d poor trades alongside observed PK; consider a low-cost saber answer. |
-| C057 | Vs Pk | matching windows; all observations | %s: PK observed in %d/%d negative-trade attempts; vary your defense after the exchange. |
-| C058 | Vs Pk | matching windows; all observations | %s: %d/%d bad PK trades; let the kick pass, then test a saber hit instead of matching Pulls. |
-| C059 | Vs Pk | matching windows; all observations | %s: Observed PK and %d/%d bad trades; make space, then return with a different plan. |
-| C060 | Vs Pk | matching windows; all observations | %s: %d/%d negative trades alongside observed PK; don't spend Force just to repeat a plan. |
-| C061 | Vs Gk | matching windows; all observations | %s: GK observed in %d/%d bad HP/AP trades; break the hold before choke. |
-| C062 | Vs Gk | matching windows; all observations | %s: %d/%d bad GK trades; level-3 choke adds 40 base damage. Break the hold before that arrives. |
-| C063 | Vs Gk | matching windows; all observations | %s: %d/%d negative trades with observed GK; if gripped, break hold first, then make space. |
-| C064 | Vs Gk | matching windows; all observations | %s: Bad trades in %d/%d attempts with GK observed; if gripped, save Force for escape. |
-| C065 | Vs Gk | matching windows; all observations | %s: Observed GK, %d/%d poor trades; if held, break free before attacking. |
-| C066 | Vs Gk | matching windows; all observations | %s: %d/%d bad GK trades. Three 20-damage kicks + 40 choke = 100 HP; escape before the choke. |
-| C067 | Vs Gk | matching windows; all observations | %s: GK observed in %d/%d negative-trade attempts; reset after escaping, then recover. |
-| C068 | Vs Gk | matching windows; all observations | %s: %d/%d bad GK trades; if you have Rage and 50 FP, use it before choke, then escape. |
-| C069 | Vs Gk | matching windows; all observations | %s: Observed GK accompanied %d/%d bad trades; if held, prioritize escape over attack. |
-| C070 | Vs Gk | matching windows; all observations | %s: %d/%d negative trades alongside GK; if gripped, break hold, retreat, and rebuild Force. |
-| C071 | Vs Saber | matching windows; all observations | %s: Saber swings with bad HP/AP trades in %d/%d attempts; defend, then reset. |
-| C072 | Vs Saber | matching windows; all observations | %s: %d/%d poor trades with observed swings; retreat after the exchange to recover. |
-| C073 | Vs Saber | matching windows; all observations | %s: Negative trades in %d/%d swing patterns; choose a defensive reply before re-entry. |
-| C074 | Vs Saber | matching windows; all observations | %s: %d/%d bad saber trades; test a reply as my swing recovers, not another Pull into its arc. |
-| C075 | Vs Saber | matching windows; all observations | %s: %d/%d poor trades during swing patterns; use a saber defense to spare Force. |
-| C076 | Vs Saber | matching windows; all observations | %s: Saber pattern with %d/%d negative trades; reset defense before countering. |
-| C077 | Vs Saber | matching windows; all observations | %s: %d/%d bad saber trades; vary when you enter between my swings instead of charging every time. |
-| C078 | Vs Saber | matching windows; all observations | %s: Observed saber swings and %d/%d poor trades; save Force for defense. |
-| C079 | Vs Saber | matching windows; all observations | %s: %d/%d negative trades vs swings; disengage briefly rather than answer each one. |
-| C080 | Vs Saber | matching windows; all observations | %s: Poor exchanges in %d/%d saber attempts; keep a low-cost defense ready. |
-| C081 | Saber Reply | exchange damage dealt; taken | %s: Whole-window totals: %d dealt, %d taken; keep saber as a low-cost option. |
-| C082 | Saber Reply | exchange damage dealt; taken | %s: %d damage dealt vs %d taken, with saber replies and a good FP trade; keep that option. |
-| C083 | Saber Reply | exchange damage dealt; taken | %s: Window-wide damage was %d dealt, %d taken; consider a saber reply to save Force. |
-| C084 | Saber Reply | exchange damage dealt; taken | %s: %d dealt vs %d taken across this chain; you kept pace in FP with saber replies, too. |
-| C085 | Saber Reply | exchange damage dealt; taken | %s: %d dealt vs %d taken across all attacks; keep the saber reply before adding a costly Pull. |
-| C086 | Saber Reply | exchange damage dealt; taken | %s: Window totals were %d dealt, %d taken; preserve Force with a saber response when useful. |
-| C087 | Saber Reply | exchange damage dealt; taken | %s: %d dealt vs %d taken across this chain; your saber replies coincided with a better trade. |
-| C088 | Saber Reply | exchange damage dealt; taken | %s: You dealt %d and took %d overall; this positive exchange kept pace in net Force. |
-| C089 | Saber Reply | exchange damage dealt; taken | %s: Across all actions: %d dealt, %d taken; favor a saber answer over extra Force costs. |
-| C090 | Saber Reply | exchange damage dealt; taken | %s: %d dealt vs %d taken across this chain; fewer extra casts may preserve that FP advantage. |
-| C091 | Bot Success | matching windows; all observations | %s: Repeated habit: %d/%d positive trades vs bots in won duels; humans may read it differently. |
-| C092 | Bot Success | matching windows; all observations | %s: This pattern: %d/%d positive bot exchanges in won duels; people may answer another way. |
-| C093 | Bot Success | matching windows; all observations | %s: %d/%d positive trades vs bots in won duels; human opponents may read the repeat. |
-| C094 | Bot Success | matching windows; all observations | %s: Your repeated chain had %d/%d positive bot trades in won duels; human replies can differ. |
-| C095 | Bot Success | matching windows; all observations | %s: This habit: %d/%d positive bot trades in won duels; don't assume people will copy it. |
-| C096 | Bot Success | matching windows; all observations | %s: %d/%d positive exchanges with bots in won duels; a person may recognize the repeat. |
-| C097 | Bot Success | matching windows; all observations | %s: Your repeated sequence: %d/%d positive bot trades in won duels; human reads may differ. |
-| C098 | Bot Success | matching windows; all observations | %s: %d/%d bot exchanges were positive in won duels; vary the habit if a human adapts. |
-| C099 | Bot Success | matching windows; all observations | %s: This repeated approach had %d/%d positive bot trades in won duels; human responses vary. |
-| C100 | Bot Success | matching windows; all observations | %s: %d/%d positive bot trades in won duels; use the lesson cautiously against people. |
+| C001 | Poor Force | matching windows; all observations | %s: %d/%d dry casts—you spent Force for zero hit damage. Switch to saber fanning or poke instead of forcing another cast. |
+| C002 | Poor Force | matching windows; all observations | %s: %d/%d empty Force dumps. Do not fire a second Pull before your first throw lands; strafe out and rebuild FP. |
+| C003 | Poor Force | matching windows; all observations | %s: %d/%d unrewarded Force entries. Let the kick finish, then punish recovery with a saber swing instead of another power. |
+| C004 | Poor Force | matching windows; all observations | %s: %d/%d low-value Force spends. Save your remaining FP for a Pull break or defensive move rather than chasing a miss. |
+| C005 | Poor Force | matching windows; all observations | %s: %d/%d repeated Force attempts failed to land. Change your angle or use a yellow poke before spending Force again. |
+| C006 | Poor Force | matching windows; all observations | %s: %d/%d Force-heavy tries missed. Mix in saber pressure so your opponent cannot sit on a single defensive read. |
+| C007 | Drain Exposure | matching windows; all observations | %s: Caught in Drain %d/%d times and dropped under 20 FP. Break line of sight or roll-drain instead of casting Pull. |
+| C008 | Drain Exposure | matching windows; all observations | %s: %d/%d exchanges ended under 20 FP after Drain—another Pull just resets your regen delay. Make space first. |
+| C009 | Drain Exposure | matching windows; all observations | %s: Drained below 20 FP in %d/%d windows; you lose your Grounded Stun there. Strafe around cover before re-engaging. |
+| C010 | Drain Exposure | matching windows; all observations | %s: %d/%d times drained dry while holding close. Back off or roll-drain laterally so you do not feed extra Drain ticks. |
+| C011 | Drain Exposure | matching windows; all observations | %s: %d/%d Drain-lock windows left you under 20 FP. Step out of Drain range and regen before contesting Force again. |
+| C012 | Drain Exposure | matching windows; all observations | %s: %d/%d times caught low on FP under Drain. Use cover or a lateral roll-drain to break the lock cleanly. |
+| C013 | Low Health | trainee HP; opponent HP | %s: Attacked at %d HP vs %d with no recovery after. Create space with Push or cover and tap Drain or Heal. |
+| C014 | Low Health | trainee HP; opponent HP | %s: Entered at %d HP vs %d without topping up. Build toward 100 HP with Drain or Heal before spending heavy FP. |
+| C015 | Low Health | trainee HP; opponent HP | %s: %d HP vs %d at engagement—no recovery followed. Use Stone Demeanor to disengage safely, then Drain or Heal. |
+| C016 | Low Health | trainee HP; opponent HP | %s: Pushed in at %d HP against %d while Drain or Heal was ready. Take a quick Drain tap or Heal before trading close. |
+| C017 | Low Health | trainee HP; opponent HP | %s: %d HP vs %d with low buffer—no recovery tried. Back off around a corner and recover before taking another hit. |
+| C018 | Low Health | trainee HP; opponent HP | %s: Traded at %d HP vs %d without healing. Recover HP first so one kick or throw does not end the round. |
+| C019 | Force Deficit | trainee FP; opponent FP | %s: Entered at %d FP vs %d. Back off and regen—casting heavy combos at a Force deficit leaves nothing to break Grip. |
+| C020 | Force Deficit | trainee FP; opponent FP | %s: %d FP vs %d at attack; answer with low-cost saber swings or pokes instead of matching expensive Force casts. |
+| C021 | Force Deficit | trainee FP; opponent FP | %s: Down %d FP to %d—save your reserve for a Pull or Push break rather than forcing another 40-FP Pull-Throw. |
+| C022 | Force Deficit | trainee FP; opponent FP | %s: Started the exchange at %d FP vs %d. Let your Force pool rebuild before committing to a PK or Grip entry. |
+| C023 | Force Deficit | trainee FP; opponent FP | %s: %d FP against %d—you had too little reserve to counter after casting. Hold back and recover FP first. |
+| C024 | Force Deficit | trainee FP; opponent FP | %s: Engaged at %d FP vs %d. Use movement and saber spacing to buy time for regeneration before attacking again. |
+| C025 | Vs Ptk | matching windows; all observations | %s: Lost %d/%d trades to PTK. Strafe out laterally to avoid the blade, then fan into the kick instead of mirroring Pull. |
+| C026 | Vs Ptk | matching windows; all observations | %s: %d/%d bad PTK trades—your shields are getting shaved. Swing during kick recovery to save FP and trade back. |
+| C027 | Vs Ptk | matching windows; all observations | %s: Took %d/%d bad trades against PTK. Reset your spacing and vary your angle instead of walking into the same line. |
+| C028 | Vs Ptk | matching windows; all observations | %s: %d/%d PTK losses came from chasing in a straight line. Angle your strafe jumps and punish the kick recovery. |
+| C029 | Vs Ptk | matching windows; all observations | %s: %d/%d negative PTK exchanges. Avoid spending 20 FP on a mirror Pull when a timed saber hit punishes the landing. |
+| C030 | Vs Ptk | matching windows; all observations | %s: Lost %d/%d trades against PTK. Break the rhythm with a lateral dodge and yellow poke rather than trading head-on. |
+| C031 | Vs Pk | matching windows; all observations | %s: Lost %d/%d trades to PK. Fan through the incoming kick to shave shields, or angle your jump to throw off timing. |
+| C032 | Vs Pk | matching windows; all observations | %s: %d/%d bad PK trades—Pull costs 20 FP every time you mirror it. Let the kick miss and punish with a saber swipe. |
+| C033 | Vs Pk | matching windows; all observations | %s: %d/%d negative PK exchanges; rebuild above 20 FP before re-engaging so Pull displaces you instead of stunning. |
+| C034 | Vs Pk | matching windows; all observations | %s: %d/%d PK losses happened on predictable straight-line entries. Vary your approach angle and hop timing. |
+| C035 | Vs Pk | matching windows; all observations | %s: Took %d/%d bad PK trades. Avoid getting backed toward walls or corners where your escape options shrink. |
+| C036 | Vs Pk | matching windows; all observations | %s: %d/%d PK exchanges went against you. Punish the post-kick pause with a saber hit instead of racing another Pull. |
+| C037 | Vs Gk | matching windows; all observations | %s: Caught in %d/%d bad GK trades. Snap toward the backdrop and Pull or Push before the 40-damage level-3 choke hits. |
+| C038 | Vs Gk | matching windows; all observations | %s: %d/%d bad GK trades—if Pull breaks fail and you have 50+ FP, trigger Rage before the choke, then strafe out. |
+| C039 | Vs Gk | matching windows; all observations | %s: %d/%d GK losses; if knocked down mid-Grip, stay flat to make kicks harder, then break out on a stall. |
+| C040 | Vs Gk | matching windows; all observations | %s: %d/%d times held in GK with low reserve left. Save FP for your break rather than burning it right before the grab. |
+| C041 | Vs Gk | matching windows; all observations | %s: Caught in %d/%d repeated GK angles. Read the backdrop change quickly and snap your view toward the new side. |
+| C042 | Vs Gk | matching windows; all observations | %s: %d/%d GK trades cost heavy HP/AP. If low on HP after breaking free, use Push to create distance and recover. |
+| C043 | Vs Saber | matching windows; all observations | %s: Lost %d/%d saber exchanges. Stop pulling into active swings—use lateral strafes and counter during recovery. |
+| C044 | Vs Saber | matching windows; all observations | %s: %d/%d bad trades vs saber fanning; step back and throw your blade into their swing instead of trading close. |
+| C045 | Vs Saber | matching windows; all observations | %s: %d/%d negative saber trades—save your FP for defense and vary your entry timing between swings. |
+| C046 | Vs Saber | matching windows; all observations | %s: %d/%d saber losses happened near walls or corners. Keep open space behind you so you can evade swings cleanly. |
+| C047 | Vs Saber | matching windows; all observations | %s: Took %d/%d bad saber trades. Use a yellow poke or timed throw rather than walking straight into a live fan. |
+| C048 | Vs Saber | matching windows; all observations | %s: %d/%d close saber exchanges went poorly. Back off to reset spacing and shave shields from a safer angle. |
+| C049 | Saber Reply | exchange damage dealt; taken | %s: Good trade (%d dealt vs %d taken)—your saber replies saved FP while shaving shields. Keep mixing that in. |
+| C050 | Saber Reply | exchange damage dealt; taken | %s: %d dealt vs %d taken using low-cost saber answers. Holding your FP reserve set up the stronger follow-up. |
+| C051 | Saber Reply | exchange damage dealt; taken | %s: Strong %d vs %d damage trade; punishing with your saber instead of extra Pulls kept your Force pool healthy. |
+| C052 | Saber Reply | exchange damage dealt; taken | %s: %d dealt vs %d taken on saber-backed replies. Mixing saber punishes with your 1/3 offense keeps opponents guessing. |
+| C053 | Saber Reply | exchange damage dealt; taken | %s: Clean %d vs %d trade—using a yellow poke or swing on recovery got damage without spending extra Force. |
+| C054 | Saber Reply | exchange damage dealt; taken | %s: %d dealt vs %d taken with disciplined saber replies. Saving FP there gave you room for a finisher next. |
+| C055 | Bot Success | matching windows; all observations | %s: That habit worked %d/%d times vs bots, but human duelists will read the repeat and counter-Pull or yellow poke. |
+| C056 | Bot Success | matching windows; all observations | %s: %d/%d positive bot trades on this chain—good drill, just mix up your angles and timing against real players. |
+| C057 | Bot Success | matching windows; all observations | %s: %d/%d bot wins with this pattern; against humans, follow the 1/3 offense split so you do not get Copy-Cat countered. |
+| C058 | Bot Success | matching windows; all observations | %s: %d/%d positive bot exchanges on this repeat. Bots fall for fixed patterns faster than humans—vary your kicks and entries. |
+| C059 | Bot Success | matching windows; all observations | %s: Worked %d/%d times vs bots; against human players, change your Grip angles and timing so they cannot snap-break. |
+| C060 | Bot Success | matching windows; all observations | %s: %d/%d positive bot trades with this habit. Test different follow-ups against humans once they adapt to the opening. |
+| C061 | Missed Finish | enemy HP; your HP; your FP | I was at %d HP and you had %d, enough to finish me, but you let me recover. Press with a kick, throw or fan. |
+| C062 | Missed Finish | enemy HP; your HP; your FP | I was down to %d HP vs your %d and you gave me time to heal. Chase with a fan or PK before I Drain or Heal. |
+| C063 | Missed Finish | enemy HP; your HP; your FP | At %d HP I was one hit from losing, with you at %d. Do not stop pressing to let me recover; finish the exchange. |
+| C064 | Missed Finish | enemy HP; your HP; your FP | My %d HP vs your %d: a PTK or kick ends it. Backing off here let me recover and wasted your lead. |
+| C065 | Missed Finish | enemy HP; your HP; your FP | I was at %d HP vs your %d with %d FP to spare on your side; that is enough for a PK. Close in instead of waiting. |
+| C066 | Missed Finish | enemy HP; your HP; your FP | Missed lead: I had %d HP, you %d. Do not hand a low-HP opponent free recovery; keep fanning or Pull-kick. |
+| C067 | Missed Force Lead | enemy FP; your FP; your HP | I was down to %d FP and you had %d, but you let me regen. Keep me under 20 with Drain taps so I cannot Pull-break. |
+| C068 | Missed Force Lead | enemy FP; your FP; your HP | At %d FP I could not break a Grip, and you had %d. Use that window for a PK or Grip instead of waiting. |
+| C069 | Missed Force Lead | enemy FP; your FP; your HP | I was at %d FP vs your %d: too low to answer a PK. Press the lead before my Force comes back. |
+| C070 | Missed Force Lead | enemy FP; your FP; your HP | My FP was %d vs your %d and you did not press. A drainlock keeps me under 20 and opens PKs. |
+| C071 | Missed Force Lead | enemy FP; your FP; your HP | With %d FP against your %d, I could not Pull or Push out. Spend your reserve on a kick or Grip now. |
+| C072 | Missed Force Lead | enemy FP; your FP; your HP | I was dry at %d FP while you held %d. Convert that Force lead into damage before my regen returns. |
+| C073 | Recover Into Throw | power; your HP; enemy HP | You used %s at %d HP (me %d) after my throw and got hit. Watch the blade before recovering. |
+| C074 | Recover Into Throw | power; your HP; enemy HP | %s at %d HP vs my %d after a throw left you exposed. Crouch-jump or sidestep the blade before casting. |
+| C075 | Recover Into Throw | power; your HP; enemy HP | You used %s at %d HP after my throw (I had %d) and got hit. Watch the blade, then try roll-drain. |
+| C076 | Recover Into Throw | power; your HP; enemy HP | %s at %d HP vs %d after my throw left you exposed. Face and block the blade before recovering. |
+| C077 | Recover Into Throw | power; your HP; enemy HP | You committed to %s at %d HP against my %d after my throw and got hit. Make space before recovering. |
+| C078 | Recover Into Throw | power; your HP; enemy HP | %s at %d HP (my %d) after my throw left you open. Watch the blade and strafe before recovering. |
+| C079 | Recover While Pressed | power; your HP; enemy HP | You used %s at %d HP (me %d) after I attacked and got hit. Push or step out of range first, then recover. |
+| C080 | Recover While Pressed | power; your HP; enemy HP | %s at %d HP vs my %d after my attack left you exposed. Break contact or use cover before recovering. |
+| C081 | Recover While Pressed | power; your HP; enemy HP | Recovering with %s at %d HP (my %d) after my attack left you open. Make space first; recovery needs a clear window. |
+| C082 | Recover While Pressed | power; your HP; enemy HP | %s at %d HP vs %d after my attack got punished. Back off around a corner before you Drain or Heal. |
+| C083 | Recover While Pressed | power; your HP; enemy HP | You cast %s at %d HP against my %d after my attack and got hit. Kick or Push me away first. |
+| C084 | Recover While Pressed | power; your HP; enemy HP | %s at %d HP (me %d) after my attack left you open. Roll or retreat out of reach, then recover. |
+| C085 | Mirror At Low Resources | power; your HP; your FP; enemy HP | You answered my %s with the same power at %d HP/%d FP vs my %d and lost the trade. Back off or Drain instead. |
+| C086 | Mirror At Low Resources | power; your HP; your FP; enemy HP | Mirroring my %s at %d HP and %d FP (me %d HP) lost you HP. Hold FP for a break; fan or retreat. |
+| C087 | Mirror At Low Resources | power; your HP; your FP; enemy HP | %s mirrored at %d HP/%d FP vs my %d HP lost the trade; opponents expect the copy. Vary your answer. |
+| C088 | Mirror At Low Resources | power; your HP; your FP; enemy HP | Answering my %s at %d HP and %d FP (me %d HP) left you behind. Retreat, Drain or block instead of matching. |
+| C089 | Mirror At Low Resources | power; your HP; your FP; enemy HP | Matching my %s at just %d HP and %d FP vs my %d HP cost the trade. Save FP for a Pull or Push break. |
+| C090 | Mirror At Low Resources | power; your HP; your FP; enemy HP | You copied my %s at %d HP/%d FP (me %d HP) and came out behind. Fan or step out first, then Drain back. |
+
+### Moment-based evidence (C061-C090)
+
+These five themes record single moments rather than action chains: a missed finish (enemy at or under 40 HP while you could finish), a missed Force lead (enemy under 20 FP), recovering shortly after a saber throw, recovering after an attack, and mirroring a Force power at low HP/FP. Each fills in the real HP/FP numbers from the duel and must recur in at least two distinct duels like other Group C advice. Their inputs differ from the two-number chain messages, as shown in the table.
+
+### Cumulative exchange damage
+
+When a recurring losing PTK, PK, GK, or saber exchange contains at least two
+recorded hits, the corresponding chain advice instead reports the sum of
+damage taken in that latest exchange. The total is for the whole bounded
+exchange, not an attribution to any one move; single-hit exchanges keep the
+ordinary advice. These variants retain the same evidence and beginner gates.
+
+### When evidence advice appears
+
+Evidence-driven advice (Group C and pattern advice) is withheld from players still in the beginner curriculum, meaning intro lessons or beginner lessons remain, unless their Elo tier is intermediate or above. Once the beginner lessons are covered, players without an Elo tier receive evidence advice on one coached loss in three; the other losses go to the next advanced lesson while any remain.

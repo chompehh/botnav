@@ -5492,6 +5492,11 @@ BOOST_AUTO_TEST_CASE( saber_throw_range_antidrain_and_retreat )
 	// Already 20+ HP+AP ahead: keep the force (bots dumping while ahead netted -20.5).
 	BOOST_CHECK( !NewBotAI_SaberThrowAntiDrainDump( 40, 40, 1, 1, 1, 0.3f, 0, 20 ) );
 	BOOST_CHECK( NewBotAI_SaberThrowAntiDrainDump( 40, 40, 1, 1, 1, 0.3f, 0, 19 ) );
+	BOOST_CHECK( NewBotAI_ShouldUseAntiDrainPressure( 1, 30, 20, 80, 900.0f, 600.0f ) );
+	BOOST_CHECK( NewBotAI_ShouldUseAntiDrainPressure( 1, 30, 40, 60, 400.0f, 600.0f ) );
+	BOOST_CHECK( !NewBotAI_ShouldUseAntiDrainPressure( 1, 29, 60, 90, 900.0f, 600.0f ) );
+	BOOST_CHECK( !NewBotAI_ShouldUseAntiDrainPressure( 1, 40, 20, 50, 400.0f, 600.0f ) );
+	BOOST_CHECK( !NewBotAI_ShouldUseAntiDrainPressure( 0, 40, 60, 90, 900.0f, 600.0f ) );
 
 	// PTK with a lead from 40 FP: strongest at a 20-39 lead, small at 40+.
 	BOOST_CHECK_EQUAL( NewBotAI_PTKAdvantageBonus( 39, 30, 100 ), 0 );
@@ -6931,6 +6936,14 @@ BOOST_AUTO_TEST_CASE( combat_travel_requires_a_fast_separating_opponent )
 
 BOOST_AUTO_TEST_CASE( nearby_combat_prevents_route_restarts_but_finishes_airborne_hops )
 {
+	const unsigned int attacks = (1u << 1) | (1u << 2) | (1u << 3);
+
+	BOOST_CHECK(BotNav_SaberOnlyFallbackEnabled(1, 1, 0, attacks, attacks, attacks));
+	BOOST_CHECK(!BotNav_SaberOnlyFallbackEnabled(0, 1, 0, attacks, attacks, attacks));
+	BOOST_CHECK(!BotNav_SaberOnlyFallbackEnabled(1, 0, 0, attacks, attacks, attacks));
+	BOOST_CHECK(!BotNav_SaberOnlyFallbackEnabled(1, 1, 1, attacks, attacks, attacks));
+	BOOST_CHECK(!BotNav_SaberOnlyFallbackEnabled(1, 1, 0, attacks, 0, attacks));
+
 	BOOST_CHECK(BotNav_RouteCombatPriority(1, 1, 1024, 4096, 0, 0, 0));
 	BOOST_CHECK(BotNav_RouteCombatPriority(1, 1, 2048, 4096, 0, 0, 0));
 	BOOST_CHECK(!BotNav_RouteCombatPriority(1, 1, 2049, 4096, 0, 0, 0));
@@ -7343,6 +7356,9 @@ BOOST_AUTO_TEST_CASE( duel_pursuit_starts_sooner_with_aggression_and_advantage )
 	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, -1.0f, 0 ), 480.0f, 0.01f );
 	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 120.0f, 1.0f, 1 ), 120.0f, 0.01f );
 	BOOST_CHECK_EQUAL( BotSFJ_PursuitStartDistance( 0.0f, 1.0f, 1 ), 0.0f );
+	BOOST_CHECK_CLOSE( BotSFJ_EscapingPursuitStartDistance( 320.0f, 0.0f, 1 ), 320.0f, 0.01f );
+	BOOST_CHECK_CLOSE( BotSFJ_EscapingPursuitStartDistance( 320.0f, 0.5f, 1 ), 128.0f, 0.01f );
+	BOOST_CHECK_CLOSE( BotSFJ_EscapingPursuitStartDistance( 320.0f, 0.5f, 0 ), 320.0f, 0.01f );
 
 	/* Escaping opponent: a run counts for an aggressive bot that is ahead. */
 	BOOST_CHECK_EQUAL( BotSFJ_EscapingOpponentSpeed( 0.5f, 1 ), 250.0f );

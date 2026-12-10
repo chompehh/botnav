@@ -1,11 +1,48 @@
 #include "g_duel_tutorial.h"
 #include "g_duel_tutorial_sequences.h"
 #include "g_duel_tutorial_chains.h"
+#include "../codemp/qcommon/q_fakeclients.h"
 #include <boost/test/unit_test.hpp>
 #include <set>
 #include <string>
 
 BOOST_AUTO_TEST_SUITE(duel_tutorial)
+
+BOOST_AUTO_TEST_CASE(fake_client_browser_ping_and_limit)
+{
+	BOOST_CHECK_EQUAL(BotFakeClientPing(0, 100), 0);
+	BOOST_CHECK_EQUAL(BotFakeClientPing(1, 0), 1);
+	BOOST_CHECK_EQUAL(BotFakeClientPing(1, 125), 125);
+	BOOST_CHECK_EQUAL(BotFakeClientPing(1, 5000), 999);
+	BOOST_CHECK(BotFakeClientSlotSelected(2, 0));
+	BOOST_CHECK(BotFakeClientSlotSelected(2, 1));
+	BOOST_CHECK(!BotFakeClientSlotSelected(2, 2));
+	BOOST_CHECK(!BotFakeClientSlotSelected(0, 0));
+}
+
+BOOST_AUTO_TEST_CASE(win_facts_persist_separately_from_curriculum_progress)
+{
+	sqlite3 *db = NULL;
+	unsigned char seen[DUEL_TUTORIAL_WIN_FACT_COUNT];
+	int powerLevels[DUEL_CURRICULUM_POWER_COUNT] = { 0 };
+
+	BOOST_CHECK(G_DuelCurriculumAllowed(&g_duelTutorialWinFacts[0], 1, 0,
+		powerLevels));
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialWinFactRead(db, "player", 1, seen,
+		DUEL_TUTORIAL_WIN_FACT_COUNT), SQLITE_OK);
+	BOOST_CHECK_EQUAL(seen[0], 0);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialWinFactMark(db, "player", 1, 0), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialWinFactRead(db, "player", 1, seen,
+		DUEL_TUTORIAL_WIN_FACT_COUNT), SQLITE_OK);
+	BOOST_CHECK_EQUAL(seen[0], 1);
+	BOOST_CHECK_EQUAL(seen[1], 0);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialWinFactMark(db, "other-player", 1, 0), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialWinFactRead(db, "other-player", 1, seen,
+		DUEL_TUTORIAL_WIN_FACT_COUNT), SQLITE_OK);
+	BOOST_CHECK_EQUAL(seen[0], 1);
+	sqlite3_close(db);
+}
 
 BOOST_AUTO_TEST_CASE(prompt_modes_spacing_and_persisted_preference)
 {
@@ -296,6 +333,27 @@ BOOST_AUTO_TEST_CASE(force_tiers_skip_without_marking_deliveries)
 	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
 }
 
+BOOST_AUTO_TEST_CASE(reordered_curriculum_ignores_old_index_progress)
+{
+	sqlite3 *db = NULL;
+	unsigned char seen[DUEL_CURRICULUM_COUNT];
+
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"CREATE TABLE LocalBotTutorialLessonV2(identity TEXT,kind INTEGER,lesson INTEGER);"
+		"INSERT INTO LocalBotTutorialLessonV2 VALUES('player',1,0)",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonRead(db, "player", 1, seen,
+		DUEL_CURRICULUM_COUNT), SQLITE_OK);
+	for (int i = 0; i < (int)DUEL_CURRICULUM_COUNT; ++i)
+		BOOST_CHECK_EQUAL(seen[i], 0);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonMark(db, "player", 1, 0), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonRead(db, "player", 1, seen,
+		DUEL_CURRICULUM_COUNT), SQLITE_OK);
+	BOOST_CHECK_EQUAL(seen[0], 1);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
 BOOST_AUTO_TEST_CASE(only_connection_deliveries_merge_into_account)
 {
 	sqlite3 *db = NULL;
@@ -314,15 +372,15 @@ BOOST_AUTO_TEST_CASE(only_connection_deliveries_merge_into_account)
 	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonRead(db, "other-account", 1, seen, DUEL_CURRICULUM_COUNT), SQLITE_OK);
 	BOOST_CHECK(!seen[11]);
 	session[3] = 1;
-	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "CREATE TRIGGER reject_lesson BEFORE INSERT ON LocalBotTutorialLessonV2 "
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "CREATE TRIGGER reject_lesson BEFORE INSERT ON LocalBotTutorialLessonV3 "
 		"WHEN NEW.lesson=11 BEGIN SELECT RAISE(ABORT,'test failure'); END", NULL, NULL, NULL), SQLITE_OK);
 	BOOST_CHECK_NE(G_DuelTutorialMergeSessionLessons(db, "other-account", 1, session, DUEL_CURRICULUM_COUNT), SQLITE_OK);
 	BOOST_REQUIRE_EQUAL(G_DuelTutorialLessonRead(db, "other-account", 1, seen, DUEL_CURRICULUM_COUNT), SQLITE_OK);
 	BOOST_CHECK(!seen[3]);
 	BOOST_CHECK(!seen[11]);
 	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "DROP TRIGGER reject_lesson", NULL, NULL, NULL), SQLITE_OK);
-	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "DROP TABLE LocalBotTutorialLessonV2;"
-		"CREATE VIEW LocalBotTutorialLessonV2 AS SELECT 1 AS identity,1 AS kind,1 AS lesson",
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "DROP TABLE LocalBotTutorialLessonV3;"
+		"CREATE VIEW LocalBotTutorialLessonV3 AS SELECT 1 AS identity,1 AS kind,1 AS lesson",
 		NULL, NULL, NULL), SQLITE_OK);
 	BOOST_CHECK_NE(G_DuelTutorialMergeSessionLessons(db, "account", 1, session, DUEL_CURRICULUM_COUNT), SQLITE_OK);
 	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
@@ -418,6 +476,52 @@ BOOST_AUTO_TEST_CASE(long_chains_require_both_sides_and_measure_recovery_opportu
 	BOOST_REQUIRE_EQUAL(o.count, 1);
 	BOOST_CHECK(o.windows[0].themes & (1u << DTC_BOT_SUCCESS));
 	BOOST_CHECK(!(o.windows[0].themes & (1u << DTC_VS_PTK)));
+}
+
+BOOST_AUTO_TEST_CASE(chain_damage_advice_sums_multiple_hits_in_latest_exchange)
+{
+	duel_chain_observation_t o = {};
+	duel_chain_event_t e = {};
+	e.state.selfHealth = e.state.enemyHealth = 100;
+	e.state.selfForce = e.state.enemyForce = 100;
+	G_DuelChainObserve(&o, &e, 0);
+	const int actions[] = {DTS_THROW, DTS_SWING, DTS_PULL, DTS_SWING, DTS_KICK};
+	for (int t = 100; t <= 2600; t += 100)
+	{
+		e.state.time = t;
+		e.action = t <= 500 ? actions[t / 100 - 1] : 0;
+		e.actor = t <= 500 && (t / 100) % 2 ? 1 : 0;
+		e.state.taken = t == 600 ? 12 : t == 700 ? 18 : t == 2600 ? 99 : 0;
+		if (t >= 600) e.state.selfHealth = t < 700 ? 88 : 70;
+		G_DuelChainObserve(&o, &e, 0);
+	}
+	BOOST_REQUIRE_EQUAL(o.count, 1);
+	BOOST_CHECK_EQUAL(o.windows[0].taken, 30);
+	BOOST_CHECK_EQUAL(o.windows[0].takenHits, 2);
+	BOOST_CHECK(o.windows[0].themes & (1u << DTC_VS_PTK));
+
+	sqlite3 *db = nullptr;
+	duel_chain_advice_t advice = {};
+	char text[150];
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelChainRecord(db, "a", 2, 1, "one", &o, 40, 0, &advice), SQLITE_OK);
+	o.windows[1] = o.windows[0]; o.count = 2;
+	BOOST_REQUIRE_EQUAL(G_DuelChainRecord(db, "a", 2, 1, "two", &o, 40, 0, &advice), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(advice.theme, DTC_VS_PTK);
+	BOOST_REQUIRE(G_DuelChainRender(&advice, 0, text, sizeof(text)));
+	BOOST_CHECK(std::string(text).find("took 30 total") != std::string::npos);
+	advice.sample.takenHits = 1;
+	BOOST_REQUIRE(G_DuelChainRender(&advice, 0, text, sizeof(text)));
+	BOOST_CHECK(std::string(text).find("total") == std::string::npos);
+	advice.sample.takenHits = 2;
+	advice.sample.taken = 999999;
+	for (int theme = DTC_VS_PTK; theme <= DTC_VS_SABER; ++theme)
+	{
+		advice.theme = theme;
+		BOOST_REQUIRE(G_DuelChainRender(&advice, 0, text, sizeof(text)));
+		BOOST_CHECK_LT(std::strlen(text), 150u);
+	}
+	BOOST_REQUIRE_EQUAL(sqlite3_close(db), SQLITE_OK);
 }
 
 BOOST_AUTO_TEST_CASE(long_chain_counter_themes_follow_observed_opponent_actions_not_damage_labels)
@@ -576,16 +680,28 @@ BOOST_AUTO_TEST_CASE(bot_win_acknowledgments_require_repeated_positive_bot_windo
 	BOOST_REQUIRE_EQUAL(sqlite3_close(db), SQLITE_OK);
 }
 
-BOOST_AUTO_TEST_CASE(long_chain_catalog_has_one_hundred_evidence_scoped_messages)
+BOOST_AUTO_TEST_CASE(chain_labels_are_compact_and_keep_both_sides)
+{
+	duel_chain_action_t actions[] = {
+		{ 100, 0, DTS_THROW }, { 200, 0, DTS_PULL }, { 300, 0, DTS_KICK },
+		{ 400, 1, DTS_GRIP }, { 500, 1, DTS_KICK }
+	};
+	char label[40];
+	G_DuelChainLabel(actions, sizeof(actions) / sizeof(actions[0]), label);
+	BOOST_CHECK_EQUAL(std::string(label), "You:PTK..K/Me:GK..K");
+	BOOST_CHECK_LE(std::strlen(label), 20u);
+}
+
+BOOST_AUTO_TEST_CASE(long_chain_catalog_has_ninety_evidence_scoped_messages)
 {
 	std::set<std::string> messages;
 	duel_chain_advice_t advice = {};
 	char text[150];
-	BOOST_REQUIRE_EQUAL(DUEL_CHAIN_MESSAGE_COUNT, 100u);
+	BOOST_REQUIRE_EQUAL(DUEL_CHAIN_MESSAGE_COUNT, 90u);
 	for (int theme = 0; theme < DTC_THEME_COUNT; ++theme)
-		for (int i = 0; i < 10; ++i)
+		for (int i = 0; i < 6; ++i)
 		{
-			const duel_chain_message_t &lesson = g_duelChainMessages[theme * 10 + i];
+			const duel_chain_message_t &lesson = g_duelChainMessages[theme * 6 + i];
 			BOOST_CHECK_EQUAL(lesson.theme, theme);
 			BOOST_CHECK(messages.insert(lesson.text).second);
 			advice.theme = theme;
@@ -593,11 +709,130 @@ BOOST_AUTO_TEST_CASE(long_chain_catalog_has_one_hundred_evidence_scoped_messages
 			advice.sample.lowHp = advice.sample.otherHp = 999999;
 			advice.sample.deficitFp = advice.sample.otherFp = 999999;
 			advice.sample.dealt = advice.sample.taken = 999999;
-			std::memset(advice.sample.label, 'x', sizeof(advice.sample.label) - 1);
-			advice.sample.label[sizeof(advice.sample.label) - 1] = '\0';
+			advice.sample.selfHp = advice.sample.enemyHp = 999999;
+			advice.sample.selfFp = advice.sample.enemyFp = advice.sample.mLost = 999999;
+			advice.sample.mAction = DTC_ACTION_HEAL;
+			std::strcpy(advice.sample.label, "You:PTK..Ps/Me:G..Ps");
 			BOOST_REQUIRE(G_DuelChainRender(&advice, i, text, sizeof(text)));
 			BOOST_CHECK_LT(std::strlen(text), 150u);
 		}
+}
+
+static void feed_moment(duel_chain_observation_t &o, int time, int actor, int action,
+	int selfHp, int enemyHp, int selfFp, int enemyFp, int taken = 0, int dealt = 0)
+{
+	duel_chain_event_t e = {};
+	e.actor = actor; e.action = action;
+	e.state.time = time;
+	e.state.selfHealth = selfHp; e.state.enemyHealth = enemyHp;
+	e.state.selfForce = selfFp; e.state.enemyForce = enemyFp;
+	e.state.taken = taken; e.state.dealt = dealt;
+	G_DuelChainObserve(&o, &e, 0);
+}
+
+BOOST_AUTO_TEST_CASE(moment_missed_finish_needs_enemy_recovery_without_a_press)
+{
+	duel_chain_observation_t o = {};
+	feed_moment(o, 100, 0, 0, 60, 30, 80, 80);
+	feed_moment(o, 600, 1, DTS_DRAIN, 60, 30, 80, 80);
+	BOOST_REQUIRE_EQUAL(o.momentCount, 1);
+	BOOST_CHECK_EQUAL(o.moments[0].themes, 1u << DTC_MISSED_FINISH);
+	BOOST_CHECK_EQUAL(o.moments[0].selfHp, 60);
+	BOOST_CHECK_EQUAL(o.moments[0].enemyHp, 30);
+	o = {};
+	feed_moment(o, 100, 0, 0, 60, 30, 80, 80);
+	feed_moment(o, 300, 0, DTS_KICK, 60, 30, 80, 80);
+	BOOST_REQUIRE_EQUAL(o.momentCount, 1);
+	BOOST_CHECK_EQUAL(o.moments[0].themes, 0u);
+	o = {};
+	feed_moment(o, 100, 0, 0, 35, 30, 80, 80);
+	feed_moment(o, 600, 1, DTS_DRAIN, 35, 30, 80, 80);
+	BOOST_CHECK_EQUAL(o.momentCount, 0);
+}
+
+BOOST_AUTO_TEST_CASE(moment_force_lead_matches_only_when_enemy_regens_unpressed)
+{
+	duel_chain_observation_t o = {};
+	feed_moment(o, 100, 0, 0, 70, 70, 60, 10);
+	feed_moment(o, 4200, 0, 0, 70, 70, 60, 30);
+	BOOST_REQUIRE_EQUAL(o.momentCount, 1);
+	BOOST_CHECK_EQUAL(o.moments[0].themes, 1u << DTC_MISSED_FORCE_LEAD);
+	o = {};
+	feed_moment(o, 100, 0, 0, 70, 70, 60, 10);
+	feed_moment(o, 500, 0, DTS_DRAIN, 70, 70, 60, 5);
+	BOOST_REQUIRE_EQUAL(o.momentCount, 1);
+	BOOST_CHECK_EQUAL(o.moments[0].themes, 0u);
+}
+
+BOOST_AUTO_TEST_CASE(moment_recovery_into_live_throw_or_pressure_records_hp_lost)
+{
+	duel_chain_observation_t o = {};
+	feed_moment(o, 100, 1, DTS_THROW, 50, 90, 80, 80);
+	feed_moment(o, 600, 0, DTS_DRAIN, 50, 90, 80, 80);
+	feed_moment(o, 900, 0, 0, 30, 90, 80, 80, 20);
+	BOOST_REQUIRE_EQUAL(o.momentCount, 1);
+	BOOST_CHECK_EQUAL(o.moments[0].themes, 1u << DTC_RECOVER_INTO_THROW);
+	BOOST_CHECK_EQUAL(o.moments[0].mLost, 20);
+	BOOST_CHECK_EQUAL(o.moments[0].selfHp, 50);
+	o = {};
+	feed_moment(o, 100, 1, DTS_SWING, 50, 90, 80, 80);
+	feed_moment(o, 600, 0, DTC_ACTION_HEAL, 50, 90, 80, 80);
+	feed_moment(o, 2200, 0, 0, 50, 90, 80, 80);
+	BOOST_REQUIRE_EQUAL(o.momentCount, 1);
+	BOOST_CHECK_EQUAL(o.moments[0].moment, 1);
+	BOOST_CHECK_EQUAL(o.moments[0].momentTheme, (int)DTC_RECOVER_EXPOSED);
+	BOOST_CHECK_EQUAL(o.moments[0].themes, 0u);
+}
+
+BOOST_AUTO_TEST_CASE(moment_mirror_requires_low_resources_and_a_worse_trade)
+{
+	duel_chain_observation_t o = {};
+	feed_moment(o, 100, 1, DTS_PULL, 40, 80, 30, 80);
+	feed_moment(o, 500, 0, DTS_PULL, 40, 80, 30, 80);
+	feed_moment(o, 800, 0, 0, 20, 80, 10, 80, 20);
+	feed_moment(o, 2100, 0, 0, 20, 80, 10, 80);
+	BOOST_REQUIRE_EQUAL(o.momentCount, 1);
+	BOOST_CHECK_EQUAL(o.moments[0].themes, 1u << DTC_MIRROR_LOW);
+	o = {};
+	feed_moment(o, 100, 1, DTS_PULL, 90, 80, 90, 80);
+	feed_moment(o, 500, 0, DTS_PULL, 90, 80, 90, 80);
+	BOOST_CHECK_EQUAL(o.pending[DTC_MOMENT_MIRROR].active, 0);
+}
+
+BOOST_AUTO_TEST_CASE(moment_evidence_is_recorded_per_duel_and_renders_numbers)
+{
+	sqlite3 *db = nullptr;
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	duel_chain_advice_t advice = {};
+	char text[150];
+	for (int d = 0; d < 3; ++d)
+	{
+		duel_chain_observation_t o = {};
+		feed_moment(o, 100, 1, DTS_THROW, 50, 90, 80, 80);
+		feed_moment(o, 600, 0, DTS_DRAIN, 50, 90, 80, 80);
+		feed_moment(o, 900, 0, 0, 30, 90, 80, 80, 20);
+		const std::string duel = "duel" + std::to_string(d);
+		BOOST_REQUIRE_EQUAL(G_DuelChainRecord(db, "a", 2, 1, duel.c_str(), &o, 40 + d * 4, 0, &advice), SQLITE_OK);
+		BOOST_CHECK_EQUAL(advice.theme, d < 2 ? -1 : (int)DTC_RECOVER_INTO_THROW);
+	}
+	BOOST_REQUIRE(G_DuelChainRender(&advice, 0, text, sizeof(text)));
+	BOOST_CHECK(std::string(text).find("You used Drain at 50") != std::string::npos);
+	BOOST_CHECK(std::string(text).find("(me 90)") != std::string::npos);
+	BOOST_CHECK(std::string(text).find("lost 20") == std::string::npos);
+	sqlite3_close(db);
+}
+
+BOOST_AUTO_TEST_CASE(evidence_advice_waits_for_beginner_curriculum_then_is_sprinkled)
+{
+	BOOST_CHECK(!G_DuelTutorialEvidenceAllowed(DUEL_TUTORIAL_LEGACY, 1));
+	BOOST_CHECK(G_DuelTutorialEvidenceAllowed(DUEL_TUTORIAL_LEGACY, 0));
+	BOOST_CHECK(G_DuelTutorialEvidenceAllowed(DUEL_TUTORIAL_INTERMEDIATE, 1));
+	BOOST_CHECK(G_DuelTutorialEvidenceAllowed(DUEL_TUTORIAL_ADVANCED, 1));
+	int turns = 0;
+	for (int r = 0; r < 9; ++r)
+		turns += G_DuelTutorialEvidenceTurn(DUEL_TUTORIAL_LEGACY, r);
+	BOOST_CHECK_EQUAL(turns, 3);
+	BOOST_CHECK(G_DuelTutorialEvidenceTurn(DUEL_TUTORIAL_ADVANCED, 1));
 }
 
 BOOST_AUTO_TEST_CASE(low_health_attacks_require_evidence_and_available_heal)
@@ -818,7 +1053,9 @@ BOOST_AUTO_TEST_CASE(sequence_message_rotation_uses_only_applicable_evidence)
 	BOOST_CHECK_EQUAL(G_DuelSequenceMessageKind(3, &total, &current), DTS_MESSAGE_REPEAT);
 	BOOST_CHECK(!G_DuelTutorialPatternAllowedInMode(DUEL_TUTORIAL_STRAIGHT, 1));
 	BOOST_CHECK(!G_DuelTutorialPatternAllowedInMode(DUEL_TUTORIAL_RECOVERY, 1));
+	BOOST_CHECK(!G_DuelTutorialPatternAllowedInMode(DUEL_TUTORIAL_DRAIN, 0));
 	BOOST_CHECK(G_DuelTutorialPatternAllowedInMode(DUEL_TUTORIAL_STRAIGHT, 0));
+	BOOST_CHECK(G_DuelTutorialPatternAllowedInMode(DUEL_TUTORIAL_RECOVERY, 0));
 	BOOST_CHECK(G_DuelTutorialPatternAllowedInMode(DUEL_TUTORIAL_DRAIN, 1));
 }
 

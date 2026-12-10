@@ -3677,6 +3677,18 @@ static inline int NewBotAI_SaberThrowAntiDrainDump(int ourForce, int throwBudget
 		ourForce - throwBudget < NEWBOTAI_ANTIDRAIN_DUMP_LEFTOVER;
 }
 
+static inline int NewBotAI_ShouldUseAntiDrainPressure(int enemyCanDrain,
+	int enemyHealthArmorLead, int forceLead, int ourForce, float distance,
+	float drainRange)
+{
+	if (!enemyCanDrain || enemyHealthArmorLead < 30 ||
+		!isfinite(distance) || !isfinite(drainRange))
+		return 0;
+	if (distance > drainRange)
+		return forceLead >= 20;
+	return forceLead >= 40 && ourForce >= 60;
+}
+
 // While our own saber is out, give ground diagonally (humans threw while backing off and
 // kept the distance) unless the enemy is down and we should press. A drain-capable enemy
 // inside drain range or anyone closing to melee range is what the retreat is for.
