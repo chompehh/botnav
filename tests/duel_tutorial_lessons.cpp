@@ -59,7 +59,7 @@ BOOST_AUTO_TEST_CASE(catalog_is_complete_unique_and_fits_chat)
 	char rendered[150];
 	int tiers[2] = {};
 	int armorBypass = 0;
-	bool ptk = false, drainlock = false, antiDrain = false, rageEscape = false;
+	bool ptk = false, drainlock = false, antiDrain = false, rage = false, escape = false;
 	inputs.validMinimums = (1u << DUEL_CURRICULUM_POWER_COUNT) - 1;
 	inputs.validActionCosts = inputs.validMinimums;
 	inputs.validValues = (1u << DUEL_CURRICULUM_VALUE_COUNT) - 1;
@@ -67,7 +67,7 @@ BOOST_AUTO_TEST_CASE(catalog_is_complete_unique_and_fits_chat)
 		inputs.minimumFP[i] = inputs.actionCost[i] = 999;
 	for (int i = 0; i < DUEL_CURRICULUM_VALUE_COUNT; ++i)
 		inputs.values[i] = 999;
-	BOOST_REQUIRE_EQUAL(DUEL_CURRICULUM_COUNT, 300u);
+	BOOST_REQUIRE_EQUAL(DUEL_CURRICULUM_COUNT, 220u);
 	for (size_t i = 0; i < DUEL_CURRICULUM_COUNT; ++i)
 	{
 		const duel_curriculum_lesson_t &lesson = g_duelCurriculumLessons[i];
@@ -81,7 +81,7 @@ BOOST_AUTO_TEST_CASE(catalog_is_complete_unique_and_fits_chat)
 		std::string text = withoutColors(rendered);
 		std::transform(text.begin(), text.end(), text.begin(),
 			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		for (const char *phrase : {"server", "setting", "rules", "push then pull",
+		for (const char *phrase : {"rules", "push then pull",
 				"pull then push", "speed and push", "speed plus push", "safe jump",
 				"face your opponent", "aim at the opponent", "adjust your aim",
 				"adjust aim", "level 2 saber throw", "level 2 throw",
@@ -92,37 +92,41 @@ BOOST_AUTO_TEST_CASE(catalog_is_complete_unique_and_fits_chat)
 		ptk |= text.find("ptk") != std::string::npos;
 		drainlock |= text.find("drainlock") != std::string::npos;
 		antiDrain |= text.find("anti-drain") != std::string::npos;
-		rageEscape |= text.find("rage") != std::string::npos && text.find("escape") != std::string::npos;
+		rage |= text.find("rage") != std::string::npos;
+		escape |= text.find("escape") != std::string::npos;
 		BOOST_CHECK_EQUAL(lesson.level2Powers & ~lesson.requiredPowers, 0u);
 		BOOST_CHECK_EQUAL(lesson.level3Powers & ~lesson.level2Powers, 0u);
 	}
-	BOOST_CHECK_EQUAL(tiers[0], 150);
-	BOOST_CHECK_EQUAL(tiers[1], 150);
+	BOOST_CHECK_EQUAL(tiers[0], 110);
+	BOOST_CHECK_EQUAL(tiers[1], 110);
 	BOOST_CHECK_EQUAL(armorBypass, 1);
-	BOOST_CHECK(ptk && drainlock && antiDrain && rageEscape);
-	BOOST_CHECK(std::string(g_duelCurriculumLessons[1].text).find("level 3 Push, Pull and Saber Throw") != std::string::npos);
-	BOOST_CHECK(std::string(g_duelCurriculumLessons[2].text).find("stun") != std::string::npos);
-	BOOST_CHECK(std::string(g_duelCurriculumLessons[3].text).find("stun") != std::string::npos);
-	BOOST_CHECK(std::string(g_duelCurriculumLessons[4].text).find("longer") != std::string::npos);
-	BOOST_CHECK(withoutColors(g_duelCurriculumLessons[5].text).find("below 20 FP") != std::string::npos);
-	BOOST_CHECK(std::string(g_duelCurriculumLessons[15].text).find("^3PK^7") != std::string::npos);
-	BOOST_CHECK(std::string(g_duelCurriculumLessons[22].text).find("^5FP^7") != std::string::npos);
-	BOOST_CHECK(std::string(g_duelCurriculumLessons[22].text).find("^1HP^7") != std::string::npos);
+	BOOST_CHECK(ptk && drainlock && antiDrain && rage && escape);
+	BOOST_CHECK(withoutColors(g_duelCurriculumLessons[0].text).find("Bind Push, Pull") == 0);
+	BOOST_CHECK(withoutColors(g_duelCurriculumLessons[5].text).find("Manage your HP lead") == 0);
+	BOOST_CHECK(withoutColors(g_duelCurriculumLessons[6].text).find("Push spends") == 0);
+	BOOST_CHECK(withoutColors(g_duelCurriculumLessons[17].text).find("Strafe jump") == 0);
+	BOOST_CHECK(withoutColors(g_duelCurriculumLessons[21].text).find("Flipkick") == 0);
+	BOOST_CHECK(withoutColors(g_duelCurriculumLessons[27].text).find("Sidekick") == 0);
+	BOOST_CHECK(withoutColors(g_duelCurriculumLessons[109].text).find("no-force strafe jumps") != std::string::npos);
+	BOOST_CHECK(withoutColors(g_duelCurriculumLessons[110].text).find("Strafe jumping works") == 0);
 }
 
 BOOST_AUTO_TEST_CASE(combo_examples_require_live_components_and_show_base_math)
 {
 	duel_curriculum_inputs_t inputs = {};
 	char message[150];
-	const duel_curriculum_lesson_t *pair = NULL, *ptk = NULL;
+	const duel_curriculum_lesson_t *pair = NULL, *flipkick = NULL, *drain = NULL;
 	for (size_t i = 0; i < DUEL_CURRICULUM_COUNT; ++i)
 	{
 		if (g_duelCurriculumLessons[i].format == DUEL_CURRICULUM_PAIR_THROW_DAMAGE)
 			pair = &g_duelCurriculumLessons[i];
-		if (g_duelCurriculumLessons[i].format == DUEL_CURRICULUM_PTK_EXAMPLE)
-			ptk = &g_duelCurriculumLessons[i];
+		if (g_duelCurriculumLessons[i].format == DUEL_CURRICULUM_VALUE &&
+			g_duelCurriculumLessons[i].formatPower == DUEL_VALUE_FLIPKICK_BASE_DAMAGE)
+			flipkick = &g_duelCurriculumLessons[i];
+		if (g_duelCurriculumLessons[i].format == DUEL_CURRICULUM_TWO_VALUES_REVERSED)
+			drain = &g_duelCurriculumLessons[i];
 	}
-	BOOST_REQUIRE(pair && ptk);
+	BOOST_REQUIRE(pair && flipkick && drain);
 	inputs.validActionCosts = (1u << DUEL_CURRICULUM_PULL) | (1u << DUEL_CURRICULUM_THROW);
 	inputs.actionCost[DUEL_CURRICULUM_PULL] = 20;
 	inputs.actionCost[DUEL_CURRICULUM_THROW] = 20;
@@ -132,13 +136,19 @@ BOOST_AUTO_TEST_CASE(combo_examples_require_live_components_and_show_base_math)
 	BOOST_REQUIRE(G_DuelCurriculumRender(pair, &inputs, message, sizeof(message)));
 	BOOST_CHECK(withoutColors(message).find("40 FP") != std::string::npos);
 	BOOST_CHECK(withoutColors(message).find("30 base") != std::string::npos);
-	BOOST_CHECK(!G_DuelCurriculumRender(ptk, &inputs, message, sizeof(message)));
+	BOOST_CHECK(!G_DuelCurriculumRender(flipkick, &inputs, message, sizeof(message)));
 	inputs.validValues |= 1u << DUEL_VALUE_FLIPKICK_BASE_DAMAGE;
 	inputs.values[DUEL_VALUE_FLIPKICK_BASE_DAMAGE] = 20;
-	BOOST_REQUIRE(G_DuelCurriculumRender(ptk, &inputs, message, sizeof(message)));
-	BOOST_CHECK(withoutColors(message).find("80 damage") != std::string::npos);
+	BOOST_REQUIRE(G_DuelCurriculumRender(flipkick, &inputs, message, sizeof(message)));
+	BOOST_CHECK(withoutColors(message).find("20 base damage") != std::string::npos);
 	inputs.values[DUEL_VALUE_FLIPKICK_BASE_DAMAGE] = -1;
-	BOOST_CHECK(!G_DuelCurriculumRender(ptk, &inputs, message, sizeof(message)));
+	BOOST_CHECK(!G_DuelCurriculumRender(flipkick, &inputs, message, sizeof(message)));
+	inputs.values[DUEL_VALUE_DRAIN_SHOT_COST] = 5;
+	inputs.values[DUEL_VALUE_DRAIN_SHOT_MS] = 50;
+	inputs.validValues |= (1u << DUEL_VALUE_DRAIN_SHOT_COST) | (1u << DUEL_VALUE_DRAIN_SHOT_MS);
+	BOOST_REQUIRE(G_DuelCurriculumRender(drain, &inputs, message, sizeof(message)));
+	BOOST_CHECK(withoutColors(message).find("every 50 ms in 5-FP ticks") != std::string::npos);
+	BOOST_CHECK(std::string(message).find("^7") == 0);
 }
 
 BOOST_AUTO_TEST_CASE(all_required_powers_and_levels_are_checked)
@@ -164,6 +174,48 @@ BOOST_AUTO_TEST_CASE(all_required_powers_and_levels_are_checked)
 	BOOST_CHECK(G_DuelCurriculumAllowed(&lesson, 1, both, levels));
 	lesson.requiredPowers = 0;
 	BOOST_CHECK(!G_DuelCurriculumAllowed(&lesson, 1, both, NULL));
+}
+
+BOOST_AUTO_TEST_CASE(saber_only_batches_exclude_force_dependent_lessons)
+{
+	unsigned char seen[DUEL_CURRICULUM_COUNT] = {};
+	int powerLevels[DUEL_CURRICULUM_POWER_COUNT] = {};
+	char messages[1][150];
+	int indices[1];
+	int i, count, selected = 0, forceOnly = -1;
+	duel_curriculum_inputs_t inputs = {};
+	inputs.validMinimums = (1u << DUEL_CURRICULUM_POWER_COUNT) - 1;
+	inputs.validActionCosts = inputs.validMinimums;
+	inputs.validValues = (1u << DUEL_CURRICULUM_VALUE_COUNT) - 1;
+	for (i = 0; i < DUEL_CURRICULUM_POWER_COUNT; ++i)
+		inputs.minimumFP[i] = inputs.actionCost[i] = 999;
+	for (i = 0; i < DUEL_CURRICULUM_VALUE_COUNT; ++i)
+		inputs.values[i] = 999;
+
+	for (i = 0; i < (int)DUEL_CURRICULUM_COUNT; ++i)
+	{
+		const duel_curriculum_lesson_t *lesson = &g_duelCurriculumLessons[i];
+		count = G_DuelCurriculumUnheardBatchForMode(i, i + 1, lesson->advanced, 0,
+			seen, 0, powerLevels, &inputs, messages, indices, 1);
+		if (lesson->fullForce)
+		{
+			if (forceOnly < 0)
+				forceOnly = i;
+			BOOST_CHECK_EQUAL(count, 0);
+			continue;
+		}
+		if (!count)
+			continue;
+		++selected;
+		BOOST_CHECK_EQUAL(indices[0], i);
+		BOOST_CHECK_EQUAL(lesson->requiredPowers, 0u);
+		BOOST_CHECK(G_DuelCurriculumAllowed(lesson, 0, 0, powerLevels));
+		BOOST_CHECK(messages[0][0] != '\0');
+	}
+	BOOST_CHECK_GT(selected, 0);
+	BOOST_REQUIRE_GE(forceOnly, 0);
+	BOOST_CHECK(!G_DuelCurriculumAllowed(&g_duelCurriculumLessons[forceOnly],
+		0, 0, powerLevels));
 }
 
 BOOST_AUTO_TEST_CASE(live_minimum_rendering_requires_valid_input_and_buffer)
@@ -255,13 +307,8 @@ BOOST_AUTO_TEST_CASE(selection_introduces_then_mixes_eligible_renderable_tiers)
 		BOOST_CHECK(output[0]);
 	}
 	BOOST_REQUIRE_EQUAL(G_DuelCurriculumSelect(22, 1, ~0u, levels, &inputs, output, sizeof(output)), 22);
-	BOOST_CHECK(withoutColors(output).find("cost 50 FP") != std::string::npos);
-	BOOST_CHECK(withoutColors(output).find("heal up to 40 HP") != std::string::npos);
-	BOOST_CHECK(withoutColors(output).find("remove up to 40 enemy FP") != std::string::npos);
-	inputs.validValues &= ~(1u << DUEL_VALUE_DRAIN_TARGET_LOSS);
-	BOOST_CHECK(!G_DuelCurriculumRender(&g_duelCurriculumLessons[22], &inputs, output, sizeof(output)));
-	BOOST_CHECK_EQUAL(G_DuelCurriculumSelect(22, 1, ~0u, levels, &inputs, output, sizeof(output)), 23);
-	BOOST_CHECK_EQUAL(G_DuelCurriculumSelect(3, 1, 0, levels, &inputs, output, sizeof(output)), 11);
+	BOOST_CHECK(withoutColors(output).find("Flipkick deals 4 base damage") == 0);
+	BOOST_CHECK_EQUAL(G_DuelCurriculumSelect(3, 1, 0, levels, &inputs, output, sizeof(output)), 3);
 	char shortOutput[2];
 	BOOST_CHECK_EQUAL(G_DuelCurriculumSelect(0, 0, 0, NULL, NULL, shortOutput, sizeof(shortOutput)), -1);
 	BOOST_CHECK_EQUAL(shortOutput[0], '\0');
@@ -286,28 +333,29 @@ BOOST_AUTO_TEST_CASE(beginner_selection_does_not_wrap_or_repeat)
 
 BOOST_AUTO_TEST_CASE(introduction_batches_stay_within_a_topic_and_skip_unavailable_lessons)
 {
-	int levels[DUEL_CURRICULUM_POWER_COUNT] = {};
+	int levels[DUEL_CURRICULUM_POWER_COUNT];
 	duel_curriculum_inputs_t inputs = {};
 	char messages[3][150];
 	int indices[3];
-	int count = G_DuelCurriculumIntroBatch(0, 0, levels, &inputs, messages, indices, 3);
-	BOOST_REQUIRE_EQUAL(count, 2);
-	BOOST_CHECK_EQUAL(indices[count - 1], 1);
+	std::fill(levels, levels + DUEL_CURRICULUM_POWER_COUNT, 3);
+	inputs.validActionCosts = (1u << DUEL_CURRICULUM_POWER_COUNT) - 1;
+	for (int i = 0; i < DUEL_CURRICULUM_POWER_COUNT; ++i)
+		inputs.actionCost[i] = 20;
+	int count = G_DuelCurriculumIntroBatch(0, ~0u, levels, &inputs, messages, indices, 3);
+	BOOST_REQUIRE_EQUAL(count, 3);
+	BOOST_CHECK_EQUAL(indices[count - 1], 2);
 	BOOST_CHECK(messages[0][0]);
 	BOOST_CHECK(messages[1][0]);
-	count = G_DuelCurriculumIntroBatch(2, 0, levels, &inputs, messages, indices, 3);
+	count = G_DuelCurriculumIntroBatch(3, ~0u, levels, &inputs, messages, indices, 3);
 	BOOST_REQUIRE_EQUAL(count, 3);
-	BOOST_CHECK_EQUAL(indices[count - 1], 14);
-	for (int i = 0; i < count; ++i)
-		BOOST_CHECK(std::string(messages[i]).find("flip") != std::string::npos);
-	int resume = indices[0] + 1;
-	count = G_DuelCurriculumIntroBatch(resume, 0, levels, &inputs, messages, indices, 3);
-	BOOST_REQUIRE_EQUAL(count, 2);
-	BOOST_CHECK_EQUAL(indices[0], resume);
-	count = G_DuelCurriculumIntroBatch(27, 0, levels, &inputs, messages, indices, 3);
+	BOOST_CHECK_EQUAL(indices[count - 1], 5);
+	count = G_DuelCurriculumIntroBatch(6, ~0u, levels, &inputs, messages, indices, 3);
+	BOOST_REQUIRE_EQUAL(count, 3);
+	BOOST_CHECK_EQUAL(indices[0], 6);
+	count = G_DuelCurriculumIntroBatch(27, ~0u, levels, &inputs, messages, indices, 3);
 	BOOST_REQUIRE_EQUAL(count, 1);
 	BOOST_CHECK_EQUAL(indices[count - 1], 27);
-	BOOST_CHECK_EQUAL(G_DuelCurriculumIntroBatch(28, 0, levels, &inputs, messages, indices, 3), 0);
+	BOOST_CHECK_EQUAL(G_DuelCurriculumIntroBatch(28, ~0u, levels, &inputs, messages, indices, 3), 0);
 }
 
 BOOST_AUTO_TEST_CASE(basic_batches_follow_adjacent_lessons_with_the_same_power)
@@ -316,13 +364,16 @@ BOOST_AUTO_TEST_CASE(basic_batches_follow_adjacent_lessons_with_the_same_power)
 	duel_curriculum_inputs_t inputs = {};
 	char messages[5][150];
 	int indices[5];
-	levels[DUEL_CURRICULUM_HEAL] = 3;
-	int count = G_DuelCurriculumBasicBatch(31, 1u << DUEL_CURRICULUM_HEAL,
+	levels[DUEL_CURRICULUM_PULL] = 3;
+	inputs.validActionCosts = 1u << DUEL_CURRICULUM_PULL;
+	inputs.actionCost[DUEL_CURRICULUM_PULL] = 20;
+	int count = G_DuelCurriculumBasicBatch(31, 1u << DUEL_CURRICULUM_PULL,
 		levels, &inputs, messages, indices, 5);
-	BOOST_REQUIRE_EQUAL(count, 4);
-	BOOST_CHECK_EQUAL(indices[count - 1], 34);
+	BOOST_REQUIRE_EQUAL(count, 5);
+	BOOST_CHECK_EQUAL(indices[count - 1], 35);
 	for (int i = 0; i < count; ++i)
-		BOOST_CHECK(std::string(messages[i]).find("Heal") != std::string::npos);
+		BOOST_CHECK(std::string(messages[i]).find("pull") != std::string::npos ||
+			std::string(messages[i]).find("Pull") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(unheard_lessons_resume_after_availability_changes_and_do_not_wrap)
@@ -338,20 +389,21 @@ BOOST_AUTO_TEST_CASE(unheard_lessons_resume_after_availability_changes_and_do_no
 	seen[DUEL_CURRICULUM_COUNT - 1] = 0;
 	int count = G_DuelCurriculumUnheardBatch(0, DUEL_CURRICULUM_INTRO_COUNT, 0,
 		seen, 0, levels, &inputs, messages, indices, 5);
-	BOOST_REQUIRE_EQUAL(count, 2);
-	seen[indices[0]] = seen[indices[1]] = 1;
+	BOOST_REQUIRE_EQUAL(count, 5);
+	for (int i = 0; i < count; ++i) seen[indices[i]] = 1;
 	BOOST_CHECK(G_DuelCurriculumStartedBasics(seen));
 	count = G_DuelCurriculumUnheardBatch(0, DUEL_CURRICULUM_INTRO_COUNT, 0,
 		seen, 0, levels, &inputs, messages, indices, 5);
 	BOOST_REQUIRE_GT(count, 0);
-	BOOST_CHECK_GT(indices[0], 2);
+	BOOST_CHECK_EQUAL(indices[0], 5);
 	for (int i = 0; i < count; ++i) seen[indices[i]] = 1;
 	levels[DUEL_CURRICULUM_PUSH] = levels[DUEL_CURRICULUM_PULL] = 3;
 	inputs.validActionCosts = (1u << DUEL_CURRICULUM_PUSH) | (1u << DUEL_CURRICULUM_PULL);
+	inputs.actionCost[DUEL_CURRICULUM_PUSH] = inputs.actionCost[DUEL_CURRICULUM_PULL] = 20;
 	count = G_DuelCurriculumUnheardBatch(0, DUEL_CURRICULUM_INTRO_COUNT, 0,
 		seen, ~0u, levels, &inputs, messages, indices, 5);
 	BOOST_REQUIRE_GT(count, 0);
-	BOOST_CHECK_EQUAL(indices[0], 2);
+	BOOST_CHECK_EQUAL(indices[0], 6);
 	memset(seen, 1, sizeof(seen));
 	BOOST_CHECK_EQUAL(G_DuelCurriculumUnheardBatch(0, DUEL_CURRICULUM_COUNT, 1,
 		seen, ~0u, levels, &inputs, messages, indices, 5), 0);

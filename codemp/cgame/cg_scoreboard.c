@@ -201,7 +201,7 @@ static void CG_DrawClientScore( int y, score_t *score, float *color, float fade,
 		
 		if (JVM_IsCTFMode(cgs.gametype))
 		{
-			if (ci->botSkill != -1)
+			if (ci->botSkill != -1 && score->ping == 0)
 				CG_Text_Paint(SB_SCORELINE_X + 0.80 * SB_SCORELINE_WIDTH, y, 1.0f * scale, colorWhite, "BOT", 0, 0, ITEM_TEXTSTYLE_OUTLINED, FONT_SMALL);
 			else
 				CG_Text_Paint(SB_SCORELINE_X + 0.80 * SB_SCORELINE_WIDTH, y, 1.0f * scale, colorWhite, va("%i", score->ping),0, 0, ITEM_TEXTSTYLE_OUTLINED, FONT_SMALL);	
@@ -209,7 +209,7 @@ static void CG_DrawClientScore( int y, score_t *score, float *color, float fade,
 		}
 		else
 		{
-			if ( ci->botSkill != -1 )
+			if ( ci->botSkill != -1 && score->ping == 0 )
 				CG_Text_Paint(SB_PING_X, y, 1.0f * scale, colorWhite, "BOT", 0, 0, ITEM_TEXTSTYLE_OUTLINED, FONT_SMALL);
 			else
 				CG_Text_Paint(SB_PING_X, y, 1.0f * scale, colorWhite, va("%i", score->ping),0, 0, ITEM_TEXTSTYLE_OUTLINED, FONT_SMALL);

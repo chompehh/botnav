@@ -28,6 +28,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "g_spawnpoint.h"
 #include "bg_saga.h"
 #include "../qcommon/vstr_shortcut.h"
+#include "../qcommon/q_fakeclients.h"
 
 #include "ui/menudef.h"			// for the voice chats
 
@@ -88,7 +89,7 @@ void DeathmatchScoreboardMessage( gentity_t *ent ) {
 			ping = cl->ps.ping < 999 ? cl->ps.ping : 999;
 
 			if (g_fakeClients.integer && (g_entities[cl - level.clients].r.svFlags & SVF_BOT))
-				ping = Q_irand(25, 40);
+				ping = BotFakeClientPing(1, bot_delay.integer);
 		}
 
 		if( cl->accuracy_shots ) {

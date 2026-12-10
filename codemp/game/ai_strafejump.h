@@ -1244,6 +1244,14 @@ static inline float BotSFJ_EscapeStartDistance(float minStrafe)
 	return minStrafe < BOT_SFJ_ESCAPE_MIN_DISTANCE ? minStrafe : BOT_SFJ_ESCAPE_MIN_DISTANCE;
 }
 
+static inline float BotSFJ_EscapingPursuitStartDistance(float minStrafe,
+	float aggression, int advantage)
+{
+	if (advantage && aggression > 0.0f)
+		minStrafe = BotSFJ_EscapeStartDistance(minStrafe);
+	return BotSFJ_PursuitStartDistance(minStrafe, aggression, advantage);
+}
+
 static inline int BotSFJ_CanOwnInput(int enabled, int freshIntent, int eligible,
 	bot_sfj_phase_t phase)
 {
@@ -4196,6 +4204,14 @@ static inline int BotSFJ_VerticalWallRunPriority(int retreat, int routeConnectio
 static inline int BotNav_DuelRouteCombatTravel(int ffaDuelMode, int combatTravel)
 {
 	return ffaDuelMode ? 0 : combatTravel;
+}
+
+static inline int BotNav_SaberOnlyFallbackEnabled(int ffaDuelMode, int saberWeapon,
+	int flipkickEnabled, unsigned int knownPowers, unsigned int disabledPowers,
+	unsigned int offensivePowers)
+{
+	return ffaDuelMode && saberWeapon && !flipkickEnabled &&
+		!(knownPowers & ~disabledPowers & offensivePowers);
 }
 
 static inline int BotSFJ_CarrierWaits(int carrying, int ownUnsafe, float baseDistance,
