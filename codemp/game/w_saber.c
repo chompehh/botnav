@@ -3532,7 +3532,8 @@ void WP_SaberDamageAdd( int trVictimEntityNum, vec3_t trDmgDir, vec3_t trDmgSpot
 
 		for ( i = 0; i < numVictims; i++ )
 		{
-			if ( victimEntityNum[i] == trVictimEntityNum )
+			if ( victimEntityNum[i] == trVictimEntityNum &&
+				!((saberKnockbackFlags[i] ^ knockBackFlags) & DAMAGE_JVM_SABER_THROW) )
 			{//already hit this guy before
 				curVictim = i;
 				break;
@@ -4916,6 +4917,11 @@ static QINLINE qboolean CheckSaberDamage(gentity_t *self, int rSaberNum, int rBl
 				}
 			}
 
+			if (rSaberNum == 0 && self->client->ps.saberInFlight &&
+				JVM_IsMode(level.gametype) &&
+				JVM_ReplicatedClass(self->client->ps.stats[STAT_RESTRICTIONS]) == JVM_TANK &&
+				jedi_saberthrowdamagescale.value != jedi_saberdamagescale.value)
+				knockbackFlags |= DAMAGE_JVM_SABER_THROW;
 			if (jk2Damage && dmg > SABER_NONATTACK_DAMAGE)
 			{ //clear out any damage flags that would prevent saber knockback
 				knockbackFlags &= ~(DAMAGE_NO_KNOCKBACK|DAMAGE_SABER_KNOCKBACK1|DAMAGE_SABER_KNOCKBACK2|DAMAGE_SABER_KNOCKBACK1|DAMAGE_SABER_KNOCKBACK2_B2);
@@ -6209,7 +6215,7 @@ static QINLINE qboolean CheckThrownSaberDamaged(gentity_t *saberent, gentity_t *
 				else
 				{ //a good hit
 					vec3_t dir;
-					int dflags = 0;
+					int dflags = DAMAGE_JVM_SABER_THROW;
 
 					VectorSubtract(tr.endpos, saberent->r.currentOrigin, dir);
 					VectorNormalize(dir);
@@ -6298,7 +6304,7 @@ static QINLINE qboolean CheckThrownSaberDamaged(gentity_t *saberent, gentity_t *
 			if (tr.fraction == 1 || tr.entityNum == ent->s.number)
 			{
 				vec3_t dir;
-				int dflags = 0;
+				int dflags = DAMAGE_JVM_SABER_THROW;
 
 				VectorSubtract(tr.endpos, entOrigin, dir);
 				VectorNormalize(dir);

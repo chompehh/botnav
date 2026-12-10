@@ -52,4 +52,28 @@ static inline int G_ArcadeRoundAbandoned(int roundStartTime, int participants)
 	return roundStartTime > 0 && participants <= 0;
 }
 
+static inline int G_ArcadeJoinCountdown(int now, int startTime)
+{
+	int remaining = startTime - now;
+	return remaining > 0 && remaining <= 5000 ? (remaining + 999) / 1000 : 0;
+}
+
+static inline void G_ArcadeGuestName(const char *input, char *output, int size)
+{
+	int i = 0;
+	if (!output || size <= 0)
+		return;
+	if (!input)
+		input = "";
+	while (*input && i < size - 1 && i < 15)
+	{
+		unsigned char c = (unsigned char)*input++;
+		if (c >= 32 && c < 127)
+			output[i++] = (c == '-' || c == '"' || c == '\\' || c == ';') ? '_' : c;
+	}
+	output[i] = '\0';
+	if (!i && size > 1)
+		snprintf(output, size, "Guest");
+}
+
 #endif

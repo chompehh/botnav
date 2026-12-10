@@ -3410,9 +3410,22 @@ static inline int BotSFJ_DebugTextTone(const char *text, int fallback)
  */
 #define BOT_SFJ_TRUSTED_COLLISIONS 3
 
+/* A soak measures the actual landing or timeout instead of guessing from motion. */
+static inline int BotSFJ_SoakDefersHopFailure(int soakState, int route, int launched)
+{
+	return soakState == 2 && route > 0 && launched;
+}
+
 static inline int BotSFJ_CollisionEndsRoute(int trusted, int collisions)
 {
 	return collisions >= (trusted ? BOT_SFJ_TRUSTED_COLLISIONS : 1);
+}
+
+static inline int BotSFJ_WallContactFailsHop(int soakState, int route, int launched,
+	int trusted, int collisions, int sideWallRun)
+{
+	return !BotSFJ_SoakDefersHopFailure(soakState, route, launched) &&
+		(sideWallRun || BotSFJ_CollisionEndsRoute(trusted, collisions));
 }
 
 /*

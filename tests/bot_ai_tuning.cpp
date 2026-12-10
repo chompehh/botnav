@@ -3154,7 +3154,8 @@ BOOST_AUTO_TEST_CASE( saber_throw_phase_uses_target_facing_and_engine_cadence )
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_BYPASS, 500, 100, 24.0f ), NEWBOTAI_THROW_BYPASS );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_BYPASS, 500, 100, 0.0f ), NEWBOTAI_THROW_REAR );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_REAR, 500, 100, -49.0f ), NEWBOTAI_THROW_REAR );
-	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_REAR, 500, 100, -97.0f ), NEWBOTAI_THROW_CUT_THROUGH );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_REAR, 500, 100, -72.0f ), NEWBOTAI_THROW_REAR );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_REAR, 500, 100, -73.0f ), NEWBOTAI_THROW_CUT_THROUGH );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_REAR, NEWBOTAI_THROW_REAR_MAX_MS, 100, 0.0f ), NEWBOTAI_THROW_CUT_THROUGH );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_RECALL, 500, 100, -100.0f ), NEWBOTAI_THROW_RECALL );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowNextPhase( NEWBOTAI_THROW_LAUNCH, 500, 0, -100.0f ), NEWBOTAI_THROW_LAUNCH );
@@ -6339,6 +6340,29 @@ BOOST_AUTO_TEST_CASE( trusted_human_routes_survive_a_single_setback )
 	/* Trust halves the time spent off course, so a brief wobble no longer aborts. */
 	BOOST_CHECK( BotSFJ_ReplayOffCourseTrusted(1000.0f, 400, 1, 1) <=
 		BotSFJ_ReplayOffCourseTrusted(1000.0f, 400, 1, 0) );
+}
+
+BOOST_AUTO_TEST_CASE( soak_wall_contacts_wait_for_landing_or_stall )
+{
+	const float from[3] = { 0.0f, 0.0f, 0.0f };
+	const float node[3] = { 500.0f, 0.0f, 0.0f };
+	const float landing[3] = { 490.0f, 10.0f, 0.0f };
+	const int wallFailure = BotSFJ_WallContactFailsHop(2, 1, 1, 0, 3, 0);
+	const int sideWallFailure = BotSFJ_WallContactFailsHop(2, 1, 1, 0, 0, 1);
+
+	BOOST_CHECK(!wallFailure);
+	BOOST_CHECK(!sideWallFailure);
+	BOOST_CHECK(BotSFJ_SoakDefersHopFailure(2, 1, 1));
+	BOOST_CHECK(!BotSFJ_SoakDefersHopFailure(0, 1, 1));
+	BOOST_CHECK(!BotSFJ_SoakDefersHopFailure(2, 1, 0));
+	BOOST_CHECK(BotSFJ_TrackNodePassed(landing, from, node, 1, 48.0f, 48.0f));
+	BOOST_CHECK(!BotSFJ_RouteFailureCounts(0, 0, wallFailure, sideWallFailure));
+	BOOST_CHECK(BotSFJ_RouteFailureCounts(0, 1, wallFailure, sideWallFailure));
+	BOOST_CHECK(BotSFJ_WallContactFailsHop(0, 1, 1, 0, 1, 0));
+	BOOST_CHECK(BotSFJ_WallContactFailsHop(0, 1, 1, 1, 0, 1));
+	BOOST_CHECK(!BotSFJ_WallContactFailsHop(0, 1, 1, 1, 1, 0));
+	BOOST_CHECK(BotSFJ_WallContactFailsHop(2, 0, 1, 0, 1, 0));
+	BOOST_CHECK(BotSFJ_WallContactFailsHop(2, 1, 0, 0, 1, 0));
 }
 
 BOOST_AUTO_TEST_CASE( route_start_approach_settles_on_the_exact_spot )

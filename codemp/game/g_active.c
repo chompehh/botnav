@@ -3492,7 +3492,9 @@ qboolean CanGrapple( gentity_t *ent ) {
 		return qfalse;
 	if (JVM_IsMode(level.gametype) &&
 		(JVM_ReplicatedClass(ent->client->ps.stats[STAT_RESTRICTIONS]) == JVM_JEDI ||
-		 !merc_grapple.integer || ent->client->ps.fd.forcePower <= 0 || ent->health <= 0 ||
+		 !(JVM_ReplicatedClass(ent->client->ps.stats[STAT_RESTRICTIONS]) == JVM_TANK ?
+			jedi_grapple.integer : merc_grapple.integer) ||
+		 ent->client->ps.fd.forcePower <= 0 || ent->health <= 0 ||
 		 ent->client->sess.sessionTeam == TEAM_SPECTATOR))
 		return qfalse;
 	if (!JVM_IsMode(level.gametype) && !g_allowGrapple.integer && !ent->client->sess.raceMode)
@@ -5257,11 +5259,14 @@ void ClientThink_real( gentity_t *ent ) {
 		if (JVM_IsMode(level.gametype)) {
 			if (client->hook) {
 				int elapsed = client->jvmGrappleTime ? level.time - client->jvmGrappleTime : 0;
+				int isTank = JVM_ReplicatedClass(client->ps.stats[STAT_RESTRICTIONS]) == JVM_TANK;
+				int regenTime = isTank && jedi_forceregentime.integer >= 0 ?
+					jedi_forceregentime.integer : isTank ? g_forceRegenTime.integer : g_mercforceregentime.integer;
 				client->ps.fd.forcePower -= JVM_GrappleDrain(&client->jvmGrappleFraction,
-					elapsed, merc_grappleFPscale.value);
+					elapsed, isTank ? jedi_grappleFPscale.value : merc_grappleFPscale.value);
 				if (client->ps.fd.forcePower < 0)
 					client->ps.fd.forcePower = 0;
-				client->ps.fd.forcePowerRegenDebounceTime = level.time + Q_max(g_mercforceregentime.integer, 1);
+				client->ps.fd.forcePowerRegenDebounceTime = level.time + Q_max(regenTime, 1);
 				if (!CanGrapple(ent) || !(pmove.cmd.buttons & BUTTON_GRAPPLE)) {
 					Weapon_HookFree(client->hook);
 					client->hookHasBeenFired = qfalse;

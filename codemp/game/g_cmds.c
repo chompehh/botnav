@@ -1531,7 +1531,7 @@ void SetTeam( gentity_t *ent, char *s, qboolean forcedToJoin ) {//JAPRO - Modifi
 		client->sess.spectatorState = SPECTATOR_FREE;
 		client->sess.spectatorClient = 0;
 
-		if (level.arcadeRoundStartTime > 0 || level.arcadeGameOverTime || level.arcadeRoundQueuedStart)
+		if (level.arcadeRoundStartTime > 0 || level.arcadeGameOverTime)
 		{
 			trap->SendServerCommand(ent-g_entities, "print \"Arcade: you will join next round.\n\"");
 		}

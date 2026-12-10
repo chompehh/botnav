@@ -103,6 +103,12 @@ static inline int JVM_PassiveAbsorb(int gametype, int playerClass, int enabled,
 		(powerLevel > 3 ? powerLevel - 3 : 0) : -1;
 }
 
+static inline int JVM_TankAbsorbStun(int gametype, int playerClass, int enabled,
+	int absorbType, int absorbedLevel) {
+	return JVM_IsMode(gametype) && playerClass == JVM_TANK && enabled &&
+		absorbType == 2 && absorbedLevel == 0;
+}
+
 static inline int JVM_FlipkickSetting(int restrictions, int configured) {
 	if ((restrictions & JVM_ACTIVE) && JVM_ReplicatedClass(restrictions) == JVM_MERC)
 		return (restrictions & JVM_FLIPKICK) ? 2 : 0;
@@ -344,8 +350,23 @@ static inline float JVM_DamageScale(int targetClass, int attackerClass,
 	return scale;
 }
 
-static inline float JVM_GripkickReduction(int targetClass, float jediReduction, float mercReduction) {
-	return targetClass == JVM_MERC ? mercReduction : jediReduction;
+static inline float JVM_ClassDamageScale(int targetClass, int attackerClass,
+	float mercTaken, float mercOutput) {
+	float scale = targetClass == JVM_MERC ? JVM_ClampScale(mercTaken, 10.0f) : 1.0f;
+	if (attackerClass == JVM_MERC)
+		scale *= JVM_ClampScale(mercOutput, 10.0f);
+	return scale;
+}
+
+static inline float JVM_TankSaberScale(int saberOnlyDuel, int thrown,
+	float saberScale, float throwScale) {
+	return saberOnlyDuel ? 1.0f : thrown ? throwScale : saberScale;
+}
+
+static inline float JVM_GripkickReduction(int targetClass, float jediReduction, float mercReduction,
+	float tankReduction) {
+	return targetClass == JVM_MERC ? mercReduction :
+		targetClass == JVM_TANK ? tankReduction : jediReduction;
 }
 
 /* merc_nerfdrain: fraction (0-1) of Force Drain health gain removed when the drained

@@ -124,6 +124,19 @@ BOOST_AUTO_TEST_CASE(arcade_abandoned_round_does_not_wait_for_bots)
 	BOOST_CHECK(!G_ArcadeRoundAbandoned(100, 1));
 }
 
+BOOST_AUTO_TEST_CASE(arcade_join_countdown_and_guest_names)
+{
+	BOOST_CHECK_EQUAL(G_ArcadeJoinCountdown(2000, 9000), 0);
+	BOOST_CHECK_EQUAL(G_ArcadeJoinCountdown(4000, 9000), 5);
+	BOOST_CHECK_EQUAL(G_ArcadeJoinCountdown(8999, 9000), 1);
+	BOOST_CHECK_EQUAL(G_ArcadeJoinCountdown(9000, 9000), 0);
+	char guest[32];
+	G_ArcadeGuestName("guest-\"\\;123456789012345", guest, sizeof(guest));
+	BOOST_CHECK_EQUAL(guest, "guest____123456");
+	G_ArcadeGuestName("", guest, sizeof(guest));
+	BOOST_CHECK_EQUAL(guest, "Guest");
+}
+
 BOOST_AUTO_TEST_CASE(mode_ids_and_team_semantics)
 {
 	BOOST_CHECK_EQUAL(GT_CTF, 8);
@@ -471,9 +484,9 @@ BOOST_AUTO_TEST_CASE(passive_absorb_is_limited_to_tank_push_pull_grip)
 
 BOOST_AUTO_TEST_CASE(jedi_and_merc_gripkick_reductions_are_independent_inputs)
 {
-	BOOST_CHECK_EQUAL(JVM_GripkickReduction(JVM_TANK, .25f, .75f), .25f);
-	BOOST_CHECK_EQUAL(JVM_GripkickReduction(JVM_JEDI, .25f, .75f), .25f);
-	BOOST_CHECK_EQUAL(JVM_GripkickReduction(JVM_MERC, .25f, .75f), .75f);
+	BOOST_CHECK_EQUAL(JVM_GripkickReduction(JVM_TANK, .25f, .75f, .5f), .5f);
+	BOOST_CHECK_EQUAL(JVM_GripkickReduction(JVM_JEDI, .25f, .75f, .5f), .25f);
+	BOOST_CHECK_EQUAL(JVM_GripkickReduction(JVM_MERC, .25f, .75f, .5f), .75f);
 	BOOST_CHECK_EQUAL(JVM_DrainHealthGain(JVM_MERC, 10, .5f), 5);
 	BOOST_CHECK_EQUAL(JVM_DrainHealthGain(JVM_MERC, 10, 0.0f), 10);
 	BOOST_CHECK_EQUAL(JVM_DrainHealthGain(JVM_MERC, 10, 2.0f), 0);
@@ -484,6 +497,24 @@ BOOST_AUTO_TEST_CASE(jedi_and_merc_gripkick_reductions_are_independent_inputs)
 	BOOST_CHECK_EQUAL(JVM_DamageScale(JVM_JEDI, JVM_MERC, 0, 0, .5f, 2, 1), 1);
 	BOOST_CHECK_EQUAL(JVM_DamageScale(JVM_TANK, JVM_JEDI, 0, 1, .5f, 2, 1), 0);
 	BOOST_CHECK_CLOSE(JVM_DamageScale(JVM_TANK, JVM_JEDI, 0, 1, .5f, 2, .25f), .375f, .001f);
+}
+
+BOOST_AUTO_TEST_CASE(tank_stun_and_merc_damage_scales_are_class_specific)
+{
+	BOOST_CHECK(JVM_TankAbsorbStun(GT_JOM, JVM_TANK, 1, 2, 0));
+	BOOST_CHECK(!JVM_TankAbsorbStun(GT_JOM, JVM_TANK, 1, 1, 0));
+	BOOST_CHECK(!JVM_TankAbsorbStun(GT_JOM, JVM_TANK, 0, 2, 0));
+	BOOST_CHECK(!JVM_TankAbsorbStun(GT_JOM, JVM_MERC, 1, 2, 0));
+	BOOST_CHECK(!JVM_TankAbsorbStun(GT_FFA, JVM_TANK, 1, 2, 0));
+	BOOST_CHECK(!JVM_TankAbsorbStun(GT_JOM, JVM_TANK, 1, 2, 1));
+	BOOST_CHECK_CLOSE(JVM_ClassDamageScale(JVM_MERC, JVM_TANK, .5f, 2), .5f, .001f);
+	BOOST_CHECK_CLOSE(JVM_ClassDamageScale(JVM_TANK, JVM_MERC, .5f, 2), 2, .001f);
+	BOOST_CHECK_CLOSE(JVM_ClassDamageScale(JVM_MERC, JVM_MERC, .5f, 2), 1, .001f);
+	BOOST_CHECK_EQUAL(JVM_ClassDamageScale(JVM_MERC, JVM_JEDI, -1, 1), 0);
+	BOOST_CHECK_EQUAL(JVM_TankSaberScale(1, 0, 2, 3), 1);
+	BOOST_CHECK_EQUAL(JVM_TankSaberScale(1, 1, 2, 3), 1);
+	BOOST_CHECK_EQUAL(JVM_TankSaberScale(0, 0, 2, 3), 2);
+	BOOST_CHECK_EQUAL(JVM_TankSaberScale(0, 1, 2, 3), 3);
 }
 
 BOOST_AUTO_TEST_CASE(disarm_probability_is_inverse_distance_and_bounded)

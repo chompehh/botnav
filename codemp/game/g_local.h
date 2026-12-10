@@ -1584,6 +1584,7 @@ typedef struct level_locals_s {
 	int			arcadeRoundStartTime;
 	int			arcadeRoundBotsTarget;
 	int			arcadeRoundQueuedStart;
+	int			arcadeJoinCountdown;
 	int			arcadeCleanupRetryTime;
 	int			arcadeCleanupPendingBots;
 	int			arcadeCleanupRetryBudget;
@@ -1773,6 +1774,7 @@ extern int gGAvoidDismember;
 // damage flags
 #define DAMAGE_NORMAL				0x00000000	// No flags set.
 #define DAMAGE_JVM_GRIPKICK			0x00100000
+#define DAMAGE_JVM_SABER_THROW		0x00200000
 #define DAMAGE_RADIUS				0x00000001	// damage was indirect
 #define DAMAGE_NO_ARMOR				0x00000002	// armour does not protect from this damage
 #define DAMAGE_NO_KNOCKBACK			0x00000004	// do not affect velocity, just view angles

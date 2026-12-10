@@ -3876,9 +3876,9 @@ static inline newbotai_throw_phase_t NewBotAI_SaberThrowNextPhase(newbotai_throw
 		return NEWBOTAI_THROW_BYPASS;
 	if (phase == NEWBOTAI_THROW_BYPASS && targetFacingProjection < 24.0f)
 		return NEWBOTAI_THROW_REAR;
-	/* Cut in only once the saber is well behind (REAR aims 128u back), or after
+	/* Cut in once the saber is 72u behind (REAR aims 128u back), or after
 	 * NEWBOTAI_THROW_REAR_MAX_MS so a blocked lane cannot orbit forever. */
-	if (phase == NEWBOTAI_THROW_REAR && (targetFacingProjection < -96.0f ||
+	if (phase == NEWBOTAI_THROW_REAR && (targetFacingProjection < -72.0f ||
 		elapsedMs >= NEWBOTAI_THROW_REAR_MAX_MS))
 		return NEWBOTAI_THROW_CUT_THROUGH;
 	return phase;
