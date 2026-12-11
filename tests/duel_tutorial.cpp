@@ -14,6 +14,12 @@ BOOST_AUTO_TEST_CASE(fake_client_browser_ping_and_limit)
 	BOOST_CHECK_EQUAL(BotFakeClientPing(1, 0), 1);
 	BOOST_CHECK_EQUAL(BotFakeClientPing(1, 125), 125);
 	BOOST_CHECK_EQUAL(BotFakeClientPing(1, 5000), 999);
+	BOOST_CHECK_EQUAL(BotFakeClientPingForSkill(1, 500, 7.0f), 50);
+	BOOST_CHECK_EQUAL(BotFakeClientPingForSkill(1, 500, 8.0f), 30);
+	BOOST_CHECK_EQUAL(BotFakeClientPingForSkill(1, 500, 10.0f), 1);
+	BOOST_CHECK_EQUAL(BotFakeClientPingForSkill(1, 500, 1.0f), 500);
+	BOOST_CHECK_EQUAL(BotFakeClientEffectiveDelay(400, 6.0f), 64);
+	BOOST_CHECK_EQUAL(BotFakeClientEffectiveDelay(5000, 9.0f), 49);
 	BOOST_CHECK(BotFakeClientSlotSelected(2, 0));
 	BOOST_CHECK(BotFakeClientSlotSelected(2, 1));
 	BOOST_CHECK(!BotFakeClientSlotSelected(2, 2));

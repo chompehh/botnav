@@ -126,10 +126,14 @@ BOOST_AUTO_TEST_CASE(arcade_abandoned_round_does_not_wait_for_bots)
 
 BOOST_AUTO_TEST_CASE(arcade_join_countdown_and_guest_names)
 {
-	BOOST_CHECK_EQUAL(G_ArcadeJoinCountdown(2000, 9000), 0);
+	BOOST_CHECK_EQUAL(G_ArcadeJoinCountdown(0, 12000), 0);
 	BOOST_CHECK_EQUAL(G_ArcadeJoinCountdown(4000, 9000), 5);
 	BOOST_CHECK_EQUAL(G_ArcadeJoinCountdown(8999, 9000), 1);
 	BOOST_CHECK_EQUAL(G_ArcadeJoinCountdown(9000, 9000), 0);
+	BOOST_CHECK_EQUAL(G_ArcadeJoinCountdown(0, 10000), 10);
+	BOOST_CHECK_EQUAL(G_ArcadeJoinQueueDelayMs(2, 1), 7000);
+	BOOST_CHECK_EQUAL(G_ArcadeJoinQueueDelayMs(3, 0), 10000);
+	BOOST_CHECK_EQUAL(G_ArcadeJoinQueueDelayMs(4, 2), 14000);
 	char guest[32];
 	G_ArcadeGuestName("guest-\"\\;123456789012345", guest, sizeof(guest));
 	BOOST_CHECK_EQUAL(guest, "guest____123456");

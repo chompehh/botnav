@@ -37,6 +37,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #include "g_local.h"
 #include <limits.h>
+#include "../qcommon/q_fakeclients.h"
 #include "qcommon/q_shared.h"
 #include "botlib/botlib.h"		//bot lib interface
 #include "botlib/be_aas.h"
@@ -798,17 +799,17 @@ static float BotGetAimSpeedFactor(bot_state_t *bs)
 {
 	float level = BotGetAimSpeedLevel();
 
-	if (level <= 0.0f || !bs)
+	if (!bs)
 	{
 		return -1.0f;
 	}
 
-	if (level >= 10.0f)
-	{
+	if (level <= 0.0f)
+		return -1.0f;
+	if (bs->settings.skill >= 8.0f)
 		return 1.0f;
-	}
 
-	return 0.10f + ((level - 1.0f) / 9.0f) * 0.90f;
+	return NewBotAI_AimSpeedCurve(level);
 }
 
 //Keep the aim-speed cap gradual: a moderate setting must not turn a slow bot into an
@@ -12772,6 +12773,58 @@ static qboolean BotSFJ_CombatTravel(const bot_state_t *bs, const playerState_t *
 	}
 }
 
+static qboolean BotNav_TeamFightOutnumbered(bot_state_t *bs, const playerState_t *ps,
+	vec3_t teammateOrigin, qboolean *hasTeammate)
+{
+	int i;
+	int allies = 1;
+	int enemies = 0;
+	float nearestTeammateDistance = 1024.0f;
+	gentity_t *self;
+
+	if (hasTeammate)
+		*hasTeammate = qfalse;
+	if (!bs || !ps || level.gametype != GT_TEAM ||
+		bs->client < 0 || bs->client >= MAX_CLIENTS)
+		return qfalse;
+
+	self = &g_entities[bs->client];
+	for (i = 0; i < level.maxclients; i++)
+	{
+		gentity_t *other = &g_entities[i];
+		vec3_t separation;
+		float distance;
+
+		if (i == bs->client || !other->inuse || !other->client || other->health <= 0 ||
+			other->client->pers.connected != CON_CONNECTED ||
+			other->client->sess.sessionTeam == TEAM_SPECTATOR ||
+			other->client->ps.pm_type == PM_SPECTATOR)
+			continue;
+		VectorSubtract(other->client->ps.origin, ps->origin, separation);
+		separation[2] = 0.0f;
+		distance = VectorLength(separation);
+		if (distance > 1024.0f)
+			continue;
+		if (OnSameTeam(self, other))
+		{
+			allies++;
+			if (distance < nearestTeammateDistance)
+			{
+				nearestTeammateDistance = distance;
+				if (teammateOrigin)
+					VectorCopy(other->client->ps.origin, teammateOrigin);
+				if (hasTeammate)
+					*hasTeammate = qtrue;
+			}
+		}
+		else
+		{
+			enemies++;
+		}
+	}
+	return BotSFJ_TeamFightOutnumbered(allies, enemies) ? qtrue : qfalse;
+}
+
 /*
  * Finish airborne hops safely, but nearby opponents take priority at a landing.
  */
@@ -12790,13 +12843,20 @@ static qboolean BotNav_ShouldHoldCombat(bot_state_t *bs)
 	ps = &client->ps;
 	if (ps->duelInProgress)
 		return qfalse;
+	if (level.gametype == GT_TEAM && bs->sfjRoute && bs->frame_Enemy_Vis &&
+		bs->currentEnemy && BotNav_TeamFightOutnumbered(bs, ps, NULL, NULL))
+		return qtrue;
 	if (g_entities[bs->client].health > 0 && g_newBotAI.integer &&
 		NewBotAI_PassiveDuelMode(BotGetNewBotAITargetMode(), ps->duelInProgress) &&
 		!BotNav_SaberOnlyFallback(bs))
 		return qtrue;
 	if (BotNav_CombatPriority(bs, ps) || BotNav_CarrierWaiting(bs, ps))
 		return qfalse;
-	if (level.gametype == GT_FFA && BotSFJ_CombatTravel(bs, ps))
+	if (level.gametype == GT_FFA && (BotSFJ_CombatTravel(bs, ps) ||
+		(bs->frame_Enemy_Vis && bs->currentEnemy && bs->currentEnemy->health > 0)))
+		return qfalse;
+	if (level.gametype == GT_TEAM && bs->sfjRoute && bs->frame_Enemy_Vis &&
+		bs->currentEnemy && bs->currentEnemy->health > 0)
 		return qfalse;
 	if (BotCombat_GunMoveFire(bs))
 		return qfalse;
@@ -13158,6 +13218,10 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 	qboolean previousCorridorValid;
 	qboolean postKick;
 	qboolean dispositionEscape;
+	qboolean outnumberedFight = qfalse;
+	qboolean hasNearbyTeammate = qfalse;
+	qboolean landingOverride;
+	vec3_t teammateOrigin;
 	qboolean urgentStart;
 	float aggression;
 	bot_sfj_conflict_t conflict;
@@ -13201,7 +13265,10 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 			BotSFJ_YieldToCombat(bs);
 		return;
 	}
-	if ((!postKick && BotNav_CombatPriority(bs, ps)) ||
+	outnumberedFight = level.gametype == GT_TEAM && bs->frame_Enemy_Vis &&
+		bs->currentEnemy && bs->currentEnemy->health > 0 ?
+		BotNav_TeamFightOutnumbered(bs, ps, teammateOrigin, &hasNearbyTeammate) : qfalse;
+	if ((!postKick && !outnumberedFight && BotNav_CombatPriority(bs, ps)) ||
 		(ps->groundEntityNum != ENTITYNUM_NONE && BotNav_CarrierWaiting(bs, ps)))
 	{
 		BotSFJ_DebugReject(bs, "nearby combat or carrier waiting: no new route");
@@ -13209,6 +13276,8 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 		return;
 	}
 	holdCombat = BotNav_ShouldHoldCombat(bs);
+	if (outnumberedFight && bs->frame_Enemy_Vis && bs->currentEnemy)
+		holdCombat = qtrue;
 	routeCommitted = BotSFJ_RouteInputCommitted(bs->sfjRoute,
 		ps->groundEntityNum != ENTITYNUM_NONE, bs->sfjPhase) ? qtrue : qfalse;
 	BotSFJ_DebugGoal(bs, ps);
@@ -13274,8 +13343,28 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 	}
 
 	carryingFlag = BotSFJ_ClientCarriesFlag(g_entities[bs->client].client);
+	landingOverride = postKick || carryingFlag ||
+		bs->runningLikeASissy || bs->runningToEscapeThreat ||
+		bs->combatAction == BOT_COMBAT_ACTION_RETREAT_DEFENSE ||
+		(bs->dispositionDisengageTime > 0 &&
+		 level.time - bs->dispositionDisengageTime <= 300) ||
+		bs->lightRecoveryTarget || NewBotAI_IsRecoveryMovementActive(bs) ||
+		(bs->sfjTravelGoalValid && bs->sfjTravelGoalType != BOT_SFJ_GOAL_ENEMY &&
+		 bs->sfjTravelGoalType != BOT_SFJ_GOAL_ROUTE) ||
+		(bs->sfjTravelGoalClient >= 0 && bs->currentEnemy &&
+		 bs->sfjTravelGoalClient != bs->currentEnemy->s.number);
+	if (ps->groundEntityNum != ENTITYNUM_NONE && bs->currentEnemy &&
+		bs->currentEnemy->client &&
+		BotSFJ_LandingCombatHandoff(1, bs->frame_Enemy_Vis,
+			Distance(ps->origin, bs->currentEnemy->client->ps.origin),
+			BOT_SFJ_NAV_ENEMY_GUARD * 0.5f, landingOverride) &&
+		!outnumberedFight)
+	{
+		BotSFJ_YieldToCombat(bs);
+		return;
+	}
 	VectorClear(toEnemy);
-	if (!holdCombat && bs->currentEnemy && bs->currentEnemy->client)
+	if ((!holdCombat || outnumberedFight) && bs->currentEnemy && bs->currentEnemy->client)
 	{
 		enemyClient = bs->currentEnemy->client;
 		VectorSubtract(enemyClient->ps.origin, ps->origin, toEnemy);
@@ -13294,7 +13383,8 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 		level.time - bs->dispositionDisengageTime <= 300) ? qtrue : qfalse;
 	retreating = (postKick || dispositionEscape ||
 		bs->combatAction == BOT_COMBAT_ACTION_RETREAT_DEFENSE ||
-		bs->runningLikeASissy || bs->runningToEscapeThreat || carryingFlag) ? qtrue : qfalse;
+		bs->runningLikeASissy || bs->runningToEscapeThreat || carryingFlag ||
+		outnumberedFight) ? qtrue : qfalse;
 	if (BotSFJ_DefensiveRouteEscape(aggression, enemyClient != NULL, carryingFlag,
 		enemyDistance, BotSFJ_EscapeStartDistance(minStrafe)))
 		retreating = qtrue;
@@ -13336,6 +13426,16 @@ static void BotSFJ_SelectIntent(bot_state_t *bs)
 		VectorSubtract(bs->sfjTravelGoal, ps->origin, effectiveDirection);
 		effectiveDirection[2] = 0.0f;
 		VectorNormalize(effectiveDirection);
+	}
+	if (outnumberedFight && !routeCommitted)
+	{
+		if (hasNearbyTeammate)
+			VectorSubtract(teammateOrigin, ps->origin, effectiveDirection);
+		else
+			VectorScale(toEnemy, -1.0f, effectiveDirection);
+		effectiveDirection[2] = 0.0f;
+		if (VectorNormalize(effectiveDirection) <= 0.0f)
+			VectorSet(effectiveDirection, 1.0f, 0.0f, 0.0f);
 	}
 
 	/* Outside saber-only play a retreating bot may flee along a recorded route. */
@@ -26758,28 +26858,11 @@ static int BotGetResponseDelayMs(void)
 //fully disabled for level 10.
 static float BotGetExtraPenaltyScaleForSkill(bot_state_t *bs)
 {
-	float skill;
-
 	if (!bs)
 	{
 		return 1.0f;
 	}
-
-	skill = bs->settings.skill;
-	if (skill <= 1.0f)
-	{
-		return 1.0f;
-	}
-	if (skill >= 10.0f)
-	{
-		return 0.0f;
-	}
-	if (skill >= 9.0f)
-	{
-		return 0.1f;
-	}
-
-	return 1.0f / skill;
+	return BotFakeClientResponseDelayScale(bs->settings.skill);
 }
 
 //Uses the existing reflex-scaled response delay behavior as the base, then applies the
@@ -26798,6 +26881,14 @@ static int BotGetReflexScaledResponseDelayMs(bot_state_t *bs)
 	reflexScale = 100.0f / (float)((bs->skills.reflex > 0) ? bs->skills.reflex : 100);
 	delay = (int)((float)delay * reflexScale);
 	delay = (int)((float)delay * BotGetExtraPenaltyScaleForSkill(bs));
+	if (bs->settings.skill >= 7.0f && bs->settings.skill < 9.0f && delay > 50)
+	{
+		delay = 50;
+	}
+	else if (bs->settings.skill >= 9.0f && bs->settings.skill < 10.0f && delay >= 50)
+	{
+		delay = 49;
+	}
 
 	if (delay < 0)
 	{
@@ -27365,7 +27456,15 @@ static float BotGetMistakeBiasChance(bot_state_t *bs)
 //can stop fumbling grip escapes while lower levels keep (or gain) general mistakes.
 static float BotGetGripMistakeBiasChance(bot_state_t *bs)
 {
-	return BotScaleMistakeBiasForSkill(bs, bot_gkmistakebias.value);
+	float chance;
+
+	if (!bs)
+		return 0.0f;
+	chance = BotGetChanceBiasPercent(bot_gkmistakebias.value);
+	if (chance <= 0.0f)
+		return 0.0f;
+	chance *= NewBotAI_GripMistakeScale(bs->settings.skill);
+	return chance > 100.0f ? 100.0f : chance;
 }
 
 // Item 4: the amount of time (ms) mistakebias should keep this bot from correctly
@@ -27394,7 +27493,7 @@ static int NewBotAI_GetGripEscapeDelayMs(bot_state_t *bs)
 	//more and more often, so their escapes skew early without ever losing the chance of
 	//a late one. Level 10 returned 0 above (no mistakes at all).
 	roll = Q_irand(0, maxDelay);
-	if (bs->settings.skill > 5.0f &&
+	if (bs->settings.skill > 5.0f && bs->settings.skill < 7.0f &&
 		Q_irand(1, 100) <= (int)((bs->settings.skill - 5.0f) * 20.0f))
 	{
 		const int secondRoll = Q_irand(0, maxDelay);

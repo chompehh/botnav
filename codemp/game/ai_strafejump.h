@@ -4113,6 +4113,20 @@ static inline int BotNav_RouteCombatHold(int enabled, int recordedRoute, int car
 	return 0;
 }
 
+static inline int BotSFJ_TeamFightOutnumbered(int nearbyAllies, int nearbyEnemies)
+{
+	return nearbyEnemies > nearbyAllies;
+}
+
+static inline int BotSFJ_LandingCombatHandoff(int grounded, int enemyVisible,
+	float enemyDistance, float handoffDistance, int objectiveOverride)
+{
+	return grounded && enemyVisible && !objectiveOverride &&
+		isfinite(enemyDistance) && isfinite(handoffDistance) &&
+		enemyDistance >= 0.0f && handoffDistance >= 0.0f &&
+		enemyDistance <= handoffDistance;
+}
+
 /* ---- Approach pauses ---- */
 /*
  * Before the first hop a transient conflict (a queued attack, a block, a short

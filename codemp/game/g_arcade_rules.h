@@ -55,7 +55,16 @@ static inline int G_ArcadeRoundAbandoned(int roundStartTime, int participants)
 static inline int G_ArcadeJoinCountdown(int now, int startTime)
 {
 	int remaining = startTime - now;
-	return remaining > 0 && remaining <= 5000 ? (remaining + 999) / 1000 : 0;
+	return remaining > 0 && remaining <= 10000 ? (remaining + 999) / 1000 : 0;
+}
+
+static inline int G_ArcadeJoinQueueDelayMs(int connectedHumans, int humanSpectators)
+{
+	int delay = connectedHumans > 2 ? 10000 : 7000;
+
+	if (connectedHumans > 2 && humanSpectators > 0)
+		delay += humanSpectators * 2000;
+	return delay;
 }
 
 static inline void G_ArcadeGuestName(const char *input, char *output, int size)

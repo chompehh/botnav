@@ -465,6 +465,18 @@ static qboolean SV_IsFakeBotClient(int clientNum)
 	return qfalse;
 }
 
+static int SV_FakeClientPing(int clientNum)
+{
+	int delay = Cvar_VariableIntegerValue("bot_delay");
+	float skill = (float)atof(Info_ValueForKey(svs.clients[clientNum].userinfo, "skill"));
+
+	if (!delay)
+		delay = Cvar_VariableIntegerValue("bot_delayresponsetime");
+	if (!delay)
+		delay = Cvar_VariableIntegerValue("bot_responseTimeDelay");
+	return BotFakeClientPingForSkill(1, delay, skill);
+}
+
 /*
 ================
 SVC_Status
@@ -508,10 +520,12 @@ void SVC_Status( const netadr_t *from ) {
 	for (i=0 ; i < sv_maxclients->integer ; i++) {
 		cl = &svs.clients[i];
 		if ( cl->state >= CS_CONNECTED ) {
+			if (cl->netchan.remoteAddress.type == NA_BOT && !SV_IsFakeBotClient(i))
+				continue;
 			ps = SV_GameClientNum( i );
 			ping = cl->ping;
 			if (SV_IsFakeBotClient(i))
-				ping = BotFakeClientPing(1, Cvar_VariableIntegerValue("bot_delay"));
+				ping = SV_FakeClientPing(i);
 			Com_sprintf (player, sizeof(player), "%i %i \"%s\"\n",
 				ps->persistant[PERS_SCORE], ping, cl->name);
 			playerLength = strlen(player);
@@ -564,11 +578,12 @@ void SVC_Info( const netadr_t *from ) {
 	count = humans = 0;
 	for ( i = sv_privateClients->integer ; i < sv_maxclients->integer ; i++ ) {
 		if ( svs.clients[i].state >= CS_CONNECTED ) {
-			count++;
 			if ( svs.clients[i].netchan.remoteAddress.type != NA_BOT ) {
+				count++;
 				humans++;
 			}
 			else if (SV_IsFakeBotClient(i)) {
+				count++;
 				humans++;
 			}
 		}

@@ -180,13 +180,51 @@ static inline float NewBotAI_CombatAimScale(float skill, float aimSpeed)
 	if (skill > 10.0f) skill = 10.0f;
 	if (aimSpeed < 0.0f) aimSpeed = 0.0f;
 	if (aimSpeed > 10.0f) aimSpeed = 10.0f;
+	if (skill >= 8.0f)
+		return 1.0f;
 	skillScale = skill >= 10.0f ? 1.0f : 0.20f + skill * 0.08f;
 	if (aimSpeed > 0.0f)
 	{
-		const float speedScale = 0.20f + aimSpeed * 0.08f;
+		const float t = aimSpeed / 10.0f;
+		const float speedScale = 0.20f + 0.80f * (t + 0.12f * t * (1.0f - t));
 		skillScale = (skillScale + speedScale) * 0.5f;
 	}
 	return skillScale > 1.0f ? 1.0f : skillScale;
+}
+
+static inline float NewBotAI_GripMistakeScale(float skill)
+{
+	float scale;
+
+	if (skill >= 10.0f)
+		return 0.0f;
+	if (skill < 1.0f)
+		skill = 1.0f;
+	if (skill <= 6.0f)
+	{
+		scale = 1.0f + ((5.0f - skill) * 0.08f);
+	}
+	else
+	{
+		scale = 1.0f + ((skill - 7.0f) * 0.10f);
+	}
+	if (scale < 0.6f)
+		scale = 0.6f;
+	else if (scale > 1.2f)
+		scale = 1.2f;
+	return scale;
+}
+
+static inline float NewBotAI_AimSpeedCurve(float level)
+{
+	float t;
+
+	if (level <= 0.0f)
+		return 0.0f;
+	if (level > 10.0f)
+		level = 10.0f;
+	t = (level - 1.0f) / 9.0f;
+	return 0.10f + 0.90f * (t + 0.12f * t * (1.0f - t));
 }
 
 static inline int NewBotAI_PTKReadinessBonus(int force, int aggressionWeight,

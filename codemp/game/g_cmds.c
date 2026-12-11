@@ -89,7 +89,18 @@ void DeathmatchScoreboardMessage( gentity_t *ent ) {
 			ping = cl->ps.ping < 999 ? cl->ps.ping : 999;
 
 			if (g_fakeClients.integer && (g_entities[cl - level.clients].r.svFlags & SVF_BOT))
-				ping = BotFakeClientPing(1, bot_delay.integer);
+			{
+				char userinfo[MAX_INFO_STRING];
+				float skill;
+				int delay = bot_delay.integer;
+				trap->GetUserinfo(cl - level.clients, userinfo, sizeof(userinfo));
+				skill = (float)atof(Info_ValueForKey(userinfo, "skill"));
+				if (!delay)
+					delay = bot_delayresponsetime.integer;
+				if (!delay)
+					delay = bot_responseTimeDelay.integer;
+				ping = BotFakeClientPingForSkill(1, delay, skill);
+			}
 		}
 
 		if( cl->accuracy_shots ) {
