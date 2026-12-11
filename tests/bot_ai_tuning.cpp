@@ -3359,6 +3359,28 @@ BOOST_AUTO_TEST_CASE( saber_idle_footing_responds_to_strafe_controls_without_cha
 	BOOST_CHECK_EQUAL( NewBotAI_SaberRandomStrafeSide(40, 41, 1), 0 );
 }
 
+BOOST_AUTO_TEST_CASE( high_skill_aim_and_grip_mistake_scaling )
+{
+	BOOST_CHECK_LT(NewBotAI_AimSpeedCurve(7.0f), NewBotAI_AimSpeedCurve(8.0f));
+	BOOST_CHECK_LT(NewBotAI_AimSpeedCurve(8.0f), NewBotAI_AimSpeedCurve(10.0f));
+	BOOST_CHECK_EQUAL(NewBotAI_CombatAimScale(8.0f, 1.0f), 1.0f);
+	BOOST_CHECK_EQUAL(NewBotAI_CombatAimScale(9.0f, 0.0f), 1.0f);
+	BOOST_CHECK_LT(NewBotAI_GripMistakeScale(7.0f), NewBotAI_GripMistakeScale(8.0f));
+	BOOST_CHECK_LT(NewBotAI_GripMistakeScale(8.0f), NewBotAI_GripMistakeScale(9.0f));
+	BOOST_CHECK_EQUAL(NewBotAI_GripMistakeScale(10.0f), 0.0f);
+}
+
+BOOST_AUTO_TEST_CASE( strafe_routes_yield_at_landing_and_rejoin_outnumbered_tffa )
+{
+	BOOST_CHECK(BotSFJ_TeamFightOutnumbered(1, 2));
+	BOOST_CHECK(BotSFJ_TeamFightOutnumbered(2, 3));
+	BOOST_CHECK(!BotSFJ_TeamFightOutnumbered(2, 2));
+	BOOST_CHECK(BotSFJ_LandingCombatHandoff(1, 1, 200.0f, 256.0f, 0));
+	BOOST_CHECK(!BotSFJ_LandingCombatHandoff(0, 1, 200.0f, 256.0f, 0));
+	BOOST_CHECK(!BotSFJ_LandingCombatHandoff(1, 1, 200.0f, 256.0f, 1));
+	BOOST_CHECK(!BotSFJ_LandingCombatHandoff(1, 0, 200.0f, 256.0f, 0));
+}
+
 BOOST_AUTO_TEST_CASE( descending_movers_threaten_only_players_beneath_them )
 {
 	const float mins[3] = { 0.0f, 0.0f, 200.0f };

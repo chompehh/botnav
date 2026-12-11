@@ -1182,6 +1182,10 @@ static void G_AddBot( const char *name, float skill, const char *team, int delay
 	}
 	else
 	{
+		if (delay <= 0 && g_fakeClients.integer > 0)
+		{
+			delay = Q_irand(2000, 7000);
+		}
 		if( delay == 0 ) {
 			ClientBegin( clientNum, qfalse );
 			return;

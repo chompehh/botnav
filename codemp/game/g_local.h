@@ -1599,6 +1599,12 @@ typedef struct level_locals_s {
 	int			arcadeLastRoundTimeBonus[MAX_CLIENTS];
 	int			arcadeLastRoundKillBonus[MAX_CLIENTS];
 	int			arcadeLastRoundFlawlessBonus[MAX_CLIENTS];
+	int			arcadeTotalBaseBonus[MAX_CLIENTS];
+	int			arcadeTotalHealthBonus[MAX_CLIENTS];
+	int			arcadeTotalArmorBonus[MAX_CLIENTS];
+	int			arcadeTotalTimeBonus[MAX_CLIENTS];
+	int			arcadeTotalKillBonus[MAX_CLIENTS];
+	int			arcadeTotalFlawlessBonus[MAX_CLIENTS];
 	qboolean	arcadeLastRoundFlawless[MAX_CLIENTS];
 	int			arcadeRoundKills[MAX_CLIENTS];
 	int			arcadeTotalKills[MAX_CLIENTS];

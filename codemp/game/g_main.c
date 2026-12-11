@@ -130,6 +130,7 @@ void G_FindTeams( void ) {
 					e2->targetname = NULL;
 				}
 			}
+
 		}
 	}
 
@@ -209,7 +210,6 @@ void G_CacheMapname( const vmCvar_t *mapname )
 #define ARCADE_BOT_LEVEL_OFFSET 2
 #define ARCADE_PRIMARY_BOT_LEVEL_MIN 3
 #define ARCADE_PRIMARY_BOT_LEVEL_MAX 10
-#define ARCADE_JOIN_QUEUE_DELAY_MS 7000
 #define ARCADE_START_RETRY_DELAY_MS 1000
 #define ARCADE_CLEANUP_RETRY_DELAY_MS 50
 #define ARCADE_CLEANUP_RETRY_BUDGET 20
@@ -316,6 +316,12 @@ void G_ArcadeResetClientRunState(int clientNum)
 	level.arcadeScore[clientNum] = 0;
 	level.arcadeLastRoundScore[clientNum] = 0;
 	G_ArcadeSetLastRoundBonuses(clientNum, 0, 0, 0, 0, 0, 0, qfalse);
+	level.arcadeTotalBaseBonus[clientNum] = 0;
+	level.arcadeTotalHealthBonus[clientNum] = 0;
+	level.arcadeTotalArmorBonus[clientNum] = 0;
+	level.arcadeTotalTimeBonus[clientNum] = 0;
+	level.arcadeTotalKillBonus[clientNum] = 0;
+	level.arcadeTotalFlawlessBonus[clientNum] = 0;
 	level.arcadeRoundKills[clientNum] = 0;
 	level.arcadeTotalKills[clientNum] = 0;
 	level.arcadeEliminated[clientNum] = qfalse;
@@ -424,8 +430,29 @@ static const char *G_ArcadeGetRoundBonusLabel(arcadeRoundBonusType_t bonusType)
 	}
 }
 
-static int G_ArcadeGetLastRoundBonusValue(int clientNum, arcadeRoundBonusType_t bonusType)
+static int G_ArcadeGetBonusValue(int clientNum, arcadeRoundBonusType_t bonusType, qboolean total)
 {
+	if (total)
+	{
+		switch (bonusType)
+		{
+		case ARCADE_BONUS_BASE:
+			return level.arcadeTotalBaseBonus[clientNum];
+		case ARCADE_BONUS_HEALTH:
+			return level.arcadeTotalHealthBonus[clientNum];
+		case ARCADE_BONUS_ARMOR:
+			return level.arcadeTotalArmorBonus[clientNum];
+		case ARCADE_BONUS_TIME:
+			return level.arcadeTotalTimeBonus[clientNum];
+		case ARCADE_BONUS_KILLS:
+			return level.arcadeTotalKillBonus[clientNum];
+		case ARCADE_BONUS_FLAWLESS:
+			return level.arcadeTotalFlawlessBonus[clientNum];
+		default:
+			return 0;
+		}
+	}
+
 	switch (bonusType)
 	{
 	case ARCADE_BONUS_BASE:
@@ -457,7 +484,7 @@ static void G_ArcadeSetLastRoundBonuses(int clientNum, int baseBonus, int health
 	level.arcadeLastRoundFlawless[clientNum] = flawlessVictory;
 }
 
-static void G_ArcadeFormatRoundBreakdown(int clientNum, char *out, int outSize)
+static void G_ArcadeFormatBreakdown(int clientNum, qboolean total, char *out, int outSize)
 {
 	int i;
 	int outIndex = 0;
@@ -472,11 +499,11 @@ static void G_ArcadeFormatRoundBreakdown(int clientNum, char *out, int outSize)
 	for (i = 0; i < ARCADE_BONUS_COUNT; i++)
 	{
 		const arcadeRoundBonusType_t bonusType = (arcadeRoundBonusType_t)i;
-		const int bonusValue = G_ArcadeGetLastRoundBonusValue(clientNum, bonusType);
+		const int bonusValue = G_ArcadeGetBonusValue(clientNum, bonusType, total);
 		char piece[48];
 		int pieceLen;
 
-		if (bonusType == ARCADE_BONUS_FLAWLESS && bonusValue <= 0)
+		if (!total && bonusType == ARCADE_BONUS_FLAWLESS && bonusValue <= 0)
 		{
 			continue;
 		}
@@ -493,14 +520,26 @@ static void G_ArcadeFormatRoundBreakdown(int clientNum, char *out, int outSize)
 }
 
 static void G_ArcadeSendCenterMessage(gentity_t *ent, const char *headline, int roundScore,
-	int totalScore, int topScore, qboolean flawlessVictory)
+	int totalScore, int topScore, qboolean flawlessVictory, qboolean totalBreakdown)
 {
 	const char *flawlessLine = flawlessVictory ? "^3Flawless Victory\n" : "";
 	char breakdown[160];
 
-	G_ArcadeFormatRoundBreakdown(ent - g_entities, breakdown, sizeof(breakdown));
+	G_ArcadeFormatBreakdown(ent - g_entities, totalBreakdown, breakdown, sizeof(breakdown));
 
-	if (topScore > 0)
+	if (totalBreakdown && topScore > 0)
+	{
+		trap->SendServerCommand(ent - g_entities, va(
+			"cp \"%s\n%s^7Score ^2%i\n^7Top ^2%i\n%s ^7Total ^2%i\n\"",
+			headline, flawlessLine, totalScore, topScore, breakdown, totalScore));
+	}
+	else if (totalBreakdown)
+	{
+		trap->SendServerCommand(ent - g_entities, va(
+			"cp \"%s\n%s^7Score ^2%i\n%s ^7Total ^2%i\n\"",
+			headline, flawlessLine, totalScore, breakdown, totalScore));
+	}
+	else if (topScore > 0)
 	{
 		trap->SendServerCommand(ent - g_entities, va(
 			"cp \"%s\n%s^7Round ^2+%i\n^7Score ^2%i\n^7Top ^2%i\n%s\n\"",
@@ -512,6 +551,38 @@ static void G_ArcadeSendCenterMessage(gentity_t *ent, const char *headline, int 
 			"cp \"%s\n%s^7Round ^2+%i\n^7Score ^2%i\n%s\n\"",
 			headline, flawlessLine, roundScore, totalScore, breakdown));
 	}
+}
+
+static void G_ArcadeAddTotalBonuses(int clientNum, int baseBonus, int healthBonus,
+	int armorBonus, int timeBonus, int killBonus, int flawlessBonus)
+{
+	level.arcadeTotalBaseBonus[clientNum] += baseBonus;
+	level.arcadeTotalHealthBonus[clientNum] += healthBonus;
+	level.arcadeTotalArmorBonus[clientNum] += armorBonus;
+	level.arcadeTotalTimeBonus[clientNum] += timeBonus;
+	level.arcadeTotalKillBonus[clientNum] += killBonus;
+	level.arcadeTotalFlawlessBonus[clientNum] += flawlessBonus;
+}
+
+static int G_ArcadeGetJoinQueueDelay(void)
+{
+	int i;
+	int connectedHumans = 0;
+	int humanSpectators = 0;
+
+	for (i = 0; i < MAX_CLIENTS; i++)
+	{
+		const gentity_t *ent = &g_entities[i];
+		if (!ent->inuse || !ent->client || (ent->r.svFlags & SVF_BOT) ||
+			ent->client->pers.connected != CON_CONNECTED)
+		{
+			continue;
+		}
+		connectedHumans++;
+		if (ent->client->sess.sessionTeam == TEAM_SPECTATOR)
+			humanSpectators++;
+	}
+	return G_ArcadeJoinQueueDelayMs(connectedHumans, humanSpectators);
 }
 
 static qboolean G_ArcadeCanReceiveMessages(const gentity_t *ent)
@@ -599,7 +670,9 @@ static void G_ArcadePrintScoreSnapshot(gentity_t *receiver, const char *title, q
 	G_ArcadeRankPlayers(indices, count, level.arcadeScore);
 
 	trap->SendServerCommand(receiver - g_entities, va("print \"\n^5%s\n\"", title));
-	trap->SendServerCommand(receiver - g_entities, "print \" ^5#  Name                     Round      Total      Kills      Status\n\"");
+	trap->SendServerCommand(receiver - g_entities, includeTopScore ?
+		"print \" ^5#  Name                     Status\n\"" :
+		"print \" ^5#  Name                     Round      Total      Kills      Status\n\"");
 	for (i = 0; i < count; i++)
 	{
 		const int clientNum = indices[i];
@@ -623,12 +696,21 @@ static void G_ArcadePrintScoreSnapshot(gentity_t *receiver, const char *title, q
 		}
 
 		G_ArcadeFormatSnapshotName(ent->client->pers.netname, displayName, sizeof(displayName));
-		G_ArcadeFormatRoundBreakdown(clientNum, breakdown, sizeof(breakdown));
+		G_ArcadeFormatBreakdown(clientNum, includeTopScore, breakdown, sizeof(breakdown));
 		if (breakdown[0])
 		{
-			trap->SendServerCommand(receiver - g_entities, va(
-				"print \" ^2%-2i ^7%-24s ^2%-10i ^2%-10i ^2%-10i ^3%s\n    ^5%s\n\"",
-				i + 1, displayName, roundScore, level.arcadeScore[clientNum], level.arcadeTotalKills[clientNum], status, breakdown));
+			if (includeTopScore)
+			{
+				trap->SendServerCommand(receiver - g_entities, va(
+					"print \" ^2%-2i ^7%-24s ^3%s\n    ^5%s ^7Total ^2%i\n\"",
+					i + 1, displayName, status, breakdown, level.arcadeScore[clientNum]));
+			}
+			else
+			{
+				trap->SendServerCommand(receiver - g_entities, va(
+					"print \" ^2%-2i ^7%-24s ^2%-10i ^2%-10i ^2%-10i ^3%s\n    ^5%s\n\"",
+					i + 1, displayName, roundScore, level.arcadeScore[clientNum], level.arcadeTotalKills[clientNum], status, breakdown));
+			}
 		}
 		else
 		{
@@ -685,7 +767,7 @@ static void G_ArcadeReplayGameOverCenterMessages(void)
 			level.arcadeGameOverComplete ? "^2ARCADE COMPLETE" : "^1GAME OVER",
 			level.arcadeGameOverComplete ? level.arcadeLastRoundScore[i] : level.arcadeScore[i],
 			level.arcadeScore[i], topScore,
-			level.arcadeGameOverComplete ? level.arcadeLastRoundFlawless[i] : qfalse);
+			level.arcadeGameOverComplete ? level.arcadeLastRoundFlawless[i] : qfalse, qtrue);
 	}
 }
 
@@ -1119,7 +1201,7 @@ static void G_ArcadeBeginGameOver(qboolean arcadeComplete)
 	level.arcadeCleanupRetryBudget = 0;
 	level.arcadeRoundBotsTarget = 0;
 	level.arcadeGameOverTime = level.time;
-	level.arcadeGameOverCenterReplayTime = level.time + 1000;
+	level.arcadeGameOverCenterReplayTime = level.time + 4000;
 	level.arcadeGameOverCenterReplaySent = qfalse;
 	level.arcadeGameOverComplete = arcadeComplete;
 	level.arcadeLevel = ARCADE_START_LEVEL;
@@ -1667,8 +1749,9 @@ static void G_ArcadeFinishRound(qboolean gameOver, qboolean arcadeComplete)
 			G_ArcadeSyncClientScoreboardScore(ent);
 			if (!gameOver)
 			{
-				G_ArcadeSendCenterMessage(ent, "^2LEVEL CLEAR", roundScore, level.arcadeScore[i], 0, flawlessVictory);
+				G_ArcadeSendCenterMessage(ent, "^2LEVEL CLEAR", roundScore, level.arcadeScore[i], 0, flawlessVictory, qfalse);
 			}
+			G_ArcadeAddTotalBonuses(i, 1000, healthBonus, armorBonus, timeBonus, killBonus, flawlessBonus);
 		}
 
 		G_ArcadeSyncClientScoreboardScore(ent);
@@ -1691,7 +1774,7 @@ static void G_ArcadeFinishRound(qboolean gameOver, qboolean arcadeComplete)
 			G_ArcadeSendCenterMessage(ent,
 				arcadeComplete ? "^2ARCADE COMPLETE" : "^1GAME OVER",
 				arcadeComplete ? level.arcadeLastRoundScore[i] : level.arcadeScore[i],
-				level.arcadeScore[i], topScore, arcadeComplete && level.arcadeLastRoundFlawless[i]);
+				level.arcadeScore[i], topScore, arcadeComplete && level.arcadeLastRoundFlawless[i], qtrue);
 		}
 		G_ArcadeBroadcastScoreSnapshot(arcadeComplete ? "ARCADE COMPLETE - FINAL SCORES" : "GAME OVER - FINAL SCORES", qtrue);
 	}
@@ -1796,9 +1879,11 @@ static void G_ArcadeRunFrame(void)
 	{
 		if (!level.arcadeRoundQueuedStart && !level.arcadeCleanupRetryTime)
 		{
-			level.arcadeRoundQueuedStart = level.time + ARCADE_JOIN_QUEUE_DELAY_MS;
+			const int queueDelay = G_ArcadeGetJoinQueueDelay();
+			level.arcadeRoundQueuedStart = level.time + queueDelay;
 			level.arcadeJoinCountdown = 0;
-			trap->SendServerCommand(-1, "print \"^3Arcade: a player joined. Use /team free to join; the round starts in 7 seconds.\n\"");
+			trap->SendServerCommand(-1, va("print \"^3Arcade: a player joined. Use /team free to join; the round starts in %i seconds.\n\"",
+				(queueDelay + 999) / 1000));
 		}
 		if (level.arcadeLevel == ARCADE_START_LEVEL && level.arcadeRoundQueuedStart)
 		{
@@ -1819,7 +1904,7 @@ static void G_ArcadeRunFrame(void)
 		level.arcadeRoundStartTime = 0;
 		level.arcadeRoundBotsTarget = 0;
 		level.arcadeRoundQueuedStart = G_ArcadeCountIngameHumans() > 0 ?
-			level.time + ARCADE_JOIN_QUEUE_DELAY_MS : 0;
+			level.time + G_ArcadeGetJoinQueueDelay() : 0;
 		level.arcadeJoinCountdown = 0;
 		return;
 	}

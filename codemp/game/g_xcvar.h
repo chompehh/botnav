@@ -558,7 +558,7 @@ XCVAR_DEF( bot_redirectcooldown,		"800",		NULL,				CVAR_ARCHIVE,									qtrue )
 // Extra strafe frequency (0-100) while lightning is active, helping avoid incoming lightning.
 XCVAR_DEF( bot_lightningstrafebonus,	"20",			NULL,				CVAR_ARCHIVE,									qtrue )
 // Suppress bot strafe input for this many ms after offering/accepting a duel.
-XCVAR_DEF( bot_duel_nostrafetime,		"4000",		NULL,				CVAR_ARCHIVE,									qtrue )
+XCVAR_DEF( bot_duel_nostrafetime,		"1000",		NULL,				CVAR_ARCHIVE,									qtrue )
 // Scales how often the bot schedules its next random ambient hop while close to a saber
 // enemy: at the default of 100 the next hop lands at a random 1-4 second interval, higher
 // values shorten the interval, lower values lengthen it, 0 = disabled. Hopping is
@@ -589,8 +589,8 @@ XCVAR_DEF( bot_responseTimeDelay,		"0",			NULL,				CVAR_ARCHIVE,									qtrue )
 // values always turn faster (1=slowest override, 10=fastest override). This cvar affects aim
 // turn speed only; reaction delay is controlled by .jkb reflex + bot_delay.
 XCVAR_DEF( bot_aimspeed,				"0",			NULL,				CVAR_ARCHIVE,									qtrue )
-XCVAR_DEF( bot_strafefrequency,			"0",			NULL,				CVAR_ARCHIVE,									qtrue )
-XCVAR_DEF( bot_strafeduration,			"50",			NULL,				CVAR_ARCHIVE,									qtrue )
+XCVAR_DEF( bot_strafefrequency,			"35",			NULL,				CVAR_ARCHIVE,									qtrue )
+XCVAR_DEF( bot_strafeduration,			"60",			NULL,				CVAR_ARCHIVE,									qtrue )
 // Force-point advantage (ours minus target's) required before PTK (pull-throw-kick) weight is
 // boosted. Replaces the old absolute-threshold bot_ptk_FPbias.
 XCVAR_DEF( bot_ptk_fpdifference,		"20",			NULL,				CVAR_ARCHIVE,									qtrue )

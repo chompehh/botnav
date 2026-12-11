@@ -4324,32 +4324,17 @@ static void G_RecordTutorialOutcome(gentity_t *player, gentity_t *opponent,
 	{
 		const duel_sequence_stat_t *total = &sequenceHistory.stat[sequenceChoice];
 		const duel_sequence_stat_t *sample = &sequenceObservation.stat[sequenceChoice];
-		int n = total->attempts, duels = sequenceHistory.duels[sequenceChoice];
 		int messageKind = G_DuelSequenceMessageKind(history.rotation, total, sample);
 		const char *name = sequenceNames[sequenceChoice];
 		if (messageKind == DTS_MESSAGE_LOSS)
-			Com_sprintf(message, sizeof(message), "%s: %d/%d negative ^1HP/AP^7 trades in %d duels. Latest ^1HP/AP^7 you %+d/%+d, enemy %+d/%+d.",
-				name, total->losses, n, duels, sample->sampleSelfHp, sample->sampleSelfAp,
-				sample->sampleEnemyHp, sample->sampleEnemyAp);
+			Com_sprintf(message, sizeof(message), "%s: repeated ^1HP/AP^7 trades cost you resources. Block or retreat when low, then recover before re-engaging.",
+				name);
 		else if (messageKind == DTS_MESSAGE_POOR_FORCE)
-			Com_sprintf(message, sizeof(message), "%s: %d/%d no ^1damage^7, worse ^5FP^7 trade in %d duels. Net ^5FP^7 you %+d, enemy %+d; ^1HP^7 you %+d, enemy %+d.",
-				name, total->poorForce, n, duels, sample->sampleSelfFp, sample->sampleEnemyFp,
-				sample->sampleSelfHp, sample->sampleEnemyHp);
+			Com_sprintf(message, sizeof(message), "%s: force casts repeatedly cost ^5FP^7 without landing damage. Wait for a clear opening or use saber pressure instead.",
+				name);
 		else if (messageKind == DTS_MESSAGE_REPEAT)
-			Com_sprintf(message, sizeof(message), "%s: %d times in %d duels, %d negative trades. ^1Damage^7 dealt/taken %d/%d; net ^5FP^7 you %+d, enemy %+d.",
-				name, n, duels, total->losses, sample->sampleDealt, sample->sampleTaken,
-				sample->sampleSelfFp, sample->sampleEnemyFp);
-		if (strlen(message) >= sizeof(message) - 1)
-		{
-			if (messageKind == DTS_MESSAGE_POOR_FORCE)
-				Com_sprintf(message, sizeof(message), "%s: %d/%d no ^1damage^7, worse ^5FP^7 trade in %d duels.",
-					name, total->poorForce, n, duels);
-			else if (messageKind == DTS_MESSAGE_LOSS)
-				Com_sprintf(message, sizeof(message), "%s: %d/%d negative ^1HP/AP^7 trades in %d duels.",
-					name, total->losses, n, duels);
-			else
-				Com_sprintf(message, sizeof(message), "%s: %d attempts in %d duels.", name, n, duels);
-		}
+			Com_sprintf(message, sizeof(message), "%s: this sequence is becoming predictable. Vary your opener or change the follow-up.",
+				name);
 		rc = G_DuelSequenceMark(db, runtime->identityKey, runtime->identityKind, 1,
 			sequenceChoice, history.rotation);
 		if (rc != SQLITE_OK)
