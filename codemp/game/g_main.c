@@ -1317,27 +1317,6 @@ static qboolean G_ArcadeHasManagedBots(void)
 	return qfalse;
 }
 
-static qboolean G_ArcadeHasAnyBotClients(void)
-{
-	int i;
-
-	for (i = 0; i < MAX_CLIENTS; i++)
-	{
-		gentity_t *ent = &g_entities[i];
-		if (!ent->inuse || !ent->client || !(ent->r.svFlags & SVF_BOT))
-		{
-			continue;
-		}
-		if (ent->client->pers.connected == CON_DISCONNECTED)
-		{
-			continue;
-		}
-		return qtrue;
-	}
-
-	return qfalse;
-}
-
 static void G_ArcadeShutdown(qboolean kickBots)
 {
 	if (kickBots)
@@ -1375,14 +1354,13 @@ static void G_ArcadeShutdown(qboolean kickBots)
 	level.arcadeGameOverComplete = qfalse;
 	level.arcadeGameOverCenterReplaySent = qfalse;
 	level.arcadeReserveAnnounceTime = 0;
+	level.arcadeWaitingBotRetryTime = 0;
 }
 
 static int G_ArcadeKickAllBots(void)
 {
 	int i;
 	int dropped = 0;
-
-	G_ClearBotSpawnQueue();
 
 	for (i = 0; i < MAX_CLIENTS; i++)
 	{
@@ -1392,6 +1370,10 @@ static int G_ArcadeKickAllBots(void)
 		if (!isBot || ent->client->pers.connected == CON_DISCONNECTED)
 		{
 			level.arcadeManagedBot[i] = qfalse;
+			continue;
+		}
+		if (!level.arcadeManagedBot[i] && ent->client->sess.sessionTeam == TEAM_SPECTATOR)
+		{
 			continue;
 		}
 
@@ -1405,6 +1387,39 @@ static int G_ArcadeKickAllBots(void)
 	return dropped;
 }
 
+static void G_ArcadeMaintainWaitingOpponent(void)
+{
+	int i;
+	int managedBots = G_ArcadeCountManagedBotSlots();
+
+	if (level.arcadeLevel != ARCADE_START_LEVEL || level.arcadeRoundStartTime ||
+		level.arcadeGameOverTime)
+		return;
+
+	for (i = 0; i < MAX_CLIENTS; i++)
+	{
+		gentity_t *ent = &g_entities[i];
+		if (!ent->inuse || !ent->client || !(ent->r.svFlags & SVF_BOT) ||
+			ent->client->pers.connected == CON_DISCONNECTED ||
+			(!level.arcadeManagedBot[i] && ent->client->sess.sessionTeam == TEAM_SPECTATOR))
+			continue;
+		if (level.arcadeManagedBot[i] && managedBots == 1)
+			continue;
+		if (level.arcadeManagedBot[i])
+			managedBots--;
+		G_RemoveQueuedBotBegin(i);
+		G_ArcadeKickManagedBot(ent);
+	}
+
+	if (!managedBots && level.time >= level.arcadeWaitingBotRetryTime)
+	{
+		level.arcadeWaitingBotRetryTime = level.time + ARCADE_START_RETRY_DELAY_MS;
+		if (!G_ArcadeTryAddManagedBot(G_ArcadeSkillForBotLevel(
+			G_ArcadeClampPrimaryBotLevel(G_ArcadeGetProgressionLevel(ARCADE_START_LEVEL)))))
+			G_ArcadeWarnBotStartupFailure();
+	}
+}
+
 static void G_ArcadeStartRound(void)
 {
 	int i;
@@ -1412,7 +1427,7 @@ static void G_ArcadeStartRound(void)
 	int targetBots;
 	int botsToAdd;
 	int availableBotSlots;
-	int droppedManagedBots = 0;
+	int managedBots;
 	int successfulAdds = 0;
 	const int maxManagedBots = G_ArcadeGetManagedBotCapacity();
 	const int progressionLevel = G_ArcadeGetProgressionLevel(level.arcadeLevel);
@@ -1439,25 +1454,24 @@ static void G_ArcadeStartRound(void)
 		G_ArcadeWarnNoRoomForPlayers();
 	}
 
-	if (G_ArcadeHasAnyBotClients() || G_ArcadeCountManagedBotSlots() > 0)
+	/* Keep the waiting opponent; only unrelated playing bots need replacing. */
+	for (i = 0; i < MAX_CLIENTS; i++)
 	{
-		droppedManagedBots = G_ArcadeKickAllBots();
-		if (droppedManagedBots > 0)
-		{
-			level.arcadeCleanupPendingBots = droppedManagedBots;
-			level.arcadeCleanupRetryBudget = ARCADE_CLEANUP_RETRY_BUDGET;
-			level.arcadeRoundBotsTarget = targetBots;
-			level.arcadeRoundQueuedStart = 0;
-			level.arcadeCleanupRetryTime = level.time + ARCADE_CLEANUP_RETRY_DELAY_MS;
-			return;
-		}
+		gentity_t *ent = &g_entities[i];
+		if (!ent->inuse || !ent->client || !(ent->r.svFlags & SVF_BOT) ||
+			ent->client->pers.connected == CON_DISCONNECTED || level.arcadeManagedBot[i] ||
+			ent->client->sess.sessionTeam == TEAM_SPECTATOR)
+			continue;
+		G_RemoveQueuedBotBegin(i);
+		G_ArcadeKickManagedBot(ent);
 	}
 
+	managedBots = G_ArcadeCountManagedBotSlots();
 	availableBotSlots = G_ArcadeGetAvailableBotSlots();
-	if (level.arcadeCleanupPendingBots > 0 && availableBotSlots < targetBots)
+	if (level.arcadeCleanupPendingBots > 0 && availableBotSlots + managedBots < targetBots)
 	{
 		if (level.arcadeCleanupRetryBudget > 0 &&
-			availableBotSlots + level.arcadeCleanupPendingBots >= targetBots)
+			availableBotSlots + managedBots + level.arcadeCleanupPendingBots >= targetBots)
 		{
 			level.arcadeCleanupPendingBots--;
 			level.arcadeCleanupRetryBudget--;
@@ -1471,9 +1485,9 @@ static void G_ArcadeStartRound(void)
 	}
 	level.arcadeCleanupPendingBots = 0;
 	level.arcadeCleanupRetryBudget = 0;
-	if (availableBotSlots < targetBots)
+	if (availableBotSlots + managedBots < targetBots)
 	{
-		targetBots = availableBotSlots;
+		targetBots = availableBotSlots + managedBots;
 		G_ArcadeWarnNoRoomForPlayers();
 	}
 	if (targetBots <= 0)
@@ -1486,12 +1500,31 @@ static void G_ArcadeStartRound(void)
 		return;
 	}
 
-	botsToAdd = targetBots;
+	botsToAdd = targetBots - managedBots;
 
 	for (i = 0; i < MAX_CLIENTS; i++)
 	{
 		level.arcadeRoundKills[i] = 0;
 		level.arcadeEliminated[i] = qfalse;
+		if (level.arcadeManagedBot[i])
+		{
+			gentity_t *ent = &g_entities[i];
+			if (managedBots > targetBots)
+			{
+				G_RemoveQueuedBotBegin(i);
+				G_ArcadeKickManagedBot(ent);
+				managedBots--;
+				continue;
+			}
+			G_ArcadeClearBotDuelState(ent);
+			G_RemoveQueuedBotBegin(i);
+			if (ent->client->pers.connected == CON_CONNECTING)
+				ClientBegin(i, qfalse);
+			else if (ent->client->sess.sessionTeam == TEAM_FREE)
+				ClientSpawn(ent);
+			else
+				SetTeam(ent, "free", qtrue);
+		}
 	}
 
 	for (i = 0; i < botsToAdd; i++)
@@ -1502,7 +1535,7 @@ static void G_ArcadeStartRound(void)
 		}
 		successfulAdds++;
 	}
-	if (successfulAdds <= 0)
+	if (successfulAdds <= 0 && managedBots <= 0)
 	{
 		G_ArcadeWarnBotStartupFailure();
 		level.arcadeRoundBotsTarget = 0;
@@ -1592,7 +1625,8 @@ void G_ArcadeHandlePlayerDeath(gentity_t *self, gentity_t *attacker)
 		self->client->sess.sessionTeam == TEAM_FREE &&
 		!level.arcadeEliminated[clientNum]) ? qtrue : qfalse;
 
-	if (attacker && attacker->client && attacker != self &&
+	if (level.arcadeRoundStartTime > 0 &&
+		attacker && attacker->client && attacker != self &&
 		attacker->s.number >= 0 && attacker->s.number < MAX_CLIENTS)
 	{
 		level.arcadeRoundKills[attacker->s.number]++;
@@ -1604,7 +1638,8 @@ void G_ArcadeHandlePlayerDeath(gentity_t *self, gentity_t *attacker)
 		G_FinishTrackedArcadeCombat(self, "eliminated");
 		level.arcadeEliminated[clientNum] = qtrue;
 	}
-	if ((self->r.svFlags & SVF_BOT) &&
+	if (level.arcadeRoundStartTime > 0 &&
+		(self->r.svFlags & SVF_BOT) &&
 		self->s.number >= 0 && self->s.number < MAX_CLIENTS &&
 		level.arcadeManagedBot[self->s.number])
 	{
@@ -1852,6 +1887,7 @@ static void G_ArcadeRunFrame(void)
 	{
 		return;
 	}
+	G_ArcadeMaintainWaitingOpponent();
 	if (level.arcadeRoundStartTime <= 0 && G_ArcadeCountIngameHumans() <= 0)
 	{
 		level.arcadeRoundQueuedStart = 0;
@@ -1860,8 +1896,6 @@ static void G_ArcadeRunFrame(void)
 		level.arcadeCleanupPendingBots = 0;
 		level.arcadeCleanupRetryBudget = 0;
 		level.arcadeRoundBotsTarget = 0;
-		if (G_ArcadeCountManagedBotSlots() > 0)
-			G_ArcadeKickAllBots();
 		return;
 	}
 	if (level.arcadeCleanupRetryTime && level.time >= level.arcadeCleanupRetryTime)

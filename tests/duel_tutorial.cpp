@@ -26,6 +26,15 @@ BOOST_AUTO_TEST_CASE(fake_client_browser_ping_and_limit)
 	BOOST_CHECK(!BotFakeClientSlotSelected(0, 0));
 }
 
+BOOST_AUTO_TEST_CASE(fake_client_join_delay_does_not_defer_managed_opponents)
+{
+	BOOST_CHECK(BotFakeClientDelayJoin(2, 0, 0));
+	BOOST_CHECK(!BotFakeClientDelayJoin(2, 1, 0));
+	BOOST_CHECK(!BotFakeClientDelayJoin(0, 0, 0));
+	BOOST_CHECK(!BotFakeClientDelayJoin(-1, 0, 0));
+	BOOST_CHECK(!BotFakeClientDelayJoin(2, 0, 500));
+}
+
 BOOST_AUTO_TEST_CASE(win_facts_persist_separately_from_curriculum_progress)
 {
 	sqlite3 *db = NULL;

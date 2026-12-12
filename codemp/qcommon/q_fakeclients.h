@@ -55,4 +55,9 @@ static inline int BotFakeClientSlotSelected(int limit, int eligibleIndex)
 	return limit > 0 && eligibleIndex >= 0 && eligibleIndex < limit;
 }
 
+static inline int BotFakeClientDelayJoin(int enabled, int managedOpponent, int delay)
+{
+	return enabled > 0 && !managedOpponent && delay <= 0;
+}
+
 #endif

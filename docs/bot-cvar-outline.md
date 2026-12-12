@@ -237,8 +237,17 @@ Tracked full-force duels separately aggregate observed push/pull → pull → ki
 | `bot_delayresponsetime` | `0` | Legacy alias for `bot_delay`. |
 | `bot_responseTimeDelay` | `0` | Legacy alias for `bot_delay`. |
 
-| `g_fakeClients` | `0` | Advertise up to this many connected public bots as player entries in server status/browser listings. Their reported ping and bot pings on `+scores` use each bot’s curved, skill-scaled `bot_delay` (0 displays as 1 ms); levels 7-8 are capped at 50 ms and level 9 stays below 50 ms. Bots wait a random 2-7 seconds after connecting before joining. This is simulated, not measured network latency. |
+| `g_fakeClients` | `0` | Positive values advertise up to this many connected public bots as player entries in server status/browser listings. Bot pings on `+scores` and reported browser pings use each bot's curved, skill-scaled `bot_delay` (0 displays as 1 ms); levels 7-8 are capped at 50 ms and level 9 stays below 50 ms. In-game presentation omits the replicated bot-skill marker while enabled, including for bots already connected; internal bot flags and AI skill are unchanged. Ordinary bots wait a random 2-7 seconds after connecting before joining; Arcade-managed opponents start immediately. This is simulated, not measured network latency. |
 | `g_fakeClientsSpectators` | `0` | When enabled, spectator bots may occupy one of the `g_fakeClients` advertised player entries. It does not create clients or reserve additional client slots. |
+
+Browser counts/status require this repository's updated dedicated server executable
+(`taystjkded.x86_64` on Linux), not only the game module: they are handled in
+`codemp/server/sv_main.cpp`. The game module supplies scoreboard pings and
+client identity metadata. For two existing spectator bots to be eligible,
+set `g_fakeClients 2` and `g_fakeClientsSpectators 1`; add them with
+`addbot <botname> <skill> spectator` using installed bot-definition names.
+These entries represent bots, not additional real human players. Browser caches
+and third-party filtering may differ.
 
 ## Movement & Strafe
 
@@ -1476,6 +1485,15 @@ claim complete-recipe effectiveness or derive saber direction from generic
 release snapshots remain separate.
 
 ### Arcade round admission
+
+While level 1 is waiting for players (including its join countdown), one managed
+first-round opponent is already in the arena. Deaths in that waiting state use
+normal bot respawning, not round elimination. Round start keeps that opponent
+and refreshes its spawn/resources, adding opponents for additional humans as
+needed. This does not change Arcade's existing opponent skill progression.
+Managed opponents bypass the optional `g_fakeClients` join delay so a delayed
+spawn cannot be mistaken for failure and retried in a spawn/kick loop.
+Unmanaged spectator bots are left alone by waiting and round cleanup.
 
 Players join the level 1 queue with `/team free`; an active round admits them
 at the next round. The first queued player starts a seven-second wait, with a

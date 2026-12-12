@@ -610,6 +610,26 @@ static void CVU_Cosmetics(void) {
 		trap->SendServerCommand(-1, va("cosmetics \"%s\"", msg));
 }
 
+static void CVU_FakeClients(void) {
+	int i;
+
+	for (i = 0; i < level.maxclients; i++)
+	{
+		char info[MAX_INFO_STRING];
+		char userinfo[MAX_INFO_STRING];
+		if (!(g_entities[i].r.svFlags & SVF_BOT) ||
+			level.clients[i].pers.connected == CON_DISCONNECTED)
+			continue;
+		trap->GetConfigstring(CS_PLAYERS + i, info, sizeof(info));
+		if (!info[0])
+			continue;
+		trap->GetUserinfo(i, userinfo, sizeof(userinfo));
+		Info_SetValueForKey(info, "skill",
+			g_fakeClients.integer > 0 ? "" : Info_ValueForKey(userinfo, "skill"));
+		trap->SetConfigstring(CS_PLAYERS + i, info);
+	}
+}
+
 static void UpdateLegacyFixesConfigstring( legacyFixes_t legacyFix, qboolean enabled ) {
 	char sLegacyFixes[32];
 	trap->GetConfigstring(CS_LEGACY_FIXES, sLegacyFixes, sizeof(sLegacyFixes));
