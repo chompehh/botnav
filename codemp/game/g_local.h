@@ -1612,6 +1612,7 @@ typedef struct level_locals_s {
 	qboolean	arcadeParticipant[MAX_CLIENTS];
 	qboolean	arcadeQueued[MAX_CLIENTS];
 	qboolean	arcadeManagedBot[MAX_CLIENTS];
+	int			arcadeWaitingBotRetryTime;
 	qboolean	arcadeGameOverRecipient[MAX_CLIENTS];
 	qboolean	arcadeGameOverComplete;
 	qboolean	arcadeGameOverCenterReplaySent;

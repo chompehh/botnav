@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // g_bot.c
 
 #include "g_local.h"
+#include "../qcommon/q_fakeclients.h"
 
 #define BOT_BEGIN_DELAY_BASE		2000
 #define BOT_BEGIN_DELAY_INCREMENT	1500
@@ -1094,7 +1095,8 @@ static void G_AddBot( const char *name, float skill, const char *team, int delay
 
 	if ( level.gametype == GT_ARCADE )
 	{
-		bot->client->sess.sessionTeam = TEAM_FREE;
+		bot->client->sess.sessionTeam = !Q_stricmp(team, "spectator") || !Q_stricmp(team, "s") ?
+			TEAM_SPECTATOR : TEAM_FREE;
 	}
 	else if ( BG_IsTeamGame(level.gametype) )
 	{
@@ -1141,7 +1143,8 @@ static void G_AddBot( const char *name, float skill, const char *team, int delay
 			if ( level.gametype == GT_SIEGE )
 				team = (bot->client->sess.sessionTeam == TEAM_BLUE) ? "Blue" : "s";
 			else
-				team = "Blue";
+				team = bot->client->sess.sessionTeam == TEAM_SPECTATOR ? "spectator" :
+					level.gametype == GT_ARCADE ? "free" : "Blue";
 		}
 
 		Info_SetValueForKey( userinfo, "team", team );
@@ -1182,7 +1185,7 @@ static void G_AddBot( const char *name, float skill, const char *team, int delay
 	}
 	else
 	{
-		if (delay <= 0 && g_fakeClients.integer > 0)
+		if (BotFakeClientDelayJoin(g_fakeClients.integer, arcadeManaged, delay))
 		{
 			delay = Q_irand(2000, 7000);
 		}

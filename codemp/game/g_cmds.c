@@ -88,7 +88,7 @@ void DeathmatchScoreboardMessage( gentity_t *ent ) {
 		} else {
 			ping = cl->ps.ping < 999 ? cl->ps.ping : 999;
 
-			if (g_fakeClients.integer && (g_entities[cl - level.clients].r.svFlags & SVF_BOT))
+			if (g_fakeClients.integer > 0 && (g_entities[cl - level.clients].r.svFlags & SVF_BOT))
 			{
 				char userinfo[MAX_INFO_STRING];
 				float skill;

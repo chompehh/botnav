@@ -968,7 +968,8 @@ void SV_CalcPings( void ) {
 			continue;
 		}
 		if ( cl->gentity->r.svFlags & SVF_BOT ) {
-			cl->ping = 0;
+			cl->ping = Cvar_VariableIntegerValue("g_fakeClients") > 0 ? SV_FakeClientPing(i) : 0;
+			SV_GameClientNum(i)->ping = cl->ping;
 			continue;
 		}
 
