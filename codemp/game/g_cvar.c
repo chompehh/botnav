@@ -630,6 +630,10 @@ static void CVU_FakeClients(void) {
 	}
 }
 
+static void CVU_FakeClientsSpectators(void) {
+	G_ApplyFakeClientsSpectators();
+}
+
 static void UpdateLegacyFixesConfigstring( legacyFixes_t legacyFix, qboolean enabled ) {
 	char sLegacyFixes[32];
 	trap->GetConfigstring(CS_LEGACY_FIXES, sLegacyFixes, sizeof(sLegacyFixes));

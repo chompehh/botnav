@@ -4,8 +4,8 @@
 static inline float BotFakeClientResponseDelayScale(float skill)
 {
 	static const float scales[10] = {
-		1.0f, 0.50f, 0.34f, 0.26f, 0.21f,
-		0.16f, 0.10f, 0.06f, 0.025f, 0.0f
+		1.0f, 0.80f, 0.64f, 0.50f, 0.34f,
+		0.20f, 0.09f, 0.06f, 0.03f, 0.0f
 	};
 	int lower;
 	float fraction;
@@ -20,6 +20,30 @@ static inline float BotFakeClientResponseDelayScale(float skill)
 	return scales[lower] + (scales[lower + 1] - scales[lower]) * fraction;
 }
 
+/* Highest delay (ms) a skill may reach: 60 for levels 7-8, falling to 30 at level 9
+ * and to 0 at level 10. Returns -1 below level 7 (no cap). */
+static inline int BotFakeClientDelayCap(float skill)
+{
+	if (skill < 7.0f)
+		return -1;
+	if (skill >= 10.0f)
+		return 0;
+	if (skill <= 8.0f)
+		return 60;
+	if (skill <= 9.0f)
+		return (int)(60.0f - (skill - 8.0f) * 30.0f);
+	return (int)(30.0f - (skill - 9.0f) * 30.0f);
+}
+
+static inline int BotFakeClientCapDelay(int delay, float skill)
+{
+	const int cap = BotFakeClientDelayCap(skill);
+
+	if (cap >= 0 && delay > cap)
+		delay = cap;
+	return delay;
+}
+
 static inline int BotFakeClientEffectiveDelay(int delay, float skill)
 {
 	if (delay < 0)
@@ -27,11 +51,18 @@ static inline int BotFakeClientEffectiveDelay(int delay, float skill)
 	if (delay > 5000)
 		delay = 5000;
 	delay = (int)((float)delay * BotFakeClientResponseDelayScale(skill));
-	if (skill >= 7.0f && skill < 9.0f && delay > 50)
-		delay = 50;
-	else if (skill >= 9.0f && skill < 10.0f && delay >= 50)
-		delay = 49;
-	return delay;
+	return BotFakeClientCapDelay(delay, skill);
+}
+
+/* Aim speed handicap curve: the configured 1-10 bot_aimspeed applies fully at level 1
+ * and fades toward 10 as the level rises, mirroring the delay curve. 0 stays disabled. */
+static inline float BotFakeClientEffectiveAimSpeed(float skill, float aimSpeed)
+{
+	if (aimSpeed <= 0.0f)
+		return 0.0f;
+	if (aimSpeed > 10.0f)
+		aimSpeed = 10.0f;
+	return aimSpeed + (10.0f - aimSpeed) * (1.0f - BotFakeClientResponseDelayScale(skill));
 }
 
 static inline int BotFakeClientPing(int enabled, int delay)

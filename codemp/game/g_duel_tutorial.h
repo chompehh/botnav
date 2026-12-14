@@ -274,11 +274,11 @@ static inline int G_DuelTutorialStoredDuels(sqlite3 *db, const char *identity, i
 		"rotation INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(identity,kind,mode))", NULL, NULL, NULL);
 	if (rc == SQLITE_OK)
 		rc = sqlite3_prepare_v2(db, "SELECT MAX("
-			"COALESCE((SELECT SUM(duels) FROM LocalBotTutorialV1 WHERE identity=?1 AND kind=?2 AND mode IN (0,1)),0),"
-			"(SELECT COUNT(*) FROM (SELECT 1 FROM LocalDuelTrackSummary WHERE type IN (0,1) "
+			"COALESCE((SELECT SUM(duels) FROM LocalBotTutorialV1 WHERE identity=?1 AND kind=?2 AND mode=1),0),"
+			"(SELECT COUNT(*) FROM (SELECT 1 FROM LocalDuelTrackSummary WHERE type=1 "
 			"AND source_context='duel' AND COALESCE(result,'') IN ('','duel_complete','draw') "
 			"AND ((winner_key=?1 AND winner_kind=?2) OR (loser_key=?1 AND loser_kind=?2)) LIMIT 10))),"
-			"(SELECT COUNT(*) FROM (SELECT 1 FROM LocalDuelTrackSummary WHERE type IN (0,1) "
+			"(SELECT COUNT(*) FROM (SELECT 1 FROM LocalDuelTrackSummary WHERE type=1 "
 			"AND source_context='duel' AND COALESCE(result,'') IN ('','duel_complete') "
 			"AND COALESCE(draw,0)=0 AND winner_key=?1 AND winner_kind=?2 LIMIT 3))",
 			-1, &stmt, NULL);
@@ -574,9 +574,9 @@ static inline int G_DuelTutorialRatedDuels(sqlite3 *db, const char *name, int *d
 {
 	sqlite3_stmt *stmt = NULL;
 	int rc = sqlite3_prepare_v2(db, "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM LocalDuel "
-		"WHERE type IN (0,1) AND ((winner=?1 COLLATE NOCASE AND winner_elo>-998) "
+		"WHERE type=1 AND ((winner=?1 COLLATE NOCASE AND winner_elo>-998) "
 		"OR (loser=?1 COLLATE NOCASE AND loser_elo>-998)) LIMIT 10)),"
-		"(SELECT COUNT(*) FROM (SELECT 1 FROM LocalDuel WHERE type IN (0,1) "
+		"(SELECT COUNT(*) FROM (SELECT 1 FROM LocalDuel WHERE type=1 "
 		"AND winner=?1 COLLATE NOCASE AND winner_elo>-998 LIMIT 3))", -1, &stmt, NULL);
 	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
 	if (rc == SQLITE_OK)
