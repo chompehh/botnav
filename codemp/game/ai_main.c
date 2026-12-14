@@ -803,6 +803,7 @@ static float BotGetAimSpeedFactor(bot_state_t *bs)
 	{
 		return -1.0f;
 	}
+	level = BotFakeClientEffectiveAimSpeed(bs->settings.skill, level);
 
 	if (level <= 0.0f)
 		return -1.0f;
@@ -823,6 +824,7 @@ static float BotGetAimSpeedMaxChange(bot_state_t *bs, float legacyMaxChange)
 	{
 		return legacyMaxChange;
 	}
+	level = BotFakeClientEffectiveAimSpeed(bs->settings.skill, level);
 
 	t = level / 10.0f;
 	return legacyMaxChange * (1.0f + (t * t) * 2.0f);
@@ -26881,14 +26883,7 @@ static int BotGetReflexScaledResponseDelayMs(bot_state_t *bs)
 	reflexScale = 100.0f / (float)((bs->skills.reflex > 0) ? bs->skills.reflex : 100);
 	delay = (int)((float)delay * reflexScale);
 	delay = (int)((float)delay * BotGetExtraPenaltyScaleForSkill(bs));
-	if (bs->settings.skill >= 7.0f && bs->settings.skill < 9.0f && delay > 50)
-	{
-		delay = 50;
-	}
-	else if (bs->settings.skill >= 9.0f && bs->settings.skill < 10.0f && delay >= 50)
-	{
-		delay = 49;
-	}
+	delay = BotFakeClientCapDelay(delay, bs->settings.skill);
 
 	if (delay < 0)
 	{

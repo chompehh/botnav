@@ -619,6 +619,85 @@ int G_RemoveRandomBot( int team ) {
 
 /*
 ===============
+G_ApplyFakeClientsSpectators
+
+Moves bots so that g_fakeClientsSpectators of them are spectating. Bots are taken
+from (or returned to) the larger (or smaller) team first so teams stay even.
+===============
+*/
+void G_ApplyFakeClientsSpectators( void ) {
+	int i, specCount = 0;
+	const int target = Com_Clampi( 0, MAX_CLIENTS, g_fakeClientsSpectators.integer );
+	const qboolean teamGame = (qboolean)(BG_IsTeamGame( level.gametype ) &&
+		level.gametype != GT_ARCADE && level.gametype != GT_SIEGE);
+
+	if ( level.gametype == GT_DUEL || level.gametype == GT_POWERDUEL ||
+		level.gametype == GT_ARCADE || level.gametype == GT_SIEGE ) {
+		return;
+	}
+
+	for ( i = 0; i < sv_maxclients.integer; i++ ) {
+		if ( level.clients[i].pers.connected == CON_CONNECTED &&
+			(g_entities[i].r.svFlags & SVF_BOT) &&
+			level.clients[i].sess.sessionTeam == TEAM_SPECTATOR ) {
+			specCount++;
+		}
+	}
+
+	while ( specCount != target ) {
+		int best = -1, bestCount = -1, teamCount[TEAM_NUM_TEAMS] = { 0 };
+		const qboolean toSpectator = (qboolean)(specCount < target);
+
+		for ( i = 0; i < sv_maxclients.integer; i++ ) {
+			const gclient_t *cl = &level.clients[i];
+			const team_t team = cl->sess.sessionTeam;
+
+			if ( cl->pers.connected == CON_CONNECTED && team != TEAM_SPECTATOR ) {
+				teamCount[team]++;
+			}
+		}
+
+		for ( i = sv_maxclients.integer - 1; i >= 0; i-- ) {
+			const gclient_t *cl = &level.clients[i];
+			int score;
+
+			if ( cl->pers.connected != CON_CONNECTED || !(g_entities[i].r.svFlags & SVF_BOT) ) {
+				continue;
+			}
+			if ( toSpectator == (cl->sess.sessionTeam == TEAM_SPECTATOR) ) {
+				continue;
+			}
+			score = teamGame && toSpectator ? teamCount[cl->sess.sessionTeam] : 0;
+			if ( score > bestCount ) {
+				best = i;
+				bestCount = score;
+			}
+		}
+		if ( best < 0 ) {
+			break;
+		}
+
+		if ( toSpectator ) {
+			SetTeam( &g_entities[best], "spectator", qtrue );
+			specCount++;
+		} else {
+			const char *join = "free";
+
+			if ( teamGame ) {
+				join = PickTeam( best ) == TEAM_RED ? "red" : "blue";
+			}
+			SetTeam( &g_entities[best], (char *)join, qtrue );
+			specCount--;
+		}
+		if ( (toSpectator && level.clients[best].sess.sessionTeam != TEAM_SPECTATOR) ||
+			(!toSpectator && level.clients[best].sess.sessionTeam == TEAM_SPECTATOR) ) {
+			break; // SetTeam refused (locked team, full game); avoid looping forever
+		}
+	}
+}
+
+/*
+===============
 G_CountHumanPlayers
 ===============
 */

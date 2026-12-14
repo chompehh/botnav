@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include "g_bot_learning.h"
+#include "../qcommon/q_fakeclients.h"
 
 static inline int NewBotAI_DefenseReserve(float aggression)
 {
@@ -182,6 +183,7 @@ static inline float NewBotAI_CombatAimScale(float skill, float aimSpeed)
 	if (aimSpeed > 10.0f) aimSpeed = 10.0f;
 	if (skill >= 8.0f)
 		return 1.0f;
+	aimSpeed = BotFakeClientEffectiveAimSpeed(skill, aimSpeed);
 	skillScale = skill >= 10.0f ? 1.0f : 0.20f + skill * 0.08f;
 	if (aimSpeed > 0.0f)
 	{

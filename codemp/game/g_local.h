@@ -1705,6 +1705,7 @@ void	G_Throw( gentity_t *targ, vec3_t newDir, float push );
 void	G_FreeFakeClient(gclient_t **cl);
 void	G_CreateFakeClient(int entNum, gclient_t **cl);
 void	G_CleanAllFakeClients(void);
+void	G_ApplyFakeClientsSpectators(void);
 
 void	G_SetAnim(gentity_t *ent, usercmd_t *ucmd, int setAnimParts, int anim, int setAnimFlags, int blendTime);
 gentity_t *G_PickTarget (char *targetname);

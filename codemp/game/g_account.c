@@ -3277,8 +3277,9 @@ static int G_TutorialExperience(sqlite3 *db, gentity_t *player, const char *iden
 	duel_tutorial_session_t *session = &g_tutorialSessions[player->s.number];
 	const char *ratedName;
 	int rc, ratedDuels = 0, ratedWins = 0;
-	int sessionDuels = session->forceDuels + session->saberDuels;
-	int sessionWins = session->forceWins + session->saberWins;
+	/* Only Force duels count; saber results say nothing about Force skill. */
+	int sessionDuels = session->forceDuels;
+	int sessionWins = session->forceWins;
 	rc = G_DuelTutorialStoredDuels(db, identity, kind, duels, wins);
 	if (rc != SQLITE_OK)
 		return rc;
@@ -4650,7 +4651,8 @@ void G_ProcessBotTutorialQueue(gentity_t *ent)
 		(queue->hintOnly ? bot_hints.integer >= 2 : G_DuelTutorialPublic(bot_tutorial.integer)) ?
 		SAY_ALL : SAY_TELL;
 	G_Say(ent, (sayMode == SAY_ALL) ? NULL : target, sayMode, queue->messages[queue->nextMessageIndex]);
-	if (!Q_stricmp(queue->messages[queue->nextMessageIndex], TUTORIAL_PERSONAL_ADVICE_REMINDER))
+	/* Queued messages carry a leading "^7" colour prefix. */
+	if (!Q_stricmp(queue->messages[queue->nextMessageIndex], "^7" TUTORIAL_PERSONAL_ADVICE_REMINDER))
 		session->personalAdviceReminderSent = 1;
 	else
 		session->messagesDelivered++;

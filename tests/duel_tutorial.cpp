@@ -14,12 +14,23 @@ BOOST_AUTO_TEST_CASE(fake_client_browser_ping_and_limit)
 	BOOST_CHECK_EQUAL(BotFakeClientPing(1, 0), 1);
 	BOOST_CHECK_EQUAL(BotFakeClientPing(1, 125), 125);
 	BOOST_CHECK_EQUAL(BotFakeClientPing(1, 5000), 999);
-	BOOST_CHECK_EQUAL(BotFakeClientPingForSkill(1, 500, 7.0f), 50);
+	BOOST_CHECK_EQUAL(BotFakeClientPingForSkill(1, 500, 7.0f), 45);
 	BOOST_CHECK_EQUAL(BotFakeClientPingForSkill(1, 500, 8.0f), 30);
 	BOOST_CHECK_EQUAL(BotFakeClientPingForSkill(1, 500, 10.0f), 1);
 	BOOST_CHECK_EQUAL(BotFakeClientPingForSkill(1, 500, 1.0f), 500);
-	BOOST_CHECK_EQUAL(BotFakeClientEffectiveDelay(400, 6.0f), 64);
-	BOOST_CHECK_EQUAL(BotFakeClientEffectiveDelay(5000, 9.0f), 49);
+	BOOST_CHECK_EQUAL(BotFakeClientEffectiveDelay(400, 6.0f), 80);
+	BOOST_CHECK_EQUAL(BotFakeClientEffectiveDelay(5000, 9.0f), 30);
+	BOOST_CHECK_EQUAL(BotFakeClientEffectiveDelay(5000, 8.0f), 60);
+	BOOST_CHECK_EQUAL(BotFakeClientEffectiveDelay(5000, 10.0f), 0);
+	BOOST_CHECK_EQUAL(BotFakeClientEffectiveDelay(666, 1.0f), 666);
+	BOOST_CHECK_EQUAL(BotFakeClientEffectiveDelay(666, 2.0f) / 100, 5);
+	BOOST_CHECK_EQUAL(BotFakeClientEffectiveDelay(666, 4.0f) / 100, 3);
+	BOOST_CHECK_LE(BotFakeClientEffectiveDelay(666, 9.0f), 30);
+	BOOST_CHECK_LT(BotFakeClientEffectiveAimSpeed(1.0f, 2.0f), 2.01f);
+	BOOST_CHECK_GT(BotFakeClientEffectiveAimSpeed(4.0f, 2.0f), 5.5f);
+	BOOST_CHECK_GT(BotFakeClientEffectiveAimSpeed(9.0f, 2.0f), 9.5f);
+	BOOST_CHECK_EQUAL(BotFakeClientEffectiveAimSpeed(10.0f, 2.0f), 10.0f);
+	BOOST_CHECK_EQUAL(BotFakeClientEffectiveAimSpeed(3.0f, 0.0f), 0.0f);
 	BOOST_CHECK(BotFakeClientSlotSelected(2, 0));
 	BOOST_CHECK(BotFakeClientSlotSelected(2, 1));
 	BOOST_CHECK(!BotFakeClientSlotSelected(2, 2));
@@ -225,6 +236,12 @@ BOOST_AUTO_TEST_CASE(stored_experience_survives_session_reset)
 		NULL, NULL, NULL), SQLITE_OK);
 	BOOST_REQUIRE_EQUAL(G_DuelTutorialStoredDuels(db, "account", 1, &duels, &wins), SQLITE_OK);
 	BOOST_CHECK_EQUAL(duels, 10);
+	BOOST_CHECK_EQUAL(wins, 2); /* the saber-only win (type 0) does not count */
+	BOOST_CHECK(G_DuelTutorialBeginner(duels, wins, &session, 2, 2, 3, 2));
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"INSERT INTO LocalDuelTrackSummary VALUES(1,'duel','duel_complete','account',1,'other',1,0)",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(G_DuelTutorialStoredDuels(db, "account", 1, &duels, &wins), SQLITE_OK);
 	BOOST_CHECK_EQUAL(wins, 3);
 	BOOST_CHECK(!G_DuelTutorialBeginner(duels, wins, &session, 2, 2, 3, 2));
 	BOOST_REQUIRE_EQUAL(G_DuelTutorialStoredDuels(db, "old", 1, &duels, &wins), SQLITE_OK);
@@ -235,8 +252,8 @@ BOOST_AUTO_TEST_CASE(stored_experience_survives_session_reset)
 	BOOST_CHECK_EQUAL(duels, 0);
 	for (int i = 0; i < 10; ++i)
 		BOOST_REQUIRE_EQUAL(sqlite3_exec(db, i < 3 ?
-			"INSERT INTO LocalDuelTrackSummary VALUES(0,'duel','','veteran',1,'other',1,0)" :
-			"INSERT INTO LocalDuelTrackSummary VALUES(0,'duel','','other',1,'veteran',1,0)",
+			"INSERT INTO LocalDuelTrackSummary VALUES(1,'duel','','veteran',1,'other',1,0)" :
+			"INSERT INTO LocalDuelTrackSummary VALUES(1,'duel','','other',1,'veteran',1,0)",
 			NULL, NULL, NULL), SQLITE_OK);
 	duel_tutorial_session_t reconnected = {};
 	BOOST_REQUIRE_EQUAL(G_DuelTutorialStoredDuels(db, "veteran", 1, &duels, &wins), SQLITE_OK);
@@ -249,7 +266,7 @@ BOOST_AUTO_TEST_CASE(stored_experience_survives_session_reset)
 	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
 }
 
-BOOST_AUTO_TEST_CASE(rated_history_counts_both_modes_but_not_unrated_duels)
+BOOST_AUTO_TEST_CASE(rated_history_counts_force_only_and_not_unrated_duels)
 {
 	sqlite3 *db = NULL;
 	int duels = 0, wins = 0;
@@ -261,8 +278,8 @@ BOOST_AUTO_TEST_CASE(rated_history_counts_both_modes_but_not_unrated_duels)
 		"(1,'x','PLAYER',1000,1000),(1,'player','x',-999,-999),"
 		"(2,'player','x',1100,1000)", NULL, NULL, NULL), SQLITE_OK);
 	BOOST_REQUIRE_EQUAL(G_DuelTutorialRatedDuels(db, "player", &duels, &wins), SQLITE_OK);
-	BOOST_CHECK_EQUAL(duels, 3);
-	BOOST_CHECK_EQUAL(wins, 2);
+	BOOST_CHECK_EQUAL(duels, 2);
+	BOOST_CHECK_EQUAL(wins, 1);
 	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "DROP TABLE LocalDuel", NULL, NULL, NULL), SQLITE_OK);
 	BOOST_CHECK_NE(G_DuelTutorialRatedDuels(db, "player", &duels, &wins), SQLITE_OK);
 	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
