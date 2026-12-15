@@ -626,9 +626,16 @@ from (or returned to) the larger (or smaller) team first so teams stay even.
 ===============
 */
 void G_ApplyFakeClientsSpectators( void ) {
+	static qboolean applying = qfalse;
 	int i, specCount = 0;
-	const int target = Com_Clampi( 0, MAX_CLIENTS, g_fakeClientsSpectators.integer );
-	const qboolean teamGame = (qboolean)(BG_IsTeamGame( level.gametype ) &&
+	int target;
+	qboolean teamGame;
+
+	if ( applying || !level.clients || !level.gentities ) {
+		return;
+	}
+	target = Com_Clampi( 0, MAX_CLIENTS, g_fakeClientsSpectators.integer );
+	teamGame = (qboolean)(BG_IsTeamGame( level.gametype ) &&
 		level.gametype != GT_ARCADE && level.gametype != GT_SIEGE);
 
 	if ( level.gametype == GT_DUEL || level.gametype == GT_POWERDUEL ||
@@ -636,7 +643,8 @@ void G_ApplyFakeClientsSpectators( void ) {
 		return;
 	}
 
-	for ( i = 0; i < sv_maxclients.integer; i++ ) {
+	applying = qtrue;
+	for ( i = 0; i < level.maxclients; i++ ) {
 		if ( level.clients[i].pers.connected == CON_CONNECTED &&
 			(g_entities[i].r.svFlags & SVF_BOT) &&
 			level.clients[i].sess.sessionTeam == TEAM_SPECTATOR ) {
@@ -648,7 +656,7 @@ void G_ApplyFakeClientsSpectators( void ) {
 		int best = -1, bestCount = -1, teamCount[TEAM_NUM_TEAMS] = { 0 };
 		const qboolean toSpectator = (qboolean)(specCount < target);
 
-		for ( i = 0; i < sv_maxclients.integer; i++ ) {
+		for ( i = 0; i < level.maxclients; i++ ) {
 			const gclient_t *cl = &level.clients[i];
 			const team_t team = cl->sess.sessionTeam;
 
@@ -657,7 +665,7 @@ void G_ApplyFakeClientsSpectators( void ) {
 			}
 		}
 
-		for ( i = sv_maxclients.integer - 1; i >= 0; i-- ) {
+		for ( i = level.maxclients - 1; i >= 0; i-- ) {
 			const gclient_t *cl = &level.clients[i];
 			int score;
 
@@ -694,6 +702,7 @@ void G_ApplyFakeClientsSpectators( void ) {
 			break; // SetTeam refused (locked team, full game); avoid looping forever
 		}
 	}
+	applying = qfalse;
 }
 
 /*

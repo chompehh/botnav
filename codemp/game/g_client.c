@@ -3308,6 +3308,8 @@ void ClientBegin( int clientNum, qboolean allowTeamReset ) {
 	}
 
 	G_QueueLegacyGametypeInfo(clientNum);
+	if ((ent->r.svFlags & SVF_BOT) && g_fakeClientsSpectators.integer > 0)
+		G_ApplyFakeClientsSpectators();
 }
 
 static qboolean AllForceDisabled(int force)
