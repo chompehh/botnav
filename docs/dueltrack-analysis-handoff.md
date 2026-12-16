@@ -134,3 +134,43 @@ Proposed, in order of value; none are implemented:
 
 Each change needs a unit test in `tests/` using engine-free helpers, a manifest update, and
 a doc entry in `docs/bot-cvar-outline.md`.
+
+## 7. Sequence-analysis status and method rules (Gemini rounds)
+
+No bot AI change is approved from the telemetry yet. Every round so far (View C matched
+control, 5-20 s spreads, FP-to-HP slopes, footing/yaw, H1/H2/H5 scripts) was reviewed and
+found confounded, circular or buggy. Counter-PTK 750/1100 ms stays as is.
+
+Verified facts:
+- `Dueltracks` is a release tag; `type=21` is Arcade; geometry is sampled (use ASOF and cap
+  the gap); dedupe key is `(parent_id, participant_key, event_index)`; join is
+  `events.parent_id = sessions.record_id`.
+- Data scale: 83 human-vs-human FF duels (4 humans), 524 human-vs-bot FF duels (13 humans,
+  one has 203). Treat 3-player cells as weak; run leave-one-player-out.
+- `force` rows log when FP drops; drain repeats each frame, so use rising edges (gap >= 300 ms
+  or FP rise). Grip needs the same edge rule. There is no kick event type
+  (`knockdown_followup` is the nearest). `saber_return_punish` fires on any saber flight.
+- Labels (overcommit, punish_success, reset_success, pressure_success, counter_success,
+  force_to_saber) are derived from FP/HP/range, so using them as evidence is circular.
+
+Bugs to avoid (all seen in Gemini scripts):
+1. Row-multiplying joins (`SUM(p_n)` over a join with per-player rows).
+2. `COALESCE(hp, 0)` and `COALESCE(snapshot, current)` turn missing data or deaths into
+   zeros or "no change". Keep NULL; report death/end-of-duel separately; cap snapshot lateness.
+3. `A`/`B` labels from sorted keys. Use roles (starter `S`, responder `R`) plus kind.
+4. n-gram outcomes taken from a different actor than the grouping actor.
+5. Lateral "first response" joins that include NULL-token rows (regen, damage, range).
+6. "none_able" used for "no logged action". Define `could_act` (e.g. FP >= 20 for pull).
+7. Look-back windows that include the event itself (`t BETWEEN t-600 AND t`).
+8. Outcomes measured from the opener instead of the response; drain heal not removed.
+9. Guessed footing codes for crouch-jump/roll; verify against `g_account.c` first.
+10. Comparing to a "no opener" baseline that is all-negative; compare reactions to each other
+    within an opener and state bucket.
+
+Counter reference (Shade's manual): saber throw -> block (best), evade, drain the thrower;
+grip -> nine survivals; PK/PTK -> crouch-jump, counter-pull, push, rage, absorb, heal; kick ->
+pull within ~250 ms and back off ~450 ms.
+
+Next queries owed: ordered token stream with role labels; 3-5-grams with matched controls;
+responder-perspective 20 s exchanges; HP-per-FP exchange rate with drain-heal separated;
+throw outbound vs return; bot-personality APS; hand-check 10 raw chains.
