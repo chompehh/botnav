@@ -20,9 +20,26 @@ step has its situation. Do not claim planning, reasoning or counters from token 
   followed by a power. Anims 1153/1159/1162 are landings, not kicks.
 - **PK / PTK**: pull-kick (pull a target, flip kick about 0.5 s later; valid when the enemy is airborne,
   knocked down, using a power or swinging) and pull-throw-kick (pull plus saber throw plus kick; about
-  30 shield + 20 HP and about 40 FP, two in a row is about 100 damage). "PPK" appears in the owner's
-  notes; its exact meaning is unconfirmed, so ask before assuming. Pull and push cost 20 FP.
+  30 shield + 20 HP and about 40 FP, two in a row is about 100 damage). Pull and push cost 20 FP.
   See `ff-concepts-handoff.md` section 2.
+- **PPK** (owner's definition): Pull-Pull-flipKick, or any push/pull combination followed by a flipkick
+  (Push-Pull-Flipkick and so on). Used at longer range and for anti-drain: the stuns keep the opponent
+  unable to act or drain long enough to regenerate FP for a PTK, a long-range saber throw or a toss kick.
+- **Toss kick** (owner's definition): a saber throw that is held and maintained while the player moves in
+  toward the opponent, so both the throw and a flipkick land. It deals about the damage of a PTK without
+  spending FP on push or pull. It is highly effective and currently one of the easiest ways to beat our
+  bots, so analyse it as a priority.
+  - Detect: a `throw_start` whose throw is still active (before its `throw_end`) while the thrower closes
+    distance (geometry closing speed above zero) and a flipkick rising edge occurs inside that window.
+    Separate it from PTK (a pull within about 1 s before the throw) and from a plain throw.
+  - Per toss kick record: release distance (`throw_start.amount`), `throw_yaw_offset`, approach speed and
+    footing, thrower and victim FP and HP, time from release to flipkick, `throw_end` hit/miss and
+    throw damage, kick damage (victim `damage` rows by `damage_source`), the victim's reaction in the
+    window (block, evade, drain the thrower, absorb, counter-throw, back off) and whether it was
+    available (FP, footing).
+  - Compare humans against bots (kind 0) and against bot victims. Report how often bots defend a toss
+    kick versus a plain throw, which defense works and how early. This is the highest-value input for
+    a bot counter-rule.
 - **Counters** (Shade's manual): saber throw is answered by block, evade, drain the thrower, counter-throw,
   absorb. Grip by 9 survivals and crouch-jump. PK/PTK by crouch-jump, counter-pull, push, rage, absorb, heal.
   Kick by pull within about 250 ms of landing, or backing off about 450 ms.
@@ -74,17 +91,19 @@ does not match `sessions.record_id`.
 3. **Situation then action.** For each important situation (opener, range band, footing, FP bands for both
    players, opponent defense/recovery state), report which responses are followed by better victim
    outcomes, split by reaction time. Compare within a situation, not against a pooled baseline.
-4. **Counters.** For each opener in the counter list in section 2, measure how often each counter is
+4. **Toss kick, PPK and PTK.** Detect and tabulate each (section 2 definitions), landed versus not, with
+   the full per-step context, human versus bot, and the victim's defensive options and timing.
+5. **Counters.** For each opener in the counter list in section 2, measure how often each counter is
    available (FP, footing, range), how often it is used, how fast, and what happens to HP and FP of the
    responder afterward. Separate "could have acted" from "did nothing".
-5. **Sequences over 5/10/20 s with landed steps only.** Rebuild flipkick+throw/PTK combos counting only
+6. **Sequences over 5/10/20 s with landed steps only.** Rebuild flipkick+throw/PTK combos counting only
    landed steps per matchup. Add retry detection (identical rising edges within a window) and
    change-of-plan rates (switch, repeat, retreat) after a miss versus after a hit.
-6. **FP economy.** HP per FP exchange with drain-heal removed, controlling for start lead, footing,
+7. **FP economy.** HP per FP exchange with drain-heal removed, controlling for start lead, footing,
    knockdown, airborne.
-7. **Bot vs human gap.** For the same situation key, compare what humans do against what the bots do
+8. **Bot vs human gap.** For the same situation key, compare what humans do against what the bots do
    and their outcomes. The gaps are the candidate bot changes.
-8. **Report.** For every candidate rule: the situation, the action, the numbers (HP and FP separate), n,
+9. **Report.** For every candidate rule: the situation, the action, the numbers (HP and FP separate), n,
    duels, players, max_player_share, LOPO result, the SQL, and a caveat. Mark each as
    `ready`, `needs more data`, or `reject`. Renumber `findings.md`.
 
