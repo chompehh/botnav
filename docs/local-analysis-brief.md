@@ -192,6 +192,44 @@ responsiveness** (section 8). Use the same cell rules and the step table from st
 - Output: a table of stimulus -> human median reaction ms -> bot median reaction ms -> outcome
   association, with n, players, LOPO. Include a short list of candidate window changes.
 
+## 8b. Answers to the step 1-2 questions, and long-horizon scope (added after the first local run)
+- **Toss kick detector.** `throw_start` fires when `saberInFlight` rises and `throw_end` when it falls
+  (`g_account.c`, search `DUEL_TRACK_EVENT_THROW_START`), so a flipkick edge between them is the
+  right test. A held throw is a long flight. Add these filters instead of dropping the idea:
+  flight duration `throw_end - throw_start` (print its distribution first and pick the held
+  cluster from the data), thrower closing speed over the flight, and `saber_position_valid` with
+  `saber_x/y/z` vs the opponent position (is the blade near the opponent at the kick?). A kick edge at the
+  same ms as `throw_end` is the blade returning, not a toss kick: require kick edge at least 150 ms
+  before `throw_end`. Keep the pull-in-last-1s exclusion. 35 candidates is fine: report it as
+  descriptive and widen by also scoring ALL throws with a kick within the flight, then by flight duration.
+  The throw missing while the kick lands is expected: the throw is pressure and the kick is the damage.
+- **Kick hits vs grip kicks.** Exclude kicks within 1.5 s of the actor's own grip span (grip kick) and
+  report them as a separate token class `gripkick`. `damage_source` (the MOD) on the damage row
+  also distinguishes kick damage; list its values by class.
+- **Long horizon (required).** Stop analysing 3-7 step chains. Build windows of 5, 10 and 20 s per
+  duel and per player. For each window report net HP+armor and FP of both sides at start and end,
+  time spent per range bucket, mean closing speed, time retreating vs advancing (footing code 2 vs 1),
+  and counts of rising-edge actions by class. Then ask what the window winners did: PPK/throw
+  frequency, drain denied or drain taken, retreats, and recovery to FP>=40. Keep fixed windows
+  and event-anchored windows (from a drain start, a knockdown, a heal, or FP crossing 20).
+- **Escape and chase.** Detect chase (sustained closing, advance footing, target FP/HP lower) and escape
+  (sustained retreat from a closer enemy) episodes of at least 2 s. Report: what ended them, damage taken
+  while escaping, whether retreat broke drain range (512) or line of sight, and what the escaper did
+  with FP (throw, speed, regen). Compare high-Elo humans with bots.
+- **Map-aware retreats.** Duel `geometry` has positions; join the duel's map (in `sessions`, check the column)
+  and bin positions into a coarse grid (for example 128 unit cells) per map. For each escape episode, record
+  the cell path. Find cells and corridors humans repeatedly retreat through (at least 3 players, at least
+  30 episodes) and where retreats succeed. Cross-check with the strafe tracks: the strafe
+  route tables (`exportStrafeTrack`, the `Strafetracks*` releases, `scripts/strafetrack_report.py`)
+  give recorded human routes with start/landing nodes, speeds and bot deaths. Treat them as
+  candidate retreat paths: overlay escape cells with route start/landing nodes per map and report
+  overlaps. Use ALL strafetrack CSVs (inputs part1..4 are snapshots, check
+  `docs/bot-cvar-outline.md` around the `Strafetracks4` note before combining). The goal is a
+  list of named places per map (grid cell, direction, success rate) a bot could retreat to, not a
+  general claim.
+- **Report format for steps 7-8.** For each finding: stimulus or situation, window length, n, players,
+  max_player_share, LOPO, HP and FP effects separately, and the query. End with ready / needs data / reject.
+
 ## 9. Do not
 - Claim cause, intent, or planning. Say "associated with".
 - Build cells from three or fewer players without marking them weak.
