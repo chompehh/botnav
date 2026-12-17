@@ -1187,6 +1187,12 @@ static void G_AddBot( const char *name, float skill, const char *team, int delay
 			bot->client->sess.sessionTeam = PickTeam( -1 );
 	}
 
+	else if ( level.gametype != GT_DUEL && level.gametype != GT_POWERDUEL && level.gametype != GT_SIEGE )
+	{
+		// non-team modes: do not inherit a stale spectator team from the slot's previous occupant
+		bot->client->sess.sessionTeam = TEAM_FREE;
+	}
+
 	if ( level.gametype == GT_SIEGE )
 	{
 		bot->client->sess.siegeDesiredTeam = bot->client->sess.sessionTeam;
