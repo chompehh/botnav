@@ -230,6 +230,35 @@ responsiveness** (section 8). Use the same cell rules and the step table from st
 - **Report format for steps 7-8.** For each finding: stimulus or situation, window length, n, players,
   max_player_share, LOPO, HP and FP effects separately, and the query. End with ready / needs data / reject.
 
+## 8c. Review of the steps 3-8 run (corrections before the next run)
+- **My 8b toss-kick rule was too strict; revert it.** The local run found the flipkick edge is effectively
+  CONTACT time (98% of hits within 100 ms). A toss kick lands as the thrower arrives, often just before
+  the blade returns, so a kick edge near `throw_end` is legitimate. New test: any non-gripkick flipkick
+  edge in `[throw_start, throw_end + 500 ms]`, thrower closing, no pull in the 1 s before the throw.
+  First print the distribution of `kick_edge - throw_start` for ALL throw+kick pairs (any flight length)
+  and look for a cluster. Also use the saber columns: `saber_x/y/z`, `saber_position_valid`, `aim_*` are
+  in the `events` table (see `g_account.c` event column list), NOT geometry. Join them from the thrower's
+  event rows nearest the kick. Ask the owner for 2-3 known toss kick examples (duel id and time) as ground truth.
+- **Dump-throw comparison (7a-2) is unsafe as written.** The ASOF join uses `f.t >= t+10000` with no
+  upper bound, so the "10 s later" row can be far later or the duel's last row. Bound it (9-11 s) and drop
+  rows without one. Dump (FP 20-29) vs keep (50+) is also confounded by who was already losing and
+  by recent FP spending; stratify by HP+armor lead band and opponent FP band before reading it. Do not
+  conclude "dumps deal less damage" yet.
+- **Reaction times (7b) are not usable as a window change.** `rx` is the first logged token of ANY kind,
+  including idle movement or a reflex swing, and `rx_ms` quantiles are among responders who reacted only
+  (7-26% did not). Redo per stimulus with RELEVANT responses only (pull/push/defense/evade/crouch-jump
+  for a kick; block/evade for a throw; break/pull for grip), report the no-response share
+  as censored (not dropped), and use survival-style percentiles (median including non-responders as
+  >1500). Compare bots by `controller_skill` and by `.jkb`.
+  Also fix the WHERE precedence in 7b (the `or` clause).
+- **Step 4/5 caveats are right**: a flipkick hit flag after a pull is not the stun payoff, and reaction
+  tokens are not outcomes. For PK/PPK measure the damage/HP+armor change over the 2 s after the
+  pull (victim timeline) and whether the victim acted during the stun, versus a pull with no kick.
+- **Window winners (6) are circular**; replace with anchored windows: from a drain start, knockdown,
+  or FP crossing 20, compare outcomes at +5/10/20 s by what the player did first, stratified by start state.
+- **Still to do**: escape/chase episodes, map-aware retreats and strafetrack overlay, retry/change-of-plan
+  on landed-only sequences, FP economy with drain-heal removed. Do these next, in that order.
+
 ## 9. Do not
 - Claim cause, intent, or planning. Say "associated with".
 - Build cells from three or fewer players without marking them weak.
