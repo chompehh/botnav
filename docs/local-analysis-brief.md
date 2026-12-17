@@ -107,7 +107,92 @@ does not match `sessions.record_id`.
    duels, players, max_player_share, LOPO result, the SQL, and a caveat. Mark each as
    `ready`, `needs more data`, or `reject`. Renumber `findings.md`.
 
-## 6. Do not
+## 6. Extra plan steps
+Do these before step 9 (Report) of the work plan: **step 7a, anti-drain** (section 7) and **step 7b,
+responsiveness** (section 8). Use the same cell rules and the step table from step 1.
+
+## 7. Anti-drain (owner priority; probably the hardest skill and needed to beat high-level players)
+### Concept
+- Drain: spend FP in 5 FP steps, the victim loses up to 4 FP, the drainer gains 4 HP. Never used below 20 FP.
+  The drainer regenerates about 5 FP before the victim does, so drain favours whoever starts it.
+  Drain lock: both players drain and the one with the FP and HP edge wins.
+- Anti-drain means denying the opponent a safe drain so they cannot heal. Techniques (manual and
+  `tutorial-curriculum.md` rows 103, 131-133, 138, 145, 210):
+  1. Retreat and keep range above drain range (`MAX_DRAIN_DISTANCE` 512) or break line of sight around cover.
+  2. Long-range saber throws. A throw dumps our FP so the opponent gains nothing from draining us,
+     and the thrown blade threatens them while they drain.
+  3. PPK / PTK spam (pull and push stuns with kicks): they keep the opponent stunned or unable to act,
+     so no drain starts, and they buy time to regenerate FP for a throw, PTK or toss kick.
+  4. Pure aggression: stay in the opponent's face with high DPS so drain is unsafe (a drainer is
+     stationary and committed).
+  5. Speed or rage-speed rush against a low-HP drainer (rage, speed, forward flipkicks even if gripped).
+  6. Use pull on a draining opponent (draining is a pullable state).
+  7. Counter-measures by the drainer: roll-drain, speed around corners, tapping drain right after a
+     thrown saber returns while the thrower's FP is low, punishing an anti-drainer who dumped FP to zero
+     with PK.
+- Core tradeoff: dumping FP denies drain but leaves nothing for defense (grip break, pull, absorb), so
+  the question is when each technique is worth its FP and exposure.
+
+### What the bots do today (verify, do not trust this summary blindly)
+- `NewBotAI_GetAntiDrainWeight` (`ai_main.c`, search by name), `bot_antidrainbias` (default 0 means off).
+  It only triggers when the enemy can drain, the bot has a saber out, and either low FP (<=25) vs enemy
+  FP>=20, or an anti-drain pressure state (`NewBotAI_ShouldUseAntiDrainPressure`: HP+armor lead >= 30,
+  FP lead >= 20 out of drain range or >= 40 with >= 60 FP inside it), or FP deficit >= 20 with HP lead >= 30.
+  Weight adds for low enemy HP, low own FP and lightning range, and feeds throw, lightning and PK weights.
+- `NewBotAI_SaberThrowAntiDrainDump` (`ai_combat_tuning.h`): dump throw only if aggression leaning, enemy
+  hurt, drain-capable and in drain range, no immediate threat, FP >= 20, leaving < 10 FP, and HP+armor lead below
+  `NEWBOTAI_PTK_ADVANTAGE_LEAD`. Earlier data: bots that ended under 10 FP while ahead netted -20.5 HP+AP
+  over 6 s (n=66) vs -3.7 keeping 25+ FP (n=443).
+- Gaps to test: no explicit retreat-out-of-drain-range behaviour tied to anti-drain, no PPK spam loop as an
+  anti-drain tool, bots have no response to "enemy is about to drain" beyond weights.
+
+### Questions the data must answer (all with the step-table context: range, footing, velocity, HP, FP)
+1. **Drain starts.** For every drain rising edge, record the drainer's and victim's HP, FP, range, footing,
+   velocity, whether the victim was stunned, in knockdown, swinging or retreating, the previous 3 s of
+   the victim's actions, and how many FP the drain lasted. What did the victim do in the 3 s before the
+   drain that left them open?
+2. **Safe versus unsafe drains.** Classify each drain as interrupted (drainer damaged, pulled, pushed,
+   knocked down, or victim left range within 1 s), or completed. What predicts an interrupted drain
+   (victim pressure type, range, drainer FP)? Report drainer HP gain and victim FP loss, plus what the
+   drainer lost while draining (the damage they took).
+3. **Denial techniques.** For each technique in the concept list, find episodes where an opponent
+   with HP deficit and FP >= 20 did NOT successfully drain for the next 5, 10, 20 s, and what the
+   anti-draining player did. Compare against episodes where drain succeeded. Count drain attempts
+   per 60 s and healing gained per 60 s by matchup and by whether the opponent was a high-Elo human.
+4. **Dump throws.** Throws made at FP under 10 afterward: what was the opponent's FP, HP, range, did
+   they drain afterward, did the throw hit (`throw_end`), and what happened to HP, FP both sides over
+   5/10/20 s? Compare high-Elo humans against bots. Prior numbers above are only directional.
+5. **PPK/PTK spam as denial.** Chains of push/pull plus flipkick at range: how often the opponent
+   drained in the window afterward, how much FP the chain cost, and whether FP regenerated enough for a
+   follow-up throw, PTK or toss kick.
+6. **Retreat as anti-drain.** After a drain attempt by the opponent, or when they have FP and we are
+   behind, how often did the top humans increase range above 512, break line of sight, or turn?
+   Closing speed and footing matter here.
+7. **Drain locks.** Both draining: who wins, by FP and HP difference at start and range, and when the
+   losing side's best exit was (speed, rage, throw, break range, pull).
+8. **Bot gap.** Bots with `bot_antidrainbias` 0 versus humans: drain denial rate and heal gained per 60 s.
+   Which techniques do humans use that bots never use?
+
+## 8. Responsiveness (make bots faster to counter and to be aggressive)
+- Goal: higher-level bots must react within the human median window or faster to enemy actions and take
+  initiative earlier. Level 10 already has zero configured delay; this is about the code's own reaction
+  gating, readiness windows and decision cadence (`NewBotAI_GetReactionBonus`, counter-PTK readiness,
+  `NewBotAI_ReactToBeingGripped`, `NewBotAI_TryReactiveForcePull`, `NewBotAI_GetThrowSurvivalDefense`,
+  saber counter readiness).
+- Measure, per matchup and per stimulus (opener) and with the opener's context: the time from the
+  enemy's rising edge to the responder's first deliberate reaction. Report the distribution
+  (p10, p25, median, p75, p90) for humans and for bots separately, only for situations where the
+  responder could act (FP, footing, not stunned). Do not use a pooled all-situation baseline.
+- Then find: (a) which stimuli bots answer later than humans, (b) whether a faster answer is associated
+  with a better outcome for the responder, within the same situation, (c) how long bots wait before
+  starting their own offense after a good opportunity (enemy knocked down, drained, thrown out of
+  range, FP low), and (d) how often bots take no action when the human median would have acted.
+- Existing code constants of note: counter-PTK pull readiness window 750-1100 ms at range 400 (do not
+  change without data pointing to about 600 ms), post-kick escape, throw survival defenses.
+- Output: a table of stimulus -> human median reaction ms -> bot median reaction ms -> outcome
+  association, with n, players, LOPO. Include a short list of candidate window changes.
+
+## 9. Do not
 - Claim cause, intent, or planning. Say "associated with".
 - Build cells from three or fewer players without marking them weak.
 - Treat opener outcome as responder outcome, or count a missing snapshot as zero.
