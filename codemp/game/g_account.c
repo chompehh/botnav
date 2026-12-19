@@ -49,7 +49,7 @@ static char LOCAL_DUELTRACK_DB_PATH[MAX_OSPATH];
 #define BOT_DUEL_SEED_ELO_DEFAULT 1000.0f
 //Duel "type" used for arcade rows, matching the arcade leaderboard type in G_AddDuel.
 #define TRACKED_ARCADE_DUEL_TYPE 21
-#define TRACKED_CAPTURE_VERSION 15
+#define TRACKED_CAPTURE_VERSION 16
 #define TRACKED_FORCE_NOTE_SELECTED_FALLBACK "selected_fallback"
 #define TRACKED_AIR_NOTE_JUMP "jump"
 #define TRACKED_DECISION_NOTE_WALL_ESCAPE "wallescape"
@@ -179,7 +179,9 @@ typedef enum
 	DUEL_TRACK_EVENT_DECISION,
 	DUEL_TRACK_EVENT_COMMAND_SAMPLE,
 	DUEL_TRACK_EVENT_SPAN_START,
-	DUEL_TRACK_EVENT_SPAN_END
+	DUEL_TRACK_EVENT_SPAN_END,
+	DUEL_TRACK_EVENT_VISIBILITY,
+	DUEL_TRACK_EVENT_DRAIN_TRANSFER
 } duel_track_event_type_t;
 
 typedef struct
@@ -273,6 +275,10 @@ typedef struct
 	int lastButtons;
 	int lastSaberMove;
 	int lastOpponentHealthArmor;
+	int visibilityKnown;
+	int lastOpponentVisible;
+	int nextVisibilitySample;
+	int nextDrainTransferSample;
 	int lastAttackTime;
 	duel_capture_swing_t swing;
 	int lastRightMove;
@@ -1257,6 +1263,8 @@ static qboolean G_ShouldCaptureTrackedGeometryEvent(int eventType)
 	case DUEL_TRACK_EVENT_DEFENSE:
 	case DUEL_TRACK_EVENT_ATTACK_SAMPLE:
 	case DUEL_TRACK_EVENT_DECISION:
+	case DUEL_TRACK_EVENT_VISIBILITY:
+	case DUEL_TRACK_EVENT_DRAIN_TRANSFER:
 		return qtrue;
 	default:
 		return qfalse;
@@ -1733,6 +1741,8 @@ static const char *G_GetTrackedEventTypeName(int eventType)
 	case DUEL_TRACK_EVENT_COMMAND_SAMPLE: return "command_sample";
 	case DUEL_TRACK_EVENT_SPAN_START: return "span_start";
 	case DUEL_TRACK_EVENT_SPAN_END: return "span_end";
+	case DUEL_TRACK_EVENT_VISIBILITY: return "visibility";
+	case DUEL_TRACK_EVENT_DRAIN_TRANSFER: return "drain_transfer";
 	case DUEL_TRACK_EVENT_COUNTER_SUCCESS: return "counter_success";
 	case DUEL_TRACK_EVENT_PUNISH_SUCCESS: return "punish_success";
 	case DUEL_TRACK_EVENT_SABER_RETURN_PUNISH: return "saber_return_punish";
@@ -2462,6 +2472,29 @@ void G_RecordTrackedDuelDecision(gentity_t *self, gentity_t *enemy, int amount, 
 	G_AddTrackedDuelEvent(runtime, DUEL_TRACK_EVENT_DECISION, level.time - runtime->duelStartTime,
 		amount, DUEL_TRACK_POWER_UNKNOWN, G_InferTrackedForceState(self, enemy),
 		G_GetTrackedRangeBucket(self, enemy), note, self, enemy);
+}
+
+void G_TrackedDuelRecordDrainTransfer(gentity_t *self, gentity_t *target, int forceLost, int healthGained)
+{
+	tracked_duel_runtime_t *runtime;
+	char note[32];
+
+	if (!G_IsTrackedDuelCollectionEnabled() || !self || !self->client || !target || !target->client ||
+		self->s.number < 0 || self->s.number >= MAX_CLIENTS ||
+		(forceLost <= 0 && healthGained <= 0))
+		return;
+	runtime = &g_trackedDuels[self->s.number];
+	if (!runtime->active || runtime->opponentClientNum != target->s.number ||
+		level.time < runtime->nextDrainTransferSample)
+		return;
+	runtime->nextDrainTransferSample = level.time + 250;
+	if (forceLost < 0) forceLost = 0;
+	if (healthGained < 0) healthGained = 0;
+	Com_sprintf(note, sizeof(note), "health_gain_%d", healthGained);
+	G_AddTrackedDuelEvent(runtime, DUEL_TRACK_EVENT_DRAIN_TRANSFER,
+		level.time - runtime->duelStartTime, forceLost, DUEL_TRACK_POWER_DRAIN,
+		G_InferTrackedForceState(self, target), G_GetTrackedRangeBucket(self, target),
+		note, self, target);
 }
 
 void G_BotLearnDecision(gentity_t *self, gentity_t *enemy, int stimulus, int response,
@@ -6414,6 +6447,25 @@ void G_UpdateTrackedDuelFrame(gentity_t *ent)
 	{
 		G_ClearTrackedDuelRuntime(ent->s.number);
 		return;
+	}
+
+	if (level.time >= runtime->nextVisibilitySample)
+	{
+		vec3_t eye;
+		int visible;
+		VectorCopy(ent->client->ps.origin, eye);
+		eye[2] += ent->client->ps.viewheight;
+		visible = OrgVisible(eye, opponent->client->ps.origin, ent->s.number);
+		runtime->nextVisibilitySample = level.time + 100;
+		if (!runtime->visibilityKnown || visible != runtime->lastOpponentVisible)
+		{
+			G_AddTrackedDuelEvent(runtime, DUEL_TRACK_EVENT_VISIBILITY,
+				level.time - runtime->duelStartTime, visible, DUEL_TRACK_POWER_UNKNOWN,
+				G_InferTrackedForceState(ent, opponent), G_GetTrackedRangeBucket(ent, opponent),
+				visible ? "clear" : "occluded", ent, opponent);
+			runtime->visibilityKnown = 1;
+			runtime->lastOpponentVisible = visible;
+		}
 	}
 
 	curForce = ent->client->ps.fd.forcePower;

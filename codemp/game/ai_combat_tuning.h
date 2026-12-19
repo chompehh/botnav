@@ -5,6 +5,54 @@
 #include "g_bot_learning.h"
 #include "../qcommon/q_fakeclients.h"
 
+enum
+{
+	NEWBOTAI_CORNER_NONE = 0,
+	NEWBOTAI_CORNER_APPROACH,
+	NEWBOTAI_CORNER_DRAIN,
+	NEWBOTAI_CORNER_RETURN,
+	NEWBOTAI_CORNER_HIDE,
+	NEWBOTAI_CORNER_OFFENSE,
+	NEWBOTAI_CORNER_THROW_FOLLOWUP
+};
+
+static inline int NewBotAI_CornerOffenseChance(float aggression)
+{
+	if (!isfinite(aggression) || aggression <= 0.0f)
+		return 0;
+	if (aggression > 1.0f)
+		aggression = 1.0f;
+	return (int)(15.0f + 65.0f * aggression);
+}
+
+static inline int NewBotAI_CornerOffenseChoice(int canThrow, int canLightning, int roll)
+{
+	if (canThrow && (!canLightning || roll < 50))
+		return 1;
+	return canLightning ? 2 : 0;
+}
+
+static inline int NewBotAI_CornerNextPhase(int phase, int visible, int expired)
+{
+	if (phase == NEWBOTAI_CORNER_APPROACH)
+		return visible ? NEWBOTAI_CORNER_DRAIN :
+			(expired ? NEWBOTAI_CORNER_RETURN : phase);
+	if (phase == NEWBOTAI_CORNER_DRAIN && expired)
+		return NEWBOTAI_CORNER_RETURN;
+	if (phase == NEWBOTAI_CORNER_RETURN && expired)
+		return NEWBOTAI_CORNER_NONE;
+	if (phase == NEWBOTAI_CORNER_HIDE && (visible || expired))
+		return NEWBOTAI_CORNER_NONE;
+	return phase;
+}
+
+static inline int NewBotAI_CornerShouldHide(int health, int maxHealth,
+	int enemyHasDrain, int enemyForce)
+{
+	return maxHealth > 0 && health > 0 && health * 100 <= maxHealth * 35 &&
+		enemyHasDrain && enemyForce > 0;
+}
+
 static inline int NewBotAI_DefenseReserve(float aggression)
 {
 	if (aggression < -1.0f) aggression = -1.0f;

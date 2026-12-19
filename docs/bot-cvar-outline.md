@@ -29,10 +29,26 @@ gates still take priority.
 | `g_newBotAITarget` | `-1` | Target selection mode. `-1` = default (closest), `-2` = humans only, `-3` = target nearest and issue/accept duels while otherwise fighting normally, `-4` = prefer humans then bots and default to force-duel offers while retreating/healing instead of attacking, `-5` = like `-4` but default to saber-duel offers, `>=0` = force specific client index. |
 | `bot_targetdistance` | `4096` | Max distance at which bots will acquire, keep, or keep waypoint-pursuing a target through walls. If the target exceeds this distance, the lock is dropped unless a new in-range target is found. |
 | `bot_target_timeout` | `3000` | How long (ms) a bot keeps its current lost-sight combat lock before fully falling back to normal navigation when it is not using waypoint pursuit retention. |
+| `bot_duelcorner` | empty | Optional single peek hint: `set bot_duelcorner "mapname x y z"`. Coordinates are the visible peek position, not the hidden cover position. The hint is considered only on that map when within 145 units; collision, ground, hazard, sight and power checks still apply. Clear the cvar to use automatic probes alone. |
 | `g_newBotAITargetDistance` | `4096` | Declared but currently unused (superseded by `bot_targetdistance`). |
 | `bot_lowhangingfruitHP` | `40` | HP threshold below which a target is considered "low-hanging fruit" (easy kill). |
 | `bot_lowhangingfruitdistance` | `1024` | Preferred cvar for the max distance at which bots will prioritize low-HP targets over a nearer normal target. |
 | `bot_lowhanginfruitDistance` | `1024` | Legacy alias for `bot_lowhangingfruitdistance`; spelling intentionally omits the second `g`. |
+
+In duels, a grounded bot that has just lost sight can probe nearby safe walking
+positions for a brief Drain peek and return, or pause behind cover at low health
+against a drain-capable opponent. The probes use the opponent's current position
+for planning, but a Drain still requires actual visibility and normal power
+legality. Danger, damage, movement recovery and route ownership interrupt the
+tactic. These are transient probes, not a persistent learned map of corners.
+Positive aggression can instead select an offensive peek: the bot moves to a
+safe visible point and can throw its saber with normal launch-clearance checks,
+then attempt a push or pull, or briefly use lightning. At close range it yields
+to normal combat and pullkick logic instead of insisting on returning to cover.
+On a recorded route, a nearby visible target is remembered for up to five
+seconds after it was last seen, including just before takeoff; after an airborne
+hop it can be reacquired on landing if visible and the existing combat and
+objective priorities permit it.
 
 ## Aggression System
 
@@ -1302,8 +1318,18 @@ Notes:
 | `bot_eloMiningLimit` | `0` | Maximum ranked human-vs-bot duels per human per UTC day, across bot levels and duel types. `0` or less disables the limit. Extra duels are recorded without changing either rating. |
 | `bot_botEloMiningLimit` | `5` | Maximum ranked bot-vs-bot duels per bot skill level per UTC day, across opponents and duel types. `0` or less disables the limit. Either level reaching the limit leaves the duel unranked. |
 
-| `bot_dueltracking_geometry` | `2` | Optional geometry on tracked duel events. `0` disables geometry; `1` captures it for damage/range/air/knockdown, attack and swing, counter/punish/follow-up, input, throw, dodge, defense, attack-sample and decision events; `2` captures geometry for all tracked non-command-sample events. Geometry is supplementary to duel recording and does not enable tracking by itself. |
+| `bot_dueltracking_geometry` | `2` | Optional geometry on tracked duel events. `0` disables geometry; `1` captures it for damage/range/air/knockdown, attack and swing, counter/punish/follow-up, input, throw, dodge, defense, attack-sample, decision, visibility and Drain-transfer events; `2` captures geometry for all tracked non-command-sample events. Geometry is supplementary to duel recording and does not enable tracking by itself. |
 | `bot_yawswitch` | `10` | Legacy/unused cvar; current wall-escape yaw behavior is hardcoded in `ai_main.c`. |
+
+Tracked duels from capture version 16 emit `visibility` events initially and
+when the sampled eye-to-opponent-origin solid trace changes (`amount` 1 clear,
+0 occluded; sampled at most every 100 ms). This is line of sight, not field of
+view or proof of player intent, and short transitions can be missed.
+`drain_transfer` records a confirmed resource transfer to the tracked opponent:
+`amount` is Force lost and `note` is `health_gain_N`. These events are sampled
+at most once per 250 ms, so their amounts are not totals and absence does not
+prove no transfer. Both event types remain subject to capture limits; geometry
+is present only when enabled.
 
 Prompt replies are bound only to the requesting player's tutorial or bot-chat
 preference for the current connection. They do not execute arbitrary console

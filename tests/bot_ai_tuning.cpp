@@ -7409,6 +7409,10 @@ BOOST_AUTO_TEST_CASE( duel_pursuit_starts_sooner_with_aggression_and_advantage )
 
 BOOST_AUTO_TEST_CASE( airborne_navigation_can_fight_without_releasing_route_movement )
 {
+	BOOST_CHECK( BotSFJ_RememberRouteEnemy(1, 1, 400, 0) );
+	BOOST_CHECK( !BotSFJ_RememberRouteEnemy(1, 1, 513, 0) );
+	BOOST_CHECK( !BotSFJ_RememberRouteEnemy(0, 1, 400, 0) );
+	BOOST_CHECK( !BotSFJ_RememberRouteEnemy(1, 0, 400, 0) );
 	BOOST_CHECK( BotSFJ_AirborneCombatAllowed(1, 0, 1, BOT_SFJ_INTENT_NAVIGATION, 0) );
 	BOOST_CHECK( !BotSFJ_AirborneCombatAllowed(0, 0, 1, BOT_SFJ_INTENT_NAVIGATION, 0) );
 	BOOST_CHECK( !BotSFJ_AirborneCombatAllowed(1, 1, 1, BOT_SFJ_INTENT_NAVIGATION, 0) );
@@ -7416,6 +7420,39 @@ BOOST_AUTO_TEST_CASE( airborne_navigation_can_fight_without_releasing_route_move
 	BOOST_CHECK( !BotSFJ_AirborneCombatAllowed(1, 0, 1, BOT_SFJ_INTENT_NAVIGATION, 1) );
 	BOOST_CHECK( !BotSFJ_AirborneCombatAllowed(1, 0, 1, BOT_SFJ_INTENT_RETREAT, 0) );
 	BOOST_CHECK( !BotSFJ_AirborneCombatAllowed(1, 0, 1, BOT_SFJ_INTENT_PURSUIT, 0) );
+}
+
+BOOST_AUTO_TEST_CASE( corner_cover_only_hides_against_a_capable_drainer_when_low )
+{
+	BOOST_CHECK( NewBotAI_CornerShouldHide(35, 100, 1, 1) );
+	BOOST_CHECK( !NewBotAI_CornerShouldHide(36, 100, 1, 1) );
+	BOOST_CHECK( !NewBotAI_CornerShouldHide(35, 100, 0, 1) );
+	BOOST_CHECK( !NewBotAI_CornerShouldHide(35, 100, 1, 0) );
+	BOOST_CHECK( !NewBotAI_CornerShouldHide(0, 100, 1, 1) );
+}
+
+BOOST_AUTO_TEST_CASE( corner_peek_transitions_are_bounded )
+{
+	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_APPROACH, 0, 0), NEWBOTAI_CORNER_APPROACH );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_APPROACH, 1, 0), NEWBOTAI_CORNER_DRAIN );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_APPROACH, 0, 1), NEWBOTAI_CORNER_RETURN );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_DRAIN, 1, 1), NEWBOTAI_CORNER_RETURN );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_RETURN, 0, 1), NEWBOTAI_CORNER_NONE );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_HIDE, 1, 0), NEWBOTAI_CORNER_NONE );
+}
+
+BOOST_AUTO_TEST_CASE( corner_offense_chance_requires_positive_aggression )
+{
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChance(-1.0f), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChance(0.0f), 0 );
+	BOOST_CHECK_GT( NewBotAI_CornerOffenseChance(0.5f), 0 );
+	BOOST_CHECK_GT( NewBotAI_CornerOffenseChance(1.0f), NewBotAI_CornerOffenseChance(0.5f) );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChance(2.0f), NewBotAI_CornerOffenseChance(1.0f) );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(1, 1, 0), 1 );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(1, 1, 50), 2 );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(1, 0, 99), 1 );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(0, 1, 0), 2 );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(0, 0, 0), 0 );
 }
 
 BOOST_AUTO_TEST_CASE( high_skill_counter_has_no_extra_post_hit_delay )

@@ -2237,6 +2237,8 @@ void ForceDrainDamage( gentity_t *self, gentity_t *traceEnt, vec3_t dir, vec3_t 
 				int	dmg = 0; //Q_irand( 1, 3 );
 				int dmg2 = 0;
 				int healthoverride = 0;
+				int oldTargetForce = traceEnt->client->ps.fd.forcePower;
+				int oldHealth = self->health;
 
 				if (self->client->ps.fd.forcePowerLevel[FP_DRAIN] == FORCE_LEVEL_1)
 				{
@@ -2325,6 +2327,9 @@ void ForceDrainDamage( gentity_t *self, gentity_t *traceEnt, vec3_t dir, vec3_t 
 					}
 					self->client->ps.stats[STAT_HEALTH] = self->health;
 				}
+				G_TrackedDuelRecordDrainTransfer(self, traceEnt,
+					oldTargetForce - traceEnt->client->ps.fd.forcePower,
+					self->health - oldHealth);
 
 #if _draintest
 				traceEnt->client->ps.fd.forcePowerRegenDebounceTime = level.time + g_forceDrainTargetRegenDelay.integer;//800 //don't let the client being drained get force power back right away

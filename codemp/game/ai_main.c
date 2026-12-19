@@ -37,6 +37,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #include "g_local.h"
 #include <limits.h>
+#include <stdio.h>
 #include "../qcommon/q_fakeclients.h"
 #include "qcommon/q_shared.h"
 #include "botlib/botlib.h"		//bot lib interface
@@ -1679,7 +1680,8 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 		bi.actionflags &= ~(ACTION_ATTACK | ACTION_ALT_ATTACK);
 		bs->doAttack = bs->doAltAttack = 0;
 	}
-	if (!duelAccept && !NewBotAI_DuelPrepareInputActive(bs, time))
+	if (!duelAccept && !NewBotAI_DuelPrepareInputActive(bs, time) &&
+		(!bs->cornerMode || time >= bs->cornerUntil))
 		BotSFJ_ApplyInput(bs, &bi, time, elapsed_time);
 	else if (duelAccept)
 	{
@@ -1927,6 +1929,7 @@ int BotAI(int client, float thinktime) {
 		BotNav_UpdateFlagPost(bs);
 	}
 	if ((!routeSoak || bs->sfjSoakState == 2) &&
+		(!bs->cornerMode || level.time >= bs->cornerUntil) &&
 		!NewBotAI_DuelAcceptInputActive(bs, level.time) &&
 		!NewBotAI_DuelPrepareInputActive(bs, level.time))
 	{
@@ -36961,12 +36964,341 @@ static qboolean NewBotAI_RunLostSightChoice(bot_state_t *bs, float thinktime, in
 	return qtrue;
 }
 
+static qboolean NewBotAI_CornerPeekPointSafe(bot_state_t *bs, gentity_t *enemy,
+	const vec3_t point)
+{
+	vec3_t eye;
+	if (!BotWaypointSkipPathSafe(bs, point, 145.0f) ||
+		!BotSFJ_WalkConnectionSafe(bs, point, bs->origin, 145.0f) ||
+		Distance(point, enemy->client->ps.origin) > MAX_DRAIN_DISTANCE - 24.0f)
+		return qfalse;
+	VectorCopy(point, eye);
+	eye[2] += bs->cur_ps.viewheight;
+	return OrgVisible(eye, enemy->client->ps.origin, bs->client) ? qtrue : qfalse;
+}
+
+static qboolean NewBotAI_CornerCoveredFromEnemy(bot_state_t *bs, gentity_t *enemy)
+{
+	vec3_t enemyEye;
+	VectorCopy(enemy->client->ps.origin, enemyEye);
+	enemyEye[2] += enemy->client->ps.viewheight;
+	return !OrgVisible(enemy->client->ps.origin, bs->origin, enemy->s.number) &&
+		!OrgVisible(enemy->client->ps.origin, bs->eye, enemy->s.number) &&
+		!OrgVisible(enemyEye, bs->origin, enemy->s.number) &&
+		!OrgVisible(enemyEye, bs->eye, enemy->s.number);
+}
+
+static qboolean NewBotAI_CornerForceUsable(bot_state_t *bs, gentity_t *enemy, int power)
+{
+	playerState_t *ps = &g_entities[bs->client].client->ps;
+	int powerLevel = ps->fd.forcePowerLevel[power];
+	if (!bot_forcepowers.integer || (g_forcePowerDisable.integer & (1 << power)) ||
+		!(ps->fd.forcePowersKnown & (1 << power)) ||
+		powerLevel <= FORCE_LEVEL_0 || powerLevel > FORCE_LEVEL_3 ||
+		ps->fd.forcePower < forcePowerNeeded[powerLevel][power] ||
+		ps->fd.forceButtonNeedRelease || ps->forceHandExtend != HANDEXTEND_NONE ||
+		!NewBotAI_CanUseForcePowerNow(bs, power) ||
+		!WP_ForcePowerUsable(&g_entities[bs->client], power) ||
+		!ForcePowerUsableOn(&g_entities[bs->client], enemy, power))
+		return qfalse;
+	return qtrue;
+}
+
+static qboolean NewBotAI_RunCornerTactic(bot_state_t *bs, int targetMode)
+{
+	gentity_t *self = &g_entities[bs->client];
+	gentity_t *enemy = bs->currentEnemy;
+	playerState_t *ps = &self->client->ps;
+	vec3_t point, direction, eye;
+	int visible, hide, i, offense, canThrow, canLightning;
+	char hintMap[MAX_QPATH], hintPath[MAX_QPATH + 10], extra;
+	float x, y, z;
+
+	if (bs->cornerMode && bs->cornerTarget > 0 && bs->cornerTarget <= level.maxclients)
+		enemy = &g_entities[bs->cornerTarget - 1];
+	if (!(ps->duelInProgress || level.gametype == GT_DUEL || level.gametype == GT_POWERDUEL) ||
+		NewBotAI_PassiveDuelMode(targetMode, ps->duelInProgress) ||
+		!enemy || !enemy->inuse || !enemy->client || enemy->health <= 0 ||
+		enemy->client->pers.connected != CON_CONNECTED || !PassStandardEnemyChecks(bs, enemy) ||
+		!PassLovedOneCheck(bs, enemy) ||
+		(ps->duelInProgress && ps->duelIndex != enemy->s.number) ||
+		(bs->cornerMode && enemy->client->pers.connectTime != bs->cornerConnectTime) ||
+		bs->sfjRoute || bs->sfjWalking || bs->sfjPhase != BOT_SFJ_PHASE_OFF ||
+		ps->groundEntityNum == ENTITYNUM_NONE || bs->runningLikeASissy ||
+		bs->runningToEscapeThreat || bs->combatAction == BOT_COMBAT_ACTION_RETREAT_DEFENSE ||
+		bs->lightRecoveryTarget || NewBotAI_IsRecoveryMovementActive(bs) ||
+		NewBotAI_HasExclusiveFlipkickMovement(bs) || bs->saberDefenseActive ||
+		BG_InRoll(ps, ps->legsAnim) ||
+		(ps->forceHandExtend != HANDEXTEND_NONE &&
+		 !(ps->fd.forcePowersActive & (1 << FP_DRAIN)) &&
+		 bs->cornerMode != NEWBOTAI_CORNER_RETURN &&
+		 bs->cornerMode != NEWBOTAI_CORNER_THROW_FOLLOWUP) ||
+		ps->fd.forceGripBeingGripped > level.time || BG_InKnockDown(ps->legsAnim) ||
+		(bs->cornerMode && bs->lastHurtTime > bs->cornerHurtTime))
+	{
+		bs->cornerMode = 0;
+		return qfalse;
+	}
+	visible = OrgVisible(bs->eye, enemy->client->ps.origin, bs->client);
+	if (!bs->cornerMode)
+	{
+		if (visible || level.time < bs->cornerNextTime || bs->beStill > level.time ||
+			bs->lastVisibleEnemyIndex != enemy->s.number || bs->lastVisibleEnemyTime <= 0 ||
+			level.time - bs->lastVisibleEnemyTime > 500 ||
+			Distance(ps->origin, enemy->client->ps.origin) > MAX_DRAIN_DISTANCE ||
+			Distance(ps->origin, enemy->client->ps.origin) < 160.0f ||
+			ps->forceHandExtend != HANDEXTEND_NONE)
+			return qfalse;
+		bs->cornerNextTime = level.time + 3000;
+		bs->cornerOffense = 0;
+		canThrow = ps->weapon == WP_SABER && !ps->saberInFlight &&
+			(ps->fd.forcePowersKnown & (1 << FP_SABERTHROW)) &&
+			!(g_forcePowerDisable.integer & (1 << FP_SABERTHROW));
+		canLightning = (ps->fd.forcePowersKnown & (1 << FP_LIGHTNING)) &&
+			!(g_forcePowerDisable.integer & (1 << FP_LIGHTNING));
+		offense = 0;
+		if (Q_irand(1, 100) <= NewBotAI_CornerOffenseChance(BotGetAggressionBias(bs)) &&
+			bot_forcepowers.integer && !NewBotAI_IsSaberOnlyDuel(bs))
+			offense = NewBotAI_CornerOffenseChoice(canThrow, canLightning, Q_irand(0, 99));
+		hide = NewBotAI_CornerShouldHide(self->health, ps->stats[STAT_MAX_HEALTH],
+			!NewBotAI_IsSaberOnlyDuel(bs) &&
+			!(g_forcePowerDisable.integer & (1 << FP_DRAIN)) &&
+			(enemy->client->ps.fd.forcePowersKnown & (1 << FP_DRAIN)) != 0 &&
+			ForcePowerUsableOn(enemy, self, FP_DRAIN),
+			enemy->client->ps.fd.forcePower);
+		if (hide)
+		{
+			if (!NewBotAI_CornerCoveredFromEnemy(bs, enemy))
+				return qfalse;
+			bs->cornerMode = NEWBOTAI_CORNER_HIDE;
+			bs->cornerUntil = level.time + 700;
+		}
+		else
+		{
+			if (!offense && (self->health >= ps->stats[STAT_MAX_HEALTH] - 15 ||
+				!bot_forcepowers.integer || (g_forcePowerDisable.integer & (1 << FP_DRAIN)) ||
+				!(ps->fd.forcePowersKnown & (1 << FP_DRAIN)) ||
+				ps->fd.forcePowerLevel[FP_DRAIN] <= 0 || enemy->client->ps.fd.forcePower <= 0 ||
+				(enemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB)) ||
+				ps->fd.forcePowerDebounce[FP_DRAIN] > level.time ||
+				!NewBotAI_CanUseForcePowerNow(bs, FP_DRAIN) ||
+				!WP_ForcePowerUsable(self, FP_DRAIN) ||
+				!ForcePowerUsableOn(self, enemy, FP_DRAIN)))
+				return qfalse;
+			i = 0;
+			if (sscanf(bot_duelcorner.string, "%63s %f %f %f %c", hintMap, &x, &y, &z, &extra) == 4 &&
+				isfinite(x) && isfinite(y) && isfinite(z))
+			{
+				Com_sprintf(hintPath, sizeof(hintPath), "maps/%s.bsp", hintMap);
+				VectorSet(point, x, y, z);
+				if (!Q_stricmp(hintPath, level.mapname) &&
+					NewBotAI_CornerPeekPointSafe(bs, enemy, point))
+					i = 1;
+			}
+			if (!i)
+			{
+				for (i = 0; i < 16; i++)
+				{
+					float yaw = (float)i * (6.28318530718f / 16.0f);
+					VectorSet(point, ps->origin[0] + 96.0f * cosf(yaw),
+						ps->origin[1] + 96.0f * sinf(yaw), ps->origin[2]);
+					if (NewBotAI_CornerPeekPointSafe(bs, enemy, point))
+						break;
+				}
+				if (i == 16)
+					return qfalse;
+			}
+			VectorCopy(ps->origin, bs->cornerCover);
+			VectorCopy(point, bs->cornerPeek);
+			bs->cornerMode = NEWBOTAI_CORNER_APPROACH;
+			bs->cornerUntil = level.time + (offense ? 1500 : 900);
+			bs->cornerOffense = offense;
+			bs->cornerThrowRequested = 0;
+			bs->cornerForceUsed = 0;
+		}
+		bs->cornerTarget = enemy->s.number + 1;
+		bs->cornerConnectTime = enemy->client->pers.connectTime;
+		bs->cornerHurtTime = bs->lastHurtTime;
+		bs->lostSightMode = NEWBOTAI_LOST_SIGHT_NONE;
+	}
+	bs->currentEnemy = enemy;
+	bs->frame_Enemy_Vis = visible;
+	bs->frame_Enemy_Len = Distance(ps->origin, enemy->client->ps.origin);
+	bs->doAttack = bs->doAltAttack = 0;
+	bs->forceMove_Forward = bs->forceMove_Right = bs->forceMove_Up = 0;
+	if ((visible && (NewBotAI_IsEnemySaberThreatImminent(bs) ||
+		NewBotAI_IsLethalEnemySwingImminent(bs) ||
+		NewBotAI_ShouldPreDefenseAgainstCollapse(bs))) || bs->frame_Enemy_Len < 120.0f)
+	{
+		bs->cornerMode = 0;
+		return qfalse;
+	}
+	if (bs->cornerOffense && visible && bs->frame_Enemy_Len <= NEWBOTAI_PULL_STUN_ONLY_RANGE)
+	{
+		bs->cornerMode = 0;
+		return qfalse;
+	}
+	if ((bs->cornerMode == NEWBOTAI_CORNER_RETURN ||
+		bs->cornerMode == NEWBOTAI_CORNER_THROW_FOLLOWUP) &&
+		ps->forceHandExtend != HANDEXTEND_NONE && level.time < bs->cornerUntil)
+	{
+		trap->EA_Move(bs->client, vec3_origin, 0);
+		return qtrue;
+	}
+	if (bs->cornerMode == NEWBOTAI_CORNER_HIDE)
+	{
+		if (NewBotAI_CornerNextPhase(bs->cornerMode, visible,
+			level.time >= bs->cornerUntil) == NEWBOTAI_CORNER_NONE ||
+			!NewBotAI_CornerCoveredFromEnemy(bs, enemy))
+		{
+			bs->cornerMode = 0;
+			return qfalse;
+		}
+		trap->EA_Move(bs->client, vec3_origin, 0);
+		return qtrue;
+	}
+	i = NewBotAI_CornerNextPhase(bs->cornerMode,
+		visible && !bs->cornerOffense, level.time >= bs->cornerUntil);
+	if (i != bs->cornerMode)
+	{
+		bs->cornerMode = i;
+		if (i == NEWBOTAI_CORNER_DRAIN)
+		{
+			bs->cornerUntil = level.time + 300;
+		}
+		else if (i == NEWBOTAI_CORNER_RETURN)
+		{
+			bs->cornerUntil = level.time + 1200;
+		}
+		else
+			return qfalse;
+	}
+	if (bs->cornerMode == NEWBOTAI_CORNER_APPROACH &&
+		!visible && !NewBotAI_CornerPeekPointSafe(bs, enemy, bs->cornerPeek))
+	{
+		bs->cornerMode = NEWBOTAI_CORNER_RETURN;
+		bs->cornerUntil = level.time + 1200;
+	}
+	if (bs->cornerOffense && bs->cornerMode == NEWBOTAI_CORNER_APPROACH && visible)
+	{
+		VectorSubtract(enemy->client->ps.origin, bs->eye, eye);
+		vectoangles(eye, bs->goalAngles);
+		MoveTowardIdealAngles(bs);
+		if (Distance(ps->origin, bs->cornerPeek) <= 20.0f)
+		{
+			bs->cornerMode = NEWBOTAI_CORNER_OFFENSE;
+			bs->cornerUntil = level.time + 1400;
+		}
+	}
+	if (bs->cornerMode == NEWBOTAI_CORNER_OFFENSE ||
+		bs->cornerMode == NEWBOTAI_CORNER_THROW_FOLLOWUP)
+	{
+		int power;
+		if (!visible || level.time >= bs->cornerUntil)
+		{
+			bs->cornerMode = NEWBOTAI_CORNER_RETURN;
+			bs->cornerUntil = level.time + 1200;
+		}
+		else
+		{
+			VectorSubtract(enemy->client->ps.origin, bs->eye, eye);
+			vectoangles(eye, bs->goalAngles);
+			MoveTowardIdealAngles(bs);
+			trap->EA_Move(bs->client, vec3_origin, 0);
+			if (bs->cornerMode == NEWBOTAI_CORNER_OFFENSE && ps->saberInFlight)
+			{
+				bs->cornerMode = NEWBOTAI_CORNER_THROW_FOLLOWUP;
+				bs->cornerUntil = level.time + 700;
+			}
+			if (bs->cornerMode == NEWBOTAI_CORNER_OFFENSE && bs->cornerOffense == 1 &&
+				InFieldOfVision(bs->viewangles, 30, bs->goalAngles) &&
+				NewBotAI_GetSaberthrow(bs) > 0 &&
+				NewBotAI_HasSafeSaberThrowClearance(bs, bs->viewangles))
+			{
+				trap->EA_Alt_Attack(bs->client);
+				if (!bs->cornerThrowRequested)
+					bs->cornerThrowRequested = level.time;
+				return qtrue;
+			}
+			if (bs->cornerMode == NEWBOTAI_CORNER_OFFENSE && bs->cornerOffense == 2 &&
+				NewBotAI_CornerForceUsable(bs, enemy, FP_LIGHTNING) &&
+				NewBotAI_GetLightningWeight(bs) > 0)
+			{
+				ps->fd.forcePowerSelected = FP_LIGHTNING;
+				trap->EA_ForcePower(bs->client);
+				bs->cornerMode = NEWBOTAI_CORNER_RETURN;
+				bs->cornerUntil = level.time + 1200;
+				return qtrue;
+			}
+			if (bs->cornerMode == NEWBOTAI_CORNER_THROW_FOLLOWUP && !bs->cornerForceUsed &&
+				bs->frame_Enemy_Len <= 360.0f &&
+				InFieldOfVision(bs->viewangles, 40, bs->goalAngles))
+			{
+				power = NewBotAI_IsEnemyPullable(bs) ? FP_PULL : FP_PUSH;
+				if (power == FP_PULL && !NewBotAI_CornerForceUsable(bs, enemy, power))
+					power = FP_PUSH;
+				if (NewBotAI_CornerForceUsable(bs, enemy, power))
+				{
+					ps->fd.forcePowerSelected = power;
+					trap->EA_ForcePower(bs->client);
+					bs->cornerForceUsed = 1;
+					if (power == FP_PULL && NewBotAI_IsPullkickOpportunity(bs))
+						NewBotAI_SchedulePullkickJump(bs);
+					return qtrue;
+				}
+			}
+			if (bs->cornerMode == NEWBOTAI_CORNER_THROW_FOLLOWUP && bs->cornerForceUsed)
+			{
+				bs->cornerMode = NEWBOTAI_CORNER_RETURN;
+				bs->cornerUntil = level.time + 1200;
+			}
+			else
+				return qtrue;
+		}
+	}
+	if (bs->cornerMode == NEWBOTAI_CORNER_DRAIN && visible &&
+		bs->frame_Enemy_Len <= MAX_DRAIN_DISTANCE &&
+		enemy->client->ps.fd.forcePower > 0 &&
+		!(enemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB)))
+	{
+		VectorSubtract(enemy->client->ps.origin, bs->eye, eye);
+		vectoangles(eye, bs->goalAngles);
+		MoveTowardIdealAngles(bs);
+		if (NewBotAI_CanSustainRecoveryDrain(bs))
+		{
+			ps->fd.forcePowerSelected = FP_DRAIN;
+			trap->EA_ForcePower(bs->client);
+		}
+		trap->EA_Move(bs->client, vec3_origin, 0);
+		return qtrue;
+	}
+	if (bs->cornerMode == NEWBOTAI_CORNER_DRAIN)
+	{
+		bs->cornerMode = NEWBOTAI_CORNER_RETURN;
+		bs->cornerUntil = level.time + 1200;
+	}
+	VectorCopy(bs->cornerMode == NEWBOTAI_CORNER_APPROACH ? bs->cornerPeek : bs->cornerCover, point);
+	if ((bs->cornerMode == NEWBOTAI_CORNER_RETURN && (level.time >= bs->cornerUntil ||
+		Distance(ps->origin, point) <= 16.0f)) ||
+		!BotWaypointSkipPathSafe(bs, point, 145.0f))
+	{
+		bs->cornerMode = 0;
+		return qfalse;
+	}
+	VectorSubtract(point, ps->origin, direction);
+	direction[2] = 0.0f;
+	VectorNormalize(direction);
+	trap->EA_Move(bs->client, direction, 200);
+	return qtrue;
+}
+
 void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 {
 	int closestID = -1;
 	int i;
 	int responseDelay;
 	int targetMode;
+	qboolean routeLandingTarget = qfalse;
 	qboolean someonesHere = qfalse;
 	vec3_t headlevel;
 	gentity_t *oldEnemy = bs->currentEnemy;
@@ -36977,6 +37309,9 @@ void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 		return;
 
 	if (g_entities[bs->client].health < 1) { //We are dead, so respawn!
+		bs->routeAirEnemy = 0;
+		bs->routeAirborneSeen = 0;
+		bs->cornerMode = 0;
 		trap->EA_Attack(bs->client);
 		return;
 	}
@@ -37000,6 +37335,12 @@ void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 		bs->duelOpeningSide = Q_irand(0, 1) ? 1 : -1;
 		bs->duelOpeningJumped = 0;
 	}
+	if (bs->wasDuelInProgress && !bs->cur_ps.duelInProgress)
+	{
+		bs->routeAirEnemy = 0;
+		bs->routeAirborneSeen = 0;
+		bs->cornerMode = 0;
+	}
 
 	if (BotUnattendedSaberSoak(targetMode) && !bs->cur_ps.duelInProgress &&
 		bs->cur_ps.weapon != WP_SABER && BotWeaponSelectable(bs, WP_SABER))
@@ -37013,6 +37354,7 @@ void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 		gentity_t *duelEndedEnemy = oldEnemy;
 
 		NewBotAI_ClearCurrentEnemyLock(bs);
+		bs->routeAirEnemy = 0;
 		bs->lastVisibleEnemyIndex = -1;
 		bs->lastVisibleEnemyTime = 0;
 		bs->enemySeenTime = 0;
@@ -37096,9 +37438,6 @@ void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 		NewBotAI_RunDuelOfferHold(bs))
 		return;
 
-	if (NewBotAI_RunLostSightChoice(bs, thinktime, targetMode))
-		return;
-
 	if (targetMode < 0 && (bs->sfjRoute || bs->sfjWalking ||
 		JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY))
 	{
@@ -37114,6 +37453,65 @@ void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 			bs->frame_Enemy_Len = Distance(bs->cur_ps.origin, bs->currentEnemy->client->ps.origin);
 		}
 	}
+
+	if (bs->sfjRoute && bs->cur_ps.groundEntityNum == ENTITYNUM_NONE)
+		bs->routeAirborneSeen = 1;
+	if (bs->sfjRoute && NewBotAI_HasValidCurrentEnemy(bs) &&
+		PassStandardEnemyChecks(bs, bs->currentEnemy) &&
+		BotSFJ_RememberRouteEnemy(bs->sfjRoute, bs->frame_Enemy_Vis,
+			bs->frame_Enemy_Len, bot_targetdistance.value))
+	{
+		bs->routeAirEnemy = bs->currentEnemy->s.number + 1;
+		bs->routeAirEnemyUntil = level.time + 5000;
+		bs->routeAirEnemyConnectTime = bs->currentEnemy->client->pers.connectTime;
+	}
+	if (bs->routeAirEnemy > 0 && bs->routeAirEnemy <= level.maxclients &&
+		bs->routeAirEnemyUntil > level.time && bs->sfjRoute && bs->routeAirborneSeen && targetMode < 0 &&
+		bs->cur_ps.groundEntityNum != ENTITYNUM_NONE)
+	{
+		gentity_t *remembered = &g_entities[bs->routeAirEnemy - 1];
+		if (remembered->inuse && remembered->client &&
+			remembered->client->pers.connected == CON_CONNECTED &&
+			remembered->client->pers.connectTime == bs->routeAirEnemyConnectTime &&
+			remembered->health > 0 && PassStandardEnemyChecks(bs, remembered) &&
+			PassLovedOneCheck(bs, remembered) &&
+			(!bs->frame_Enemy_Vis || !bs->currentEnemy || bs->currentEnemy == remembered) &&
+			OrgVisible(bs->eye, remembered->client->ps.origin, bs->client))
+		{
+			gentity_t *previous = bs->currentEnemy;
+			const int previousVisible = bs->frame_Enemy_Vis;
+			const float previousDistance = bs->frame_Enemy_Len;
+			bs->currentEnemy = remembered;
+			bs->frame_Enemy_Vis = 1;
+			bs->frame_Enemy_Len = Distance(bs->cur_ps.origin, remembered->client->ps.origin);
+			if (BotNav_CombatPriority(bs, &bs->cur_ps))
+			{
+				bs->lastVisibleEnemyIndex = remembered->s.number;
+				bs->lastVisibleEnemyTime = level.time;
+				VectorCopy(remembered->client->ps.origin, bs->lastEnemySpotted);
+				bs->routeAirEnemy = 0;
+				bs->routeAirborneSeen = 0;
+				bs->lostSightMode = NEWBOTAI_LOST_SIGHT_NONE;
+				routeLandingTarget = qtrue;
+			}
+			else
+			{
+				bs->currentEnemy = previous;
+				bs->frame_Enemy_Vis = previousVisible;
+				bs->frame_Enemy_Len = previousDistance;
+			}
+		}
+	}
+	if (!bs->sfjRoute || bs->routeAirEnemyUntil <= level.time)
+	{
+		bs->routeAirEnemy = 0;
+		if (!bs->sfjRoute)
+			bs->routeAirborneSeen = 0;
+	}
+
+	if (NewBotAI_RunCornerTactic(bs, targetMode) ||
+		NewBotAI_RunLostSightChoice(bs, thinktime, targetMode))
+		return;
 
 	if ((JVM_IsCTFMode(level.gametype) || level.gametype == GT_CTY) &&
 		(BotGetAggressionBias(bs) < 0.0f || bs->ctfState == CTFSTATE_DEFENDER ||
@@ -37139,7 +37537,9 @@ void NewBotAI(bot_state_t *bs, float thinktime) //BOT START
 		return;
 	}
 
-	if (targetMode < 0)
+	if (routeLandingTarget)
+		closestID = bs->currentEnemy->s.number;
+	else if (targetMode < 0)
 		closestID = NewBotAI_ScanForEnemies(bs); //This has been modified to take health into account, and ignore FOV, mindtrick, etc, when newBotAI is being used.
 	else {
 		gclient_t	*cl;

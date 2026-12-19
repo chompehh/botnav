@@ -4154,6 +4154,16 @@ static inline int BotSFJ_LandingCombatHandoff(int grounded, int enemyVisible,
 		enemyDistance <= handoffDistance;
 }
 
+static inline int BotSFJ_RememberRouteEnemy(int route, int visible,
+	float distance, float targetDistance)
+{
+	float limit = targetDistance > 0.0f && isfinite(targetDistance) ? targetDistance : 512.0f;
+	if (limit > 512.0f)
+		limit = 512.0f;
+	return route > 0 && visible && isfinite(distance) &&
+		distance >= 0.0f && distance <= limit;
+}
+
 /* ---- Approach pauses ---- */
 /*
  * Before the first hop a transient conflict (a queued attack, a block, a short
