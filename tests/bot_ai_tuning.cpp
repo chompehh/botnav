@@ -1672,6 +1672,20 @@ BOOST_AUTO_TEST_CASE( contextual_strafe_frequency_applies_modifiers_and_clamps )
 	BOOST_CHECK_EQUAL( NewBotAI_GetContextualStrafeFrequency( 60, 1, 1, 0, 0 ), 100 );
 	BOOST_CHECK_EQUAL( NewBotAI_GetContextualStrafeFrequency( 60, 0, 0, 1, 1 ), 0 );
 	BOOST_CHECK_EQUAL( NewBotAI_GetContextualStrafeFrequency( 40, 0, 1, 1, 0 ), 35 );
+	BOOST_CHECK( NewBotAI_FreeStrafeInputAllowed(1, 0, 0, 0, 0) );
+	BOOST_CHECK( !NewBotAI_FreeStrafeInputAllowed(1, 0, 1, 0, 0) );
+	BOOST_CHECK( !NewBotAI_FreeStrafeInputAllowed(1, 0, 0, 1, 0) );
+	BOOST_CHECK( !NewBotAI_FreeStrafeInputAllowed(1, 0, 0, 0, 1) );
+	BOOST_CHECK( !NewBotAI_FreeStrafeInputAllowed(1, 1, 0, 0, 0) );
+	BOOST_CHECK_GT( NewBotAI_FreeStrafeYawOffset(1, 1, 1.0f), NewBotAI_FreeStrafeYawOffset(1, 1, -1.0f) );
+	BOOST_CHECK_LT( NewBotAI_FreeStrafeYawOffset(1, -1, 0.0f), 0.0f );
+	BOOST_CHECK_GT( NewBotAI_FreeStrafeYawOffset(-1, -1, 0.0f), 0.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_FreeStrafeYawOffset(0, -1, 0.0f), 0.0f );
+	BOOST_CHECK( NewBotAI_RouteRetreatPushInRange(383.0f, 1) );
+	BOOST_CHECK( !NewBotAI_RouteRetreatPushInRange(384.0f, 1) );
+	BOOST_CHECK( NewBotAI_RouteRetreatPushInRange(500.0f, 3) );
+	BOOST_CHECK( !NewBotAI_RouteRetreatPushInRange(512.0f, 3) );
+	BOOST_CHECK( !NewBotAI_RouteRetreatPushInRange(200.0f, 0) );
 }
 
 BOOST_AUTO_TEST_CASE( pull_skip_for_natural_flipkick_respects_range_and_readiness )
@@ -6997,6 +7011,21 @@ BOOST_AUTO_TEST_CASE( flag_threats_override_carrier_travel_only_near_the_flag )
 	BOOST_CHECK(!BotNav_FlagThreat(1, 100, NAN));
 }
 
+BOOST_AUTO_TEST_CASE( carrier_ahead_of_bot_takes_recovery_priority )
+{
+	BOOST_CHECK(BotSFJ_UrgentFlagCarrier(0, 1, 200, 300));
+	BOOST_CHECK(!BotSFJ_UrgentFlagCarrier(0, 1, 300, 300));
+	BOOST_CHECK(!BotSFJ_UrgentFlagCarrier(0, 1, 301, 300));
+	BOOST_CHECK(!BotSFJ_UrgentFlagCarrier(1, 1, 200, 300));
+	BOOST_CHECK(!BotSFJ_UrgentFlagCarrier(0, 0, 200, 300));
+	BOOST_CHECK(!BotSFJ_UrgentFlagCarrier(0, 1, NAN, 300));
+	BOOST_CHECK(BotSFJ_UrgentCarrierRouteYield(1, 1, 500, 600));
+	BOOST_CHECK(BotSFJ_UrgentCarrierRouteYield(1, 1, 500, 500));
+	BOOST_CHECK(!BotSFJ_UrgentCarrierRouteYield(1, 1, 500, 499));
+	BOOST_CHECK(!BotSFJ_UrgentCarrierRouteYield(1, 0, 500, 600));
+	BOOST_CHECK(!BotSFJ_UrgentCarrierRouteYield(0, 1, 500, 600));
+}
+
 BOOST_AUTO_TEST_CASE( carriers_wait_for_return_support_and_retrieve_when_alone )
 {
 	BOOST_CHECK(BotSFJ_CarrierWaits(1, 1, 256, 1));
@@ -7370,24 +7399,118 @@ BOOST_AUTO_TEST_CASE( flipkick_recoil_prepares_a_landing_escape_not_a_getup_esca
 
 BOOST_AUTO_TEST_CASE( duel_pursuit_starts_sooner_with_aggression_and_advantage )
 {
-	/* Pursuit start: 0 keeps bot_minstrafe, aggression only shortens it with an advantage. */
+	/* Positive aggression also encourages pursuit without an advantage. */
 	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, 0.0f, 1 ), 320.0f, 0.01f );
 	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, 0.5f, 1 ), 240.0f, 0.01f );
 	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, 1.0f, 1 ), 160.0f, 0.01f );
-	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, 1.0f, 0 ), 320.0f, 0.01f );
+	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, 1.0f, 0 ), 160.0f, 0.01f );
 	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 320.0f, -1.0f, 0 ), 480.0f, 0.01f );
 	BOOST_CHECK_CLOSE( BotSFJ_PursuitStartDistance( 120.0f, 1.0f, 1 ), 120.0f, 0.01f );
 	BOOST_CHECK_EQUAL( BotSFJ_PursuitStartDistance( 0.0f, 1.0f, 1 ), 0.0f );
-	BOOST_CHECK_CLOSE( BotSFJ_EscapingPursuitStartDistance( 320.0f, 0.0f, 1 ), 320.0f, 0.01f );
+	BOOST_CHECK_CLOSE( BotSFJ_EscapingPursuitStartDistance( 320.0f, 0.0f, 1 ), 128.0f, 0.01f );
 	BOOST_CHECK_CLOSE( BotSFJ_EscapingPursuitStartDistance( 320.0f, 0.5f, 1 ), 128.0f, 0.01f );
-	BOOST_CHECK_CLOSE( BotSFJ_EscapingPursuitStartDistance( 320.0f, 0.5f, 0 ), 320.0f, 0.01f );
+	BOOST_CHECK_CLOSE( BotSFJ_EscapingPursuitStartDistance( 320.0f, 0.5f, 0 ), 128.0f, 0.01f );
+	BOOST_CHECK_CLOSE( BotSFJ_EscapingPursuitStartDistance( 320.0f, -1.0f, 1 ), 480.0f, 0.01f );
 
-	/* Escaping opponent: a run counts for an aggressive bot that is ahead. */
+	/* Recognize a run without requiring both aggression and an advantage. */
 	BOOST_CHECK_EQUAL( BotSFJ_EscapingOpponentSpeed( 0.5f, 1 ), 250.0f );
-	BOOST_CHECK_EQUAL( BotSFJ_EscapingOpponentSpeed( 0.5f, 0 ), 400.0f );
-	BOOST_CHECK_EQUAL( BotSFJ_EscapingOpponentSpeed( 0.0f, 1 ), 400.0f );
+	BOOST_CHECK_EQUAL( BotSFJ_EscapingOpponentSpeed( 0.5f, 0 ), 250.0f );
+	BOOST_CHECK_EQUAL( BotSFJ_EscapingOpponentSpeed( 0.0f, 1 ), 250.0f );
+	BOOST_CHECK_EQUAL( BotSFJ_EscapingOpponentSpeed( 0.0f, 0 ), 300.0f );
 	BOOST_CHECK( BotSFJ_OpponentEscapingEx( 300.0f, 240.0f, 300.0f, 200.0f, 250.0f ) );
 	BOOST_CHECK( !BotSFJ_OpponentEscaping( 300.0f, 240.0f, 300.0f, 200.0f ) );
+}
+
+BOOST_AUTO_TEST_CASE( airborne_navigation_can_fight_without_releasing_route_movement )
+{
+	BOOST_CHECK( BotSFJ_RememberRouteEnemy(1, 1, 400, 0) );
+	BOOST_CHECK( !BotSFJ_RememberRouteEnemy(1, 1, 513, 0) );
+	BOOST_CHECK( !BotSFJ_RememberRouteEnemy(0, 1, 400, 0) );
+	BOOST_CHECK( !BotSFJ_RememberRouteEnemy(1, 0, 400, 0) );
+	BOOST_CHECK( BotSFJ_AirborneCombatAllowed(1, 0, 1, BOT_SFJ_INTENT_NAVIGATION, 0) );
+	BOOST_CHECK( !BotSFJ_AirborneCombatAllowed(0, 0, 1, BOT_SFJ_INTENT_NAVIGATION, 0) );
+	BOOST_CHECK( !BotSFJ_AirborneCombatAllowed(1, 1, 1, BOT_SFJ_INTENT_NAVIGATION, 0) );
+	BOOST_CHECK( !BotSFJ_AirborneCombatAllowed(1, 0, 0, BOT_SFJ_INTENT_NAVIGATION, 0) );
+	BOOST_CHECK( !BotSFJ_AirborneCombatAllowed(1, 0, 1, BOT_SFJ_INTENT_NAVIGATION, 1) );
+	BOOST_CHECK( !BotSFJ_AirborneCombatAllowed(1, 0, 1, BOT_SFJ_INTENT_RETREAT, 0) );
+	BOOST_CHECK( !BotSFJ_AirborneCombatAllowed(1, 0, 1, BOT_SFJ_INTENT_PURSUIT, 0) );
+}
+
+BOOST_AUTO_TEST_CASE( corner_cover_only_hides_against_a_capable_drainer_when_low )
+{
+	BOOST_CHECK( NewBotAI_CornerShouldHide(35, 100, 1, 1) );
+	BOOST_CHECK( !NewBotAI_CornerShouldHide(36, 100, 1, 1) );
+	BOOST_CHECK( !NewBotAI_CornerShouldHide(35, 100, 0, 1) );
+	BOOST_CHECK( !NewBotAI_CornerShouldHide(35, 100, 1, 0) );
+	BOOST_CHECK( !NewBotAI_CornerShouldHide(0, 100, 1, 1) );
+}
+
+BOOST_AUTO_TEST_CASE( corner_peek_transitions_are_bounded )
+{
+	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_APPROACH, 0, 0), NEWBOTAI_CORNER_APPROACH );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_APPROACH, 1, 0), NEWBOTAI_CORNER_DRAIN );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_APPROACH, 0, 1), NEWBOTAI_CORNER_RETURN );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_DRAIN, 1, 1), NEWBOTAI_CORNER_RETURN );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_RETURN, 0, 1), NEWBOTAI_CORNER_NONE );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_HIDE, 1, 0), NEWBOTAI_CORNER_NONE );
+}
+
+BOOST_AUTO_TEST_CASE( corner_offense_chance_requires_positive_aggression )
+{
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChance(-1.0f), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChance(0.0f), 0 );
+	BOOST_CHECK_GT( NewBotAI_CornerOffenseChance(0.5f), 0 );
+	BOOST_CHECK_GT( NewBotAI_CornerOffenseChance(1.0f), NewBotAI_CornerOffenseChance(0.5f) );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChance(2.0f), NewBotAI_CornerOffenseChance(1.0f) );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(1, 1, 0), 1 );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(1, 1, 50), 2 );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(1, 0, 99), 1 );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(0, 1, 0), 2 );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(0, 0, 0), 0 );
+}
+
+BOOST_AUTO_TEST_CASE( high_skill_counter_has_no_extra_post_hit_delay )
+{
+	BOOST_CHECK_EQUAL( NewBotAI_SaberCounterDelay(0, 10), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberCounterDelay(40, 10), 40 );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberCounterDelay(0, 1), 300 );
+	BOOST_CHECK_GT( NewBotAI_SaberCounterDelay(0, 9), 0 );
+	BOOST_CHECK( NewBotAI_SaberBufferReady(10, 25, 25, 1, 0, 0) );
+	BOOST_CHECK( !NewBotAI_SaberBufferReady(9, 25, 25, 1, 0, 0) );
+	BOOST_CHECK( !NewBotAI_SaberBufferReady(10, 26, 25, 1, 0, 0) );
+	BOOST_CHECK( !NewBotAI_SaberBufferReady(10, 25, 25, 0, 0, 0) );
+	BOOST_CHECK( !NewBotAI_SaberBufferReady(10, 25, 25, 1, 1, 0) );
+	BOOST_CHECK( !NewBotAI_SaberBufferReady(10, 25, 25, 1, 0, 1) );
+}
+
+BOOST_AUTO_TEST_CASE( pursuit_kick_presses_only_during_safe_released_ascent )
+{
+	BOOST_CHECK( BotSFJ_PursuitKickPress(1, 1, 0, 1, 0, 0, 250.0f, 0) );
+	BOOST_CHECK( !BotSFJ_PursuitKickPress(1, 1, 0, 1, 0, 0, 250.0f, 1) );
+	BOOST_CHECK( !BotSFJ_PursuitKickPress(1, 1, 1, 1, 0, 0, 250.0f, 0) );
+	BOOST_CHECK( !BotSFJ_PursuitKickPress(1, 1, 0, 1, 1, 0, 250.0f, 0) );
+	BOOST_CHECK( !BotSFJ_PursuitKickPress(1, 1, 0, 1, 0, 1, 250.0f, 0) );
+	BOOST_CHECK( !BotSFJ_PursuitKickPress(1, 1, 0, 1, 0, 0, 200.0f, 0) );
+	BOOST_CHECK( !BotSFJ_PursuitKickPress(0, 1, 0, 1, 0, 0, 250.0f, 0) );
+}
+
+BOOST_AUTO_TEST_CASE( drain_cone_prioritizes_enemies_and_urgent_recovery )
+{
+	BOOST_CHECK_GT( NewBotAI_DrainConeScore(1, 0, 0, 0), NewBotAI_DrainConeScore(1, 1, 0, 0) );
+	BOOST_CHECK_GT( NewBotAI_DrainConeScore(2, 0, 0, 0), NewBotAI_DrainConeScore(1, 0, 0, 0) );
+	BOOST_CHECK_GT( NewBotAI_DrainConeScore(1, 1, 1, 0), NewBotAI_DrainConeScore(1, 0, 1, 0) );
+	BOOST_CHECK_LT( NewBotAI_DrainConeScore(0, 1, 0, 0), 0 );
+	BOOST_CHECK_GT( NewBotAI_DrainConeScore(0, 1, 1, 1), 0 );
+}
+
+BOOST_AUTO_TEST_CASE( lost_sight_chase_is_weighted_by_aggression_and_advantage )
+{
+	BOOST_CHECK_EQUAL( NewBotAI_LostSightChoice(0.0f, 0, 1, 39), NEWBOTAI_LOST_SIGHT_CHASE );
+	BOOST_CHECK_EQUAL( NewBotAI_LostSightChoice(0.0f, 0, 1, 40), NEWBOTAI_LOST_SIGHT_WAIT );
+	BOOST_CHECK_EQUAL( NewBotAI_LostSightChoice(0.0f, 0, 1, 99), NEWBOTAI_LOST_SIGHT_ROAM );
+	BOOST_CHECK_EQUAL( NewBotAI_LostSightChoice(0.0f, 0, 0, 40), NEWBOTAI_LOST_SIGHT_ROAM );
+	BOOST_CHECK_EQUAL( NewBotAI_LostSightChoice(1.0f, 1, 1, 79), NEWBOTAI_LOST_SIGHT_CHASE );
+	BOOST_CHECK_EQUAL( NewBotAI_LostSightChoice(-1.0f, 0, 1, 20), NEWBOTAI_LOST_SIGHT_WAIT );
 }
 
 BOOST_AUTO_TEST_CASE( saber_throw_guard_break_leads_contact_by_at_least_100ms )

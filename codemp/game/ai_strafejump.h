@@ -106,6 +106,22 @@ static inline int BotSFJ_FlagGoal(int carrying, int ownUnsafe, float ownCost, fl
 	return BOT_SFJ_GOAL_FLAG_ATTACK;
 }
 
+static inline int BotSFJ_UrgentFlagCarrier(int carrying, int enemyCarrier,
+	float carrierToBase, float botToBase)
+{
+	return !carrying && enemyCarrier && isfinite(carrierToBase) &&
+		isfinite(botToBase) && carrierToBase >= 0.0f && botToBase >= 0.0f &&
+		carrierToBase < botToBase;
+}
+
+static inline int BotSFJ_UrgentCarrierRouteYield(int urgent, int grounded,
+	float currentDistance, float routeEndDistance)
+{
+	return urgent && grounded && isfinite(currentDistance) &&
+		isfinite(routeEndDistance) && currentDistance >= 0.0f &&
+		routeEndDistance >= currentDistance;
+}
+
 static inline int BotSFJ_FlagPickupPriority(int goal, int carrying, int grounded,
 	float distance, float priorityDistance)
 {
@@ -1200,21 +1216,19 @@ static inline int BotSFJ_UpdatePursuitLatch(int latched, float distance, float p
 		BOT_SFJ_PURSUIT_START_DISTANCE, BOT_SFJ_PURSUIT_STOP_DISTANCE);
 }
 
-/* Pursuit start distance from bot_minstrafe and disposition. Aggression only
- * shortens it when the bot has the advantage (down to half, never under 160u);
- * negative aggression lengthens it up to 1.5x. 0 keeps bot_minstrafe. */
+/* Pursuit start distance from bot_minstrafe and disposition. Positive
+ * aggression shortens it; negative aggression lengthens it up to 1.5x. */
 static inline float BotSFJ_PursuitStartDistance(float minStrafe, float aggression, int advantage)
 {
 	float start;
 
+	(void)advantage;
 	if (minStrafe <= 0.0f)
 		return 0.0f;
 	if (!isfinite(aggression))
 		aggression = 0.0f;
 	if (aggression > 1.0f) aggression = 1.0f;
 	if (aggression < -1.0f) aggression = -1.0f;
-	if (aggression > 0.0f && !advantage)
-		aggression = 0.0f;
 	start = minStrafe * (1.0f - 0.5f * aggression);
 	if (aggression > 0.0f && start < 160.0f)
 		start = minStrafe < 160.0f ? minStrafe : 160.0f;
@@ -1247,7 +1261,7 @@ static inline float BotSFJ_EscapeStartDistance(float minStrafe)
 static inline float BotSFJ_EscapingPursuitStartDistance(float minStrafe,
 	float aggression, int advantage)
 {
-	if (advantage && aggression > 0.0f)
+	if (isfinite(aggression) && (aggression > 0.0f || (advantage && aggression >= 0.0f)))
 		minStrafe = BotSFJ_EscapeStartDistance(minStrafe);
 	return BotSFJ_PursuitStartDistance(minStrafe, aggression, advantage);
 }
@@ -3622,11 +3636,10 @@ static inline int BotSFJ_OpponentEscaping(float distance, float minStrafe,
 	return BotSFJ_OpponentEscapingEx(distance, minStrafe, enemySpeed, outwardSpeed, 400.0f);
 }
 
-/* Opponent speed that counts as escaping. An aggressive bot with the advantage
- * reacts to a run (250u/s) instead of waiting for a full strafe (400u/s). */
+/* Recognize an ordinary run; aggression or an advantage encourages earlier pursuit. */
 static inline float BotSFJ_EscapingOpponentSpeed(float aggression, int advantage)
 {
-	return advantage && isfinite(aggression) && aggression > 0.0f ? 250.0f : 400.0f;
+	return (advantage || (isfinite(aggression) && aggression > 0.0f)) ? 250.0f : 300.0f;
 }
 
 /* Exploration favors a patch until it has four resolved, uncontaminated trials. */
@@ -4092,6 +4105,20 @@ static inline int BotSFJ_RouteInputCommitted(int route, int grounded, int phase)
 	return route > 0;
 }
 
+static inline int BotSFJ_AirborneCombatAllowed(int route, int grounded, int visible,
+	int intent, int objective)
+{
+	return route > 0 && !grounded && visible &&
+		intent == BOT_SFJ_INTENT_NAVIGATION && !objective;
+}
+
+static inline int BotSFJ_PursuitKickPress(int pursuit, int enabled, int grounded,
+	int visible, int forceJump, int wallNearby, float verticalSpeed, int previousJump)
+{
+	return pursuit && enabled && !grounded && visible && !forceJump && !wallNearby &&
+		isfinite(verticalSpeed) && verticalSpeed > 200.0f && !previousJump;
+}
+
 /*
  * Who keeps running instead of fighting:
  *  - a selected recorded route keeps control through approaches and landings;
@@ -4125,6 +4152,16 @@ static inline int BotSFJ_LandingCombatHandoff(int grounded, int enemyVisible,
 		isfinite(enemyDistance) && isfinite(handoffDistance) &&
 		enemyDistance >= 0.0f && handoffDistance >= 0.0f &&
 		enemyDistance <= handoffDistance;
+}
+
+static inline int BotSFJ_RememberRouteEnemy(int route, int visible,
+	float distance, float targetDistance)
+{
+	float limit = targetDistance > 0.0f && isfinite(targetDistance) ? targetDistance : 512.0f;
+	if (limit > 512.0f)
+		limit = 512.0f;
+	return route > 0 && visible && isfinite(distance) &&
+		distance >= 0.0f && distance <= limit;
 }
 
 /* ---- Approach pauses ---- */

@@ -5,6 +5,54 @@
 #include "g_bot_learning.h"
 #include "../qcommon/q_fakeclients.h"
 
+enum
+{
+	NEWBOTAI_CORNER_NONE = 0,
+	NEWBOTAI_CORNER_APPROACH,
+	NEWBOTAI_CORNER_DRAIN,
+	NEWBOTAI_CORNER_RETURN,
+	NEWBOTAI_CORNER_HIDE,
+	NEWBOTAI_CORNER_OFFENSE,
+	NEWBOTAI_CORNER_THROW_FOLLOWUP
+};
+
+static inline int NewBotAI_CornerOffenseChance(float aggression)
+{
+	if (!isfinite(aggression) || aggression <= 0.0f)
+		return 0;
+	if (aggression > 1.0f)
+		aggression = 1.0f;
+	return (int)(15.0f + 65.0f * aggression);
+}
+
+static inline int NewBotAI_CornerOffenseChoice(int canThrow, int canLightning, int roll)
+{
+	if (canThrow && (!canLightning || roll < 50))
+		return 1;
+	return canLightning ? 2 : 0;
+}
+
+static inline int NewBotAI_CornerNextPhase(int phase, int visible, int expired)
+{
+	if (phase == NEWBOTAI_CORNER_APPROACH)
+		return visible ? NEWBOTAI_CORNER_DRAIN :
+			(expired ? NEWBOTAI_CORNER_RETURN : phase);
+	if (phase == NEWBOTAI_CORNER_DRAIN && expired)
+		return NEWBOTAI_CORNER_RETURN;
+	if (phase == NEWBOTAI_CORNER_RETURN && expired)
+		return NEWBOTAI_CORNER_NONE;
+	if (phase == NEWBOTAI_CORNER_HIDE && (visible || expired))
+		return NEWBOTAI_CORNER_NONE;
+	return phase;
+}
+
+static inline int NewBotAI_CornerShouldHide(int health, int maxHealth,
+	int enemyHasDrain, int enemyForce)
+{
+	return maxHealth > 0 && health > 0 && health * 100 <= maxHealth * 35 &&
+		enemyHasDrain && enemyForce > 0;
+}
+
 static inline int NewBotAI_DefenseReserve(float aggression)
 {
 	if (aggression < -1.0f) aggression = -1.0f;
@@ -1188,6 +1236,55 @@ static inline int NewBotAI_SaberDefenseReady(int now, int recoveryUntil, int fol
 	int brokenParry, int weaponTime)
 {
 	return !brokenParry && weaponTime <= 0 && now >= recoveryUntil && now >= followupUntil;
+}
+
+static inline int NewBotAI_SaberCounterDelay(int responseDelay, int skill)
+{
+	if (skill < 1) skill = 1;
+	if (skill > 10) skill = 10;
+	if (responseDelay < 0) responseDelay = 0;
+	return responseDelay + (120 * (10 - skill)) / 9 + (10 - skill) * 20;
+}
+
+static inline int NewBotAI_SaberBufferReady(int skill, int weaponTime, int commandMs,
+	int idle, int defenseActive, int blocked)
+{
+	if (commandMs < 1) commandMs = 1;
+	if (commandMs > 100) commandMs = 100;
+	return skill >= 10 && idle && !defenseActive && !blocked &&
+		weaponTime > 0 && weaponTime <= commandMs;
+}
+
+static inline int NewBotAI_DrainConeScore(int enemies, int allies, int urgent, int allyOnly)
+{
+	if (enemies <= 0)
+		return allyOnly ? allies * 60 : -1;
+	return enemies * 100 + allies * (urgent ? 60 : -120);
+}
+
+enum
+{
+	NEWBOTAI_LOST_SIGHT_NONE,
+	NEWBOTAI_LOST_SIGHT_CHASE,
+	NEWBOTAI_LOST_SIGHT_WAIT,
+	NEWBOTAI_LOST_SIGHT_ROAM
+};
+
+static inline int NewBotAI_LostSightChoice(float aggression, int advantage, int allowWait, int roll)
+{
+	int chase;
+
+	if (!isfinite(aggression)) aggression = 0.0f;
+	if (aggression < -1.0f) aggression = -1.0f;
+	if (aggression > 1.0f) aggression = 1.0f;
+	if (roll < 0) roll = 0;
+	if (roll > 99) roll = 99;
+	chase = 40 + (int)(aggression * 25.0f) + (advantage ? 15 : 0);
+	if (chase < 10) chase = 10;
+	if (chase > 85) chase = 85;
+	if (roll < chase) return NEWBOTAI_LOST_SIGHT_CHASE;
+	return allowWait && roll < chase + (100 - chase) / 2 ?
+		NEWBOTAI_LOST_SIGHT_WAIT : NEWBOTAI_LOST_SIGHT_ROAM;
 }
 
 static inline int NewBotAI_SaberDefenseFollowupThreat(int attacking, float range, float predictedRange)
@@ -2462,6 +2559,30 @@ static inline int NewBotAI_GetContextualStrafeFrequency(
 	}
 
 	return frequency;
+}
+
+static inline int NewBotAI_FreeStrafeInputAllowed(int hasSide, int defending,
+	int attacking, int forcedMovement, int queuedMovement)
+{
+	return hasSide && !defending && !attacking && !forcedMovement && !queuedMovement;
+}
+
+static inline int NewBotAI_RouteRetreatPushInRange(float distance, int powerLevel)
+{
+	static const float radius[] = { 0.0f, 384.0f, 448.0f, 512.0f };
+	return isfinite(distance) && distance >= 0.0f && powerLevel >= 1 &&
+		powerLevel <= 3 && distance < radius[powerLevel] && distance <= 512.0f;
+}
+
+static inline float NewBotAI_FreeStrafeYawOffset(int side, int mode, float aggression)
+{
+	float lean;
+	if (!side || !mode || !isfinite(aggression))
+		return 0.0f;
+	if (aggression < -1.0f) aggression = -1.0f;
+	if (aggression > 1.0f) aggression = 1.0f;
+	lean = 12.0f + (mode > 0 ? aggression : -aggression) * 6.0f;
+	return (side > 0 ? 1.0f : -1.0f) * (mode > 0 ? lean : -lean);
 }
 
 static inline int NewBotAI_ShouldSkipPullForNaturalFlipkick(
