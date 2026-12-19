@@ -227,6 +227,15 @@ typedef struct bot_state_s
 	vec3_t				hereWhenSpotted;
 	int					lastVisibleEnemyIndex;
 	int					lastVisibleEnemyTime;
+	int					lostSightSeenTime;
+	int					lostSightTarget;
+	int					lostSightMode;
+	int					lostSightUntil;
+	int					lostSightStarted;
+	int					lostSightWaitStill;
+	qboolean			lostSightRoamStarted;
+	qboolean			lostSightRoamGoalValid;
+	vec3_t				lostSightRoamGoal;
 	int					hitSpotted;
 
 	int				wpDirection;
@@ -650,6 +659,7 @@ typedef struct bot_state_s
 	qboolean			navBuildWaypointTrail; // on maps that start with no waypoints, append a waypoint at each adventure-phase end
 	int					lightningHoldUntil; // keep selecting lightning until this time unless the target closes inside bot_lightningdistance
 	int					routeDrainUntil; // bounded drain tap during a grounded recorded route recovery pause
+	int					teamDrainUntil;
 	int					routeDrainNextTime; // cooldown preventing route recovery taps from holding the route indefinitely
 	int					routeDrainTargetNum;
 	int					forceChoice;

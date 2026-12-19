@@ -1190,6 +1190,55 @@ static inline int NewBotAI_SaberDefenseReady(int now, int recoveryUntil, int fol
 	return !brokenParry && weaponTime <= 0 && now >= recoveryUntil && now >= followupUntil;
 }
 
+static inline int NewBotAI_SaberCounterDelay(int responseDelay, int skill)
+{
+	if (skill < 1) skill = 1;
+	if (skill > 10) skill = 10;
+	if (responseDelay < 0) responseDelay = 0;
+	return responseDelay + (120 * (10 - skill)) / 9 + (10 - skill) * 20;
+}
+
+static inline int NewBotAI_SaberBufferReady(int skill, int weaponTime, int commandMs,
+	int idle, int defenseActive, int blocked)
+{
+	if (commandMs < 1) commandMs = 1;
+	if (commandMs > 100) commandMs = 100;
+	return skill >= 10 && idle && !defenseActive && !blocked &&
+		weaponTime > 0 && weaponTime <= commandMs;
+}
+
+static inline int NewBotAI_DrainConeScore(int enemies, int allies, int urgent, int allyOnly)
+{
+	if (enemies <= 0)
+		return allyOnly ? allies * 60 : -1;
+	return enemies * 100 + allies * (urgent ? 60 : -120);
+}
+
+enum
+{
+	NEWBOTAI_LOST_SIGHT_NONE,
+	NEWBOTAI_LOST_SIGHT_CHASE,
+	NEWBOTAI_LOST_SIGHT_WAIT,
+	NEWBOTAI_LOST_SIGHT_ROAM
+};
+
+static inline int NewBotAI_LostSightChoice(float aggression, int advantage, int allowWait, int roll)
+{
+	int chase;
+
+	if (!isfinite(aggression)) aggression = 0.0f;
+	if (aggression < -1.0f) aggression = -1.0f;
+	if (aggression > 1.0f) aggression = 1.0f;
+	if (roll < 0) roll = 0;
+	if (roll > 99) roll = 99;
+	chase = 40 + (int)(aggression * 25.0f) + (advantage ? 15 : 0);
+	if (chase < 10) chase = 10;
+	if (chase > 85) chase = 85;
+	if (roll < chase) return NEWBOTAI_LOST_SIGHT_CHASE;
+	return allowWait && roll < chase + (100 - chase) / 2 ?
+		NEWBOTAI_LOST_SIGHT_WAIT : NEWBOTAI_LOST_SIGHT_ROAM;
+}
+
 static inline int NewBotAI_SaberDefenseFollowupThreat(int attacking, float range, float predictedRange)
 {
 	return attacking && (range <= NEWBOTAI_SABER_LONG_SWING_RANGE ||
