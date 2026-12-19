@@ -2561,6 +2561,30 @@ static inline int NewBotAI_GetContextualStrafeFrequency(
 	return frequency;
 }
 
+static inline int NewBotAI_FreeStrafeInputAllowed(int hasSide, int defending,
+	int attacking, int forcedMovement, int queuedMovement)
+{
+	return hasSide && !defending && !attacking && !forcedMovement && !queuedMovement;
+}
+
+static inline int NewBotAI_RouteRetreatPushInRange(float distance, int powerLevel)
+{
+	static const float radius[] = { 0.0f, 384.0f, 448.0f, 512.0f };
+	return isfinite(distance) && distance >= 0.0f && powerLevel >= 1 &&
+		powerLevel <= 3 && distance < radius[powerLevel] && distance <= 512.0f;
+}
+
+static inline float NewBotAI_FreeStrafeYawOffset(int side, int mode, float aggression)
+{
+	float lean;
+	if (!side || !mode || !isfinite(aggression))
+		return 0.0f;
+	if (aggression < -1.0f) aggression = -1.0f;
+	if (aggression > 1.0f) aggression = 1.0f;
+	lean = 12.0f + (mode > 0 ? aggression : -aggression) * 6.0f;
+	return (side > 0 ? 1.0f : -1.0f) * (mode > 0 ? lean : -lean);
+}
+
 static inline int NewBotAI_ShouldSkipPullForNaturalFlipkick(
 	int pullUsable, int pullkickOpportunity, int canAttemptFlipkick, int flipkickSetupReady,
 	float enemyDistance, float timeToRangeMs)

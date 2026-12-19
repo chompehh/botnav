@@ -1672,6 +1672,20 @@ BOOST_AUTO_TEST_CASE( contextual_strafe_frequency_applies_modifiers_and_clamps )
 	BOOST_CHECK_EQUAL( NewBotAI_GetContextualStrafeFrequency( 60, 1, 1, 0, 0 ), 100 );
 	BOOST_CHECK_EQUAL( NewBotAI_GetContextualStrafeFrequency( 60, 0, 0, 1, 1 ), 0 );
 	BOOST_CHECK_EQUAL( NewBotAI_GetContextualStrafeFrequency( 40, 0, 1, 1, 0 ), 35 );
+	BOOST_CHECK( NewBotAI_FreeStrafeInputAllowed(1, 0, 0, 0, 0) );
+	BOOST_CHECK( !NewBotAI_FreeStrafeInputAllowed(1, 0, 1, 0, 0) );
+	BOOST_CHECK( !NewBotAI_FreeStrafeInputAllowed(1, 0, 0, 1, 0) );
+	BOOST_CHECK( !NewBotAI_FreeStrafeInputAllowed(1, 0, 0, 0, 1) );
+	BOOST_CHECK( !NewBotAI_FreeStrafeInputAllowed(1, 1, 0, 0, 0) );
+	BOOST_CHECK_GT( NewBotAI_FreeStrafeYawOffset(1, 1, 1.0f), NewBotAI_FreeStrafeYawOffset(1, 1, -1.0f) );
+	BOOST_CHECK_LT( NewBotAI_FreeStrafeYawOffset(1, -1, 0.0f), 0.0f );
+	BOOST_CHECK_GT( NewBotAI_FreeStrafeYawOffset(-1, -1, 0.0f), 0.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_FreeStrafeYawOffset(0, -1, 0.0f), 0.0f );
+	BOOST_CHECK( NewBotAI_RouteRetreatPushInRange(383.0f, 1) );
+	BOOST_CHECK( !NewBotAI_RouteRetreatPushInRange(384.0f, 1) );
+	BOOST_CHECK( NewBotAI_RouteRetreatPushInRange(500.0f, 3) );
+	BOOST_CHECK( !NewBotAI_RouteRetreatPushInRange(512.0f, 3) );
+	BOOST_CHECK( !NewBotAI_RouteRetreatPushInRange(200.0f, 0) );
 }
 
 BOOST_AUTO_TEST_CASE( pull_skip_for_natural_flipkick_respects_range_and_readiness )

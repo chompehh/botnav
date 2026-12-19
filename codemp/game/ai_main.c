@@ -371,6 +371,7 @@ static qboolean BotNav_TeammatesCanRecover(bot_state_t *bs);
 static qboolean BotSFJ_CombatTravel(const bot_state_t *bs, const playerState_t *ps);
 static qboolean NewBotAI_TryRouteRecoveryDrain(bot_state_t *bs);
 static void BotNav_FilterFlagInput(bot_state_t *bs, bot_input_t *bi);
+static void BotNav_RouteRetreatPush(bot_state_t *bs, bot_input_t *bi, int time);
 static qboolean BotCombat_GunMoveFire(bot_state_t *bs);
 static gentity_t *BotNav_ActiveCrusherAt(const vec3_t point, qboolean lethalOnly);
 static gentity_t *BotNav_ElevatorAbove(const vec3_t point);
@@ -1739,6 +1740,8 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	if (!elevatorEscape && !duelAccept && !bs->flagPostSettled)
 		NewBotAI_OptimizeDrainAim(bs, &bi);
 	BotCombat_FilterRangedAttack(bs, &bi);
+	if (!elevatorEscape && !duelAccept && !NewBotAI_DuelPrepareInputActive(bs, time))
+		BotNav_RouteRetreatPush(bs, &bi, time);
 	bs->sfjLastRandomUse = BotInputToUserCommand(&bi, &bs->lastucmd,
 		bs->cur_ps.delta_angles, time,
 		bs->noUseTime, bs->sfjOwnsInput || bs->navWallJumpUntil > time ? qfalse : qtrue);
@@ -3996,6 +3999,45 @@ static qboolean BotNav_ForceTargetInAimArc(bot_state_t *bs, bot_input_t *bi,
 		BotSFJ_AngleDelta(targetAngles[PITCH], bi->viewangles[PITCH]),
 		visionArc, DotProduct(direction, forward)) ?
 		qtrue : qfalse;
+}
+
+static void BotNav_RouteRetreatPush(bot_state_t *bs, bot_input_t *bi, int time)
+{
+	gentity_t *self = &g_entities[bs->client];
+	gentity_t *enemy = bs->currentEnemy;
+	playerState_t *ps = &self->client->ps;
+	int powerLevel = ps->fd.forcePowerLevel[FP_PUSH];
+	int rangeLevel = (g_tweakWeapons.integer & WT_TRIBES) ? FORCE_LEVEL_2 : powerLevel;
+
+	if (!g_newBotAI.integer || (!bs->sfjRoute && !bs->sfjOwnsInput) ||
+		!bs->sfjBackward || bs->sfjIntent != BOT_SFJ_INTENT_RETREAT ||
+		NewBotAI_PassiveDuelMode(BotGetNewBotAITargetMode(), ps->duelInProgress) ||
+		!enemy || !enemy->inuse || !enemy->client || enemy->health <= 0 ||
+		!bs->frame_Enemy_Vis || !PassStandardEnemyChecks(bs, enemy) || !PassLovedOneCheck(bs, enemy) ||
+		enemy->client->invulnerableTimer > time ||
+		(enemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB)) ||
+		time < bs->routeRetreatPushNext || bs->saberDefenseActive ||
+		bs->sfjRouteWallStage || ps->fd.forceJumpCharge > 0 ||
+		ps->forceHandExtend != HANDEXTEND_NONE || ps->fd.forceButtonNeedRelease ||
+		ps->powerups[PW_DISINT_4] > time ||
+		(bi->actionflags & (ACTION_FORCEPOWER | ACTION_ATTACK | ACTION_ALT_ATTACK | ACTION_USE)) ||
+		!bot_forcepowers.integer || (g_forcePowerDisable.integer & (1 << FP_PUSH)) ||
+		!(ps->fd.forcePowersKnown & (1 << FP_PUSH)) ||
+		powerLevel <= FORCE_LEVEL_0 || powerLevel > FORCE_LEVEL_3 ||
+		ps->fd.forcePower < forcePowerNeeded[powerLevel][FP_PUSH] ||
+		!NewBotAI_RouteRetreatPushInRange(Distance(ps->origin, enemy->client->ps.origin), rangeLevel) ||
+		NewBotAI_IsSaberOnlyDuel(bs) || NewBotAI_GetThrowSurvivalDefense(bs) != NEWBOTAI_THROW_DEFENSE_NONE ||
+		NewBotAI_IsIncomingSaberThrowLethal(bs) || !NewBotAI_CanUseForcePowerNow(bs, FP_PUSH) ||
+		!WP_ForcePowerUsable(self, FP_PUSH) || !ForcePowerUsableOn(self, enemy, FP_PUSH) ||
+		!OrgVisible(bs->eye, enemy->client->ps.origin, bs->client) ||
+		!BotNav_ForceTargetInAimArc(bs, bi, enemy, FP_PUSH))
+		return;
+
+	bs->routeRetreatPushNext = time + 250;
+	if (Q_irand(1, 100) > 80)
+		return;
+	ps->fd.forcePowerSelected = FP_PUSH;
+	bi->actionflags |= ACTION_FORCEPOWER;
 }
 
 static void BotNav_FilterFlagInput(bot_state_t *bs, bot_input_t *bi)
@@ -21972,14 +22014,16 @@ static void NewBotAI_TrackForceReactions(bot_state_t *bs)
 			bs->cur_ps.fd.forcePower - bs->currentEnemy->client->ps.fd.forcePower,
 			bs->frame_Enemy_Len))
 	{
-		vec3_t toEnemy;
-
 		bs->postKickHandledFor = bs->lastFlipkickAttemptTime;
 		bs->postKickLandTime = level.time;
 		bs->postKickPullPending = qtrue;
 		bs->sfjPostKickHopCount = 0;
-		VectorSubtract(bs->currentEnemy->r.currentOrigin, bs->cur_ps.origin, toEnemy);
-		if (NewBotAI_SaberSafeFootwork(bs, bs->cur_ps.origin, vectoyaw(toEnemy), -1, 0, 0))
+		bs->randomStrafeDir = (bs->client & 1) ? 1 : -1;
+		if (!NewBotAI_SaberSafeFootwork(bs, bs->cur_ps.origin, bs->viewangles[YAW],
+			0, bs->randomStrafeDir, qfalse))
+			bs->randomStrafeDir = -bs->randomStrafeDir;
+		if (NewBotAI_SaberSafeFootwork(bs, bs->cur_ps.origin, bs->viewangles[YAW],
+			0, bs->randomStrafeDir, qfalse))
 			bs->postKickEscapeUntil = level.time + NEWBOTAI_POSTKICK_ESCAPE_MS;
 	}
 	bs->postKickWasGrounded = grounded;
@@ -22025,15 +22069,22 @@ static qboolean NewBotAI_TryReactiveForcePull(bot_state_t *bs)
 	return qfalse;
 }
 
-// Straight back-off for NEWBOTAI_POSTKICK_ESCAPE_MS after our flipkick lands with a force lead.
+// Safety-checked sidestep after a flipkick lands with a force lead.
 static void NewBotAI_ApplyPostKickEscape(bot_state_t *bs, usercmd_t *ucmd, int time)
 {
+	int side;
 	if (bs->postKickEscapeUntil <= time || bs->sfjOwnsInput || bs->gripkickActive ||
 		bs->flipkickInputTime > time || bs->cur_ps.groundEntityNum == ENTITYNUM_NONE ||
 		!bs->currentEnemy || !bs->currentEnemy->client || bs->currentEnemy->health <= 0)
 		return;
-	ucmd->forwardmove = -127;
-	ucmd->rightmove = 0;
+	side = bs->randomStrafeDir ? bs->randomStrafeDir :
+		((bs->client & 1) ? 1 : -1);
+	if (!NewBotAI_SaberSafeFootwork(bs, bs->cur_ps.origin, bs->viewangles[YAW], 0, side, qfalse))
+		side = -side;
+	if (!NewBotAI_SaberSafeFootwork(bs, bs->cur_ps.origin, bs->viewangles[YAW], 0, side, qfalse))
+		return;
+	ucmd->forwardmove = 0;
+	ucmd->rightmove = 127 * side;
 	if (ucmd->upmove > 0)
 		ucmd->upmove = 0;
 }
@@ -31151,6 +31202,8 @@ static int NewBotAI_GetContextualStrafeFrequencyPercent(bot_state_t *bs)
 	{
 		return frequency;
 	}
+	if (!frequency)
+		return 0;
 
 	activeNonSpeedPowers = bs->cur_ps.fd.forcePowersActive &
 		((1 << FP_GRIP) |
@@ -31255,17 +31308,13 @@ static void NewBotAI_RollRandomStrafeOverlay(bot_state_t *bs, int minDuration, i
 	}
 
 	lateralRoll = Q_irand(1, 100);
-	if (lateralRoll <= 45)
+	if (lateralRoll <= 50)
 	{
 		bs->randomStrafeDir = -1;
 	}
-	else if (lateralRoll <= 90)
-	{
-		bs->randomStrafeDir = 1;
-	}
 	else
 	{
-		bs->randomStrafeDir = 0;
+		bs->randomStrafeDir = 1;
 	}
 	bs->randomStrafeEndTime = level.time + Q_irand(minDuration, maxDuration);
 	if (bs->randomStrafeEndTime <= level.time)
@@ -31278,7 +31327,7 @@ static void NewBotAI_RollRandomStrafeOverlay(bot_state_t *bs, int minDuration, i
 		return;
 	}
 	diagonalRoll = Q_irand(1, 100);
-	if (diagonalRoll <= 60)
+	if (diagonalRoll <= Com_Clampi(20, 85, 60 + (int)(BotGetAggressionBias(bs) * 25.0f)))
 	{
 		bs->randomStrafeMode = retreating ? -1 : 1;
 	}
@@ -31307,11 +31356,6 @@ static void NewBotAI_ApplyRandomStrafePattern(bot_state_t *bs)
 	{
 		trap->EA_MoveForward(bs->client);
 	}
-	else if (bs->randomStrafeMode < 0)
-	{
-		trap->EA_MoveBack(bs->client);
-	}
-
 	if (bs->randomStrafeDir > 0)
 	{
 		trap->EA_MoveRight(bs->client);
@@ -31325,8 +31369,13 @@ static void NewBotAI_ApplyRandomStrafePattern(bot_state_t *bs)
 static void NewBotAI_ApplyRandomStrafeOverlay(bot_state_t *bs)
 {
 	int frequency;
+	int compatibleAction;
+	bot_input_t queued;
 
-	if (!bs->currentEnemy || bs->beStill > level.time || bs->doingFallback)
+	if (!bs->currentEnemy || !bs->frame_Enemy_Vis || bs->beStill > level.time ||
+		bs->doingFallback || bs->cur_ps.groundEntityNum == ENTITYNUM_NONE ||
+		bs->cur_ps.pm_type != PM_NORMAL || BG_InKnockDown(bs->cur_ps.legsAnim) ||
+		BG_InRoll(&bs->cur_ps, bs->cur_ps.legsAnim) || bs->gripkickActive)
 	{
 		NewBotAI_ClearRandomStrafeOverlay(bs);
 		return;
@@ -31341,7 +31390,14 @@ static void NewBotAI_ApplyRandomStrafeOverlay(bot_state_t *bs)
 		NewBotAI_ClearRandomStrafeOverlay(bs);
 		return;
 	}
-	if (bs->saberTechniqueOwnsInputs || bs->saberTechniqueCandidate)
+	trap->EA_GetInput(bs->client, bs->thinktime, &queued);
+	compatibleAction = bs->cur_ps.saberInFlight ||
+		(bs->cur_ps.fd.forcePowersActive & ((1 << FP_DRAIN) | (1 << FP_LIGHTNING))) ||
+		((queued.actionflags & ACTION_FORCEPOWER) &&
+		 (bs->cur_ps.fd.forcePowerSelected == FP_DRAIN ||
+		  bs->cur_ps.fd.forcePowerSelected == FP_LIGHTNING)) ||
+		((queued.actionflags & ACTION_ALT_ATTACK) && bs->cur_ps.weapon == WP_SABER);
+	if (bs->saberTechniqueOwnsInputs || (bs->saberTechniqueCandidate && !compatibleAction))
 	{
 		NewBotAI_ClearRandomStrafeOverlay(bs);
 		return;
@@ -31377,11 +31433,11 @@ static void NewBotAI_ApplyRandomStrafeOverlay(bot_state_t *bs)
 		return;
 	}
 
-	if (NewBotAI_IsSaberSwingStartWindow(bs))
+	if (!compatibleAction && NewBotAI_IsSaberSwingStartWindow(bs))
 	{
 		return;
 	}
-	if (bs->frame_Enemy_Vis && bs->frame_Enemy_Len < 220 && VectorLengthSquared(bs->cur_ps.velocity) < 10000)
+	if (!compatibleAction && bs->frame_Enemy_Len < 220 && VectorLengthSquared(bs->cur_ps.velocity) < 10000)
 	{
 		NewBotAI_ClearRandomStrafeOverlay(bs);
 		trap->EA_MoveForward(bs->client);
@@ -31389,6 +31445,8 @@ static void NewBotAI_ApplyRandomStrafeOverlay(bot_state_t *bs)
 	}
 
 	frequency = NewBotAI_GetContextualStrafeFrequencyPercent(bs);
+	if (compatibleAction && frequency < BotGetStrafeFrequencyPercent())
+		frequency = BotGetStrafeFrequencyPercent();
 	if (!frequency)
 	{
 		NewBotAI_ClearRandomStrafeOverlay(bs);
@@ -31408,7 +31466,8 @@ static void NewBotAI_ApplyRandomStrafeOverlay(bot_state_t *bs)
 		}
 		else
 		{
-			NewBotAI_ClearRandomStrafeOverlay(bs);
+			bs->randomStrafeDir = 0;
+			bs->randomStrafeEndTime = level.time + 150;
 		}
 	}
 
@@ -31420,6 +31479,26 @@ static void NewBotAI_ApplyRandomStrafeOverlay(bot_state_t *bs)
 		if (NewBotAI_ShouldAvoidDiagonalWallrun(bs))
 		{
 			return;
+		}
+		if (!NewBotAI_FreeStrafeInputAllowed(bs->randomStrafeDir != 0, bs->saberDefenseActive,
+			bs->doAttack || (queued.actionflags & ACTION_ATTACK),
+			bs->forceMove_Forward || bs->forceMove_Right || bs->forceMove_Up,
+			(queued.actionflags & (ACTION_MOVEFORWARD | ACTION_MOVEBACK |
+			 ACTION_MOVELEFT | ACTION_MOVERIGHT | ACTION_JUMP | ACTION_DELAYEDJUMP | ACTION_CROUCH)) ||
+			 VectorLengthSquared(queued.dir) > 0.01f) ||
+			!NewBotAI_SaberSafeFootwork(bs, bs->cur_ps.origin, bs->viewangles[YAW],
+				compatibleAction ? 0 : (bs->randomStrafeMode > 0 ? 1 : 0),
+				bs->randomStrafeDir, qfalse))
+			return;
+		if (compatibleAction)
+			bs->randomStrafeMode = 0;
+		else if (bs->currentEnemy && bs->currentEnemy->client)
+		{
+			vec3_t toEnemy;
+			VectorSubtract(bs->currentEnemy->client->ps.origin, bs->cur_ps.origin, toEnemy);
+			bs->ideal_viewangles[YAW] = AngleNormalize360(vectoyaw(toEnemy) +
+				NewBotAI_FreeStrafeYawOffset(bs->randomStrafeDir, bs->randomStrafeMode,
+					BotGetAggressionBias(bs)));
 		}
 		NewBotAI_ApplyRandomStrafePattern(bs);
 	}
@@ -34564,9 +34643,10 @@ static void NewBotAI_RunSaberTechniques(bot_state_t *bs)
 	{
 		if (bs->saberRandomStrafeUntil <= level.time)
 		{
-			bs->saberRandomStrafeUntil = level.time + BotRollStrafeDurationMs();
 			bs->saberRandomStrafeSide = NewBotAI_SaberRandomStrafeSide(
 				BotGetStrafeFrequencyPercent(), Q_irand(1, 100), Q_irand(0, 1));
+			bs->saberRandomStrafeUntil = level.time +
+				(bs->saberRandomStrafeSide ? BotRollStrafeDurationMs() : 150);
 		}
 		if (bs->saberRandomStrafeSide &&
 			NewBotAI_SaberSafeFootwork(bs, ps->origin, bs->viewangles[YAW],

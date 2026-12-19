@@ -230,6 +230,7 @@ typedef struct bot_state_s
 	int					routeAirEnemy;
 	int					routeAirEnemyUntil;
 	int					routeAirEnemyConnectTime;
+	int					routeRetreatPushNext;
 	int					routeAirborneSeen;
 	int					cornerMode;
 	int					cornerUntil;
