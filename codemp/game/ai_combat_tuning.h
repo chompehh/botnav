@@ -13,8 +13,16 @@ enum
 	NEWBOTAI_CORNER_RETURN,
 	NEWBOTAI_CORNER_HIDE,
 	NEWBOTAI_CORNER_OFFENSE,
-	NEWBOTAI_CORNER_THROW_FOLLOWUP
+	NEWBOTAI_CORNER_THROW_FOLLOWUP,
+	NEWBOTAI_CORNER_TAKE_COVER
 };
+
+static inline int NewBotAI_CornerCoverPhase(int visible, int expired, int arrived, int next)
+{
+	if (visible || expired)
+		return NEWBOTAI_CORNER_NONE;
+	return arrived ? next : NEWBOTAI_CORNER_TAKE_COVER;
+}
 
 static inline int NewBotAI_CornerOffenseChance(float aggression)
 {
@@ -51,6 +59,27 @@ static inline int NewBotAI_CornerShouldHide(int health, int maxHealth,
 {
 	return maxHealth > 0 && health > 0 && health * 100 <= maxHealth * 35 &&
 		enemyHasDrain && enemyForce > 0;
+}
+
+static inline int NewBotAI_SevereRecoveryDisadvantage(int health, int armor,
+	int enemyHealth, int enemyArmor, int force, int enemyForce)
+{
+	return (health > 0 && health < 40 &&
+		enemyHealth + enemyArmor >= health + armor + 40) ||
+		(force < 30 && enemyForce > force);
+}
+
+static inline int NewBotAI_GripChokeRageWindow(float skill, int health, int force,
+	int gripLevel, int elapsedMs)
+{
+	return skill >= 8.0f && health >= 10 && health <= 40 && force >= 75 &&
+		gripLevel >= 3 && elapsedMs >= 2200 && elapsedMs < 3000;
+}
+
+static inline int NewBotAI_RageRecoveryWanted(int rageActive, int recoveryUntil,
+	int now, int saberOnly)
+{
+	return !saberOnly && (rageActive || recoveryUntil > now);
 }
 
 static inline int NewBotAI_DefenseReserve(float aggression)
@@ -369,6 +398,144 @@ static inline int NewBotAI_DiscretionaryWeight(int base, int bonus, float catego
 		(1.0f + (defensive ? -aggression : aggression) * 0.35f);
 	weight = (int)(base * scale) + bonus;
 	return weight < 1 ? 1 : weight;
+}
+
+typedef enum {
+	NEWBOTAI_TRADE_PUSH,
+	NEWBOTAI_TRADE_PULL,
+	NEWBOTAI_TRADE_GRIP,
+	NEWBOTAI_TRADE_LIGHTNING,
+	NEWBOTAI_TRADE_THROW,
+	NEWBOTAI_TRADE_DRAIN
+} newbotai_resource_trade_t;
+
+static inline float NewBotAI_ForceChoiceBiasScale(float skill)
+{
+	if (skill < 8.0f)
+		return 1.0f;
+	if (skill >= 10.0f)
+		return 0.4f;
+	return 1.0f - (skill - 7.0f) * 0.2f;
+}
+
+static inline float NewBotAI_SaberDuelAggressionScale(float skill)
+{
+	if (skill < 8.0f)
+		return 1.0f;
+	if (skill >= 10.0f)
+		return 0.25f;
+	return 1.0f - (skill - 7.0f) * 0.25f;
+}
+
+static inline int NewBotAI_SaberSkillFanBias(float skill, int configured)
+{
+	int scale;
+	if (configured < 0) configured = 0;
+	if (configured > 100) configured = 100;
+	if (skill < 8.0f) return configured;
+	scale = skill >= 10.0f ? 3 : (int)skill - 7;
+	return (configured * (3 - scale) + 50 * scale) / 3;
+}
+
+static inline int NewBotAI_ResourceTradeWeight(int base, newbotai_resource_trade_t action,
+	float skill, int health, int armor, int force, int enemyHealth, int enemyArmor,
+	int enemyForce)
+{
+	int scale, adjustment = 0, forceDeficit, healthDeficit;
+
+	if (base <= 0 || skill < 8.0f)
+		return base;
+	scale = skill >= 10.0f ? 3 : (int)skill - 7;
+	forceDeficit = enemyForce - force;
+	healthDeficit = enemyHealth + enemyArmor - health - armor;
+	if (action == NEWBOTAI_TRADE_DRAIN)
+	{
+		if (enemyForce > 0 && health < 100)
+			adjustment = health <= 40 ? 30 : health <= 70 ? 18 : 8;
+	}
+	else
+	{
+		if (forceDeficit >= 15)
+			adjustment -= action == NEWBOTAI_TRADE_THROW ? 30 :
+				action == NEWBOTAI_TRADE_PULL ? 10 : 20;
+		if (healthDeficit >= 40 &&
+			(action == NEWBOTAI_TRADE_THROW || action == NEWBOTAI_TRADE_GRIP))
+			adjustment -= 15;
+		if (enemyHealth + enemyArmor <= 40 && health > enemyHealth)
+			adjustment /= 2;
+	}
+	base = base * (100 + adjustment * scale / 3) / 100;
+	return base < 1 ? 1 : base;
+}
+
+static inline int NewBotAI_SituationalCounterWeight(int base, newbotai_resource_trade_t action,
+	float skill, int enemyAction, int enemyAbsorb, int enemyHealing,
+	int health, int force, int enemyForce, float range, int immediateDanger)
+{
+	int scale, adjustment = 0;
+
+	if (base <= 0 || skill < 8.0f)
+		return base;
+	scale = skill >= 10.0f ? 3 : (int)skill - 7;
+	if (enemyAbsorb && (action == NEWBOTAI_TRADE_PUSH || action == NEWBOTAI_TRADE_PULL))
+		adjustment -= 40;
+	if (!immediateDanger)
+	{
+		if (enemyHealing && (action == NEWBOTAI_TRADE_PULL || action == NEWBOTAI_TRADE_THROW))
+			adjustment += 25;
+		switch (enemyAction)
+		{
+		case BOTLEARN_TOK_SWING:
+			if (action == NEWBOTAI_TRADE_THROW && health > 45 && force >= 40 &&
+				range >= 120.0f && range <= 400.0f)
+				adjustment += 35;
+			break;
+		case BOTLEARN_TOK_THROW:
+			if (action == NEWBOTAI_TRADE_PULL && force >= 40 && health > 40)
+				adjustment += 35;
+			else if (action == NEWBOTAI_TRADE_DRAIN && health < 75 && enemyForce > 0)
+				adjustment += 30;
+			else if (action == NEWBOTAI_TRADE_GRIP)
+				adjustment -= 30;
+			break;
+		case BOTLEARN_TOK_DRAIN:
+			if (force >= 40 && health > 35 && action == NEWBOTAI_TRADE_PULL)
+				adjustment += 35;
+			else if (force >= 45 && health > 45 && action == NEWBOTAI_TRADE_THROW)
+				adjustment += 20;
+			break;
+		case BOTLEARN_TOK_GRIP:
+			if (force >= 40 && health > 40 &&
+				(action == NEWBOTAI_TRADE_PULL || action == NEWBOTAI_TRADE_THROW))
+				adjustment += 25;
+			break;
+		default:
+			break;
+		}
+	}
+	base = base * (100 + adjustment * scale / 3) / 100;
+	return base < 1 ? 1 : base;
+}
+
+static inline int NewBotAI_PatternCounterWeight(int base, float skill, int repetitions,
+	int possibleMirrors, float strength)
+{
+	int adjustment, scale;
+	if (base <= 0 || skill < 8.0f || repetitions < 3 || strength <= 0.0f)
+		return base;
+	if (strength > 1.0f)
+		strength = 1.0f;
+	scale = skill >= 10.0f ? 3 : (int)skill - 7;
+	adjustment = possibleMirrors >= 2 ? 20 : 10;
+	return base + (int)(adjustment * scale * strength / 3.0f);
+}
+
+static inline int NewBotAI_PreferSaberVsPullThrow(float skill, int health, int armor,
+	int enemyHealth, int enemyArmor, int force, float range, int recentPullThrow,
+	int safeAndReady)
+{
+	return skill >= 8.0f && health >= 75 && health + armor + 35 >= enemyHealth + enemyArmor &&
+		force <= 35 && range >= 60.0f && range <= 112.0f && recentPullThrow && safeAndReady;
 }
 
 static inline int NewBotAI_CredibleChoiceWeight(int score, int best, int skill)
@@ -2212,6 +2379,16 @@ static inline int NewBotAI_CounterPTKPullReady(int msSinceEnemyPull, int enemyAi
 		msSinceEnemyPull <= NEWBOTAI_COUNTER_PTK_MAX_MS;
 }
 
+static inline int NewBotAI_DisplacementCounterWindow(float skill, int health, int force,
+	float range, int effectRemaining, int sameAttacker, int recentPushOrPull,
+	int freeToAct, int alreadyCountered)
+{
+	return skill >= 8.0f && health > 40 && force >= 40 &&
+		range >= 70.0f && range <= 400.0f &&
+		effectRemaining >= 250 && effectRemaining <= 600 &&
+		sameAttacker && recentPushOrPull && freeToAct && !alreadyCountered;
+}
+
 // After our flipkick lands with a force lead of 20+ (human net HP+AP over the next exchange):
 // an immediate pull (median -33..132ms from landing) +15..+20, straight back +13.5, forward
 // +8.8; draining first was the worst option (bots -5). Back off straight and pull, no drain.
@@ -4040,6 +4217,12 @@ static inline float NewBotAI_SaberThrowAimDrop(float range)
 	return drop > 32.0f ? 32.0f : drop;
 }
 
+static inline float NewBotAI_SaberThrowLaunchPitch(float pitch, float targetPitch,
+	int airborne, int recentKick)
+{
+	return (airborne || recentKick) && pitch > targetPitch ? targetPitch : pitch;
+}
+
 static inline newbotai_throw_phase_t NewBotAI_SaberThrowNextPhase(newbotai_throw_phase_t phase,
 	int elapsedMs, int cadenceMs, float targetFacingProjection)
 {
@@ -4131,6 +4314,51 @@ static inline int NewBotAI_ThrowProgressHold(int level, int held, int safety,
 	return level >= 2 && held >= 0 && held < 5200 && !safety && visible &&
 		recentProgress && healthLead >= startHealthLead - 20 &&
 		forceLead >= startForceLead - 30;
+}
+
+static inline int NewBotAI_ThrowDrainProgressHold(int level, int held, int safety,
+	int drainThreat, int visible, int recentProgress)
+{
+	return level >= 2 && held >= 0 && held < 5200 && !safety &&
+		drainThreat && visible && recentProgress;
+}
+
+static inline int NewBotAI_SafePullAgainstThrow(float skill, int enemyFlight,
+	int imminent, int lethal, int force, int health)
+{
+	return skill >= 8.0f && enemyFlight && !imminent && !lethal &&
+		force > 30 && health > 50;
+}
+
+static inline int NewBotAI_ExposedSwingThrowWeight(float skill, int enemySwing,
+	float range, int force, int enemyForce, int health)
+{
+	int weight;
+
+	if (skill < 8.0f || !enemySwing || !isfinite(range) ||
+		range <= 120.0f || range > 400.0f || force < 50 || health <= 35)
+		return 0;
+	weight = 55;
+	if (force >= enemyForce)
+		weight += 10;
+	if (health >= 70)
+		weight += 5;
+	return weight;
+}
+
+static inline int NewBotAI_RawSwingThrowCounter(float skill, int enemySwing,
+	float range, int force, int enemyForce, int health, int immediateDanger, int enemyChanneling)
+{
+	return !immediateDanger && !enemyChanneling &&
+		NewBotAI_ExposedSwingThrowWeight(skill, enemySwing, range,
+			force, enemyForce, health) > 0;
+}
+
+static inline int NewBotAI_AntiDrainThrowNeedsFootwork(float skill, int enemyDraining,
+	int enemyVisible, float range, float drainRange)
+{
+	return skill >= 8.0f && enemyDraining && enemyVisible &&
+		isfinite(range) && range >= 0.0f && range <= drainRange + 32.0f;
 }
 
 static inline int NewBotAI_SaberThrowRecallDue(int throwLevel, int heldMs, int unsafe,

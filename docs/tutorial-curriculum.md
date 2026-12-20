@@ -21,12 +21,15 @@ into an account on login. A server may also define a `tutorial` vstr and
 enable vstr voting so players can use `/callvote vstr tutorial` to enable
 coaching server-wide.
 
-The ordered catalog contains 110 foundation (Tier B) and 110 advanced
+The catalog contains 113 foundation (Tier B) and 110 advanced
 decision-making (Tier A) lessons, followed by 90 evidence-selected,
-personalized long-chain messages in **Group C** below. The first 28 lesson
-rotations preserve the beginner loop: controls and health, Push/Pull,
-strafe-jumping, then flipkick and sidekick. Subsequent lessons follow the
-topic order below; advanced Tier A lessons are not moved ahead of the
+personalized long-chain messages in **Group C** below. The introductory lessons
+cover controls and health, Push/Pull, strafe-jumping, then flipkick and
+sidekick. Subsequent lessons follow the
+topic order below, except that three knockdown-recovery lessons are prioritized
+after the first six controls and health lessons in Force duels. Their appended
+IDs preserve existing lesson progress; unavailable power-specific lessons remain
+eligible later. Advanced Tier A lessons are not moved ahead of the
 foundation curriculum for new learners.
 Force duels activate loss coaching. Players with at least ten saber or Force
 duels and three wins, evidenced by stored tracked summaries, rated duel history
@@ -93,7 +96,8 @@ In-game lesson text highlights Force points in cyan (`^5`), health, damage and
 armor in red (`^1`), and named attacks and core concepts such as
 PK, GK, PTK and drainlock in yellow (`^3`). The base lesson text and initial
 prompt are white (`^7`); the initial prompt only says to type yes or no. The
-catalog below omits color codes for readability.
+catalog below omits color codes for readability. The early recovery messages cover
+sideways Drain rolls, the risks of a jump kick-up, and Push + jump.
 
 ## Integration and safety
 
@@ -478,6 +482,14 @@ conditions apply:
 | 218 | A | force | Speed@1 | literal | Against a Light Sider spamming Absorb-rolls, pop Speed and fan aggressively to strip their shields and stop their Force gain. |
 | 219 | A | force | Grip@1 | literal | Break out of Grip with a Pull-kick: snap toward the gripper, Pull to break the hold, and flipkick immediately in the same motion. |
 | 220 | A | force | none | literal | Meta-game mastery means turning every clean opening into a killing sequence while using your opponent's own habits against them. |
+
+#### Early knockdown recovery (appended IDs 221–223)
+
+| # | Tier | Mode | Powers | Format | Message |
+|---|---|---|---|---|---|
+| 221 | B | force | Drain@1 | literal | Knocked down and hurt? Hold Drain and press A or D without forward input to roll sideways; aim at a target with FP. |
+| 222 | B | force | none | literal | A jump kick-up can get you moving, but exposes you to Pull, saber throws and swings. Check the attacker and your escape route first. |
+| 223 | B | force | Push@1 | literal | While knocked down, face the attacker and use Push + jump to make space and rise; a throw can punish the exposed Push animation. |
 
 ---
 

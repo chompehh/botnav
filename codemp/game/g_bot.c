@@ -1273,10 +1273,6 @@ static void G_AddBot( const char *name, float skill, const char *team, int delay
 	}
 	else
 	{
-		if (BotFakeClientDelayJoin(g_fakeClients.integer, arcadeManaged, delay))
-		{
-			delay = Q_irand(2000, 7000);
-		}
 		if( delay == 0 ) {
 			ClientBegin( clientNum, qfalse );
 			return;

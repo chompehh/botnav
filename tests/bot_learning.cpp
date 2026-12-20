@@ -149,6 +149,30 @@ namespace
 
 BOOST_AUTO_TEST_SUITE( bot_learning )
 
+BOOST_AUTO_TEST_CASE( opponent_patterns_are_bounded_recent_and_target_specific )
+{
+	botlearn_opponent_pattern_t pattern = {};
+	BotLearn_PatternResetTarget(&pattern, 3, 100, 1, 2);
+	BotLearn_PatternObserve(&pattern, BOTLEARN_TOK_THROW, 1000, 900);
+	BotLearn_PatternObserve(&pattern, BOTLEARN_TOK_THROW, 1000, 900);
+	BotLearn_PatternObserve(&pattern, BOTLEARN_TOK_THROW, 2000, 2000);
+	BotLearn_PatternObserve(&pattern, BOTLEARN_TOK_THROW, 3000, 1700);
+	BOOST_CHECK_EQUAL(BotLearn_PatternCount(&pattern, BOTLEARN_TOK_THROW, 3000, 0), 3);
+	BOOST_CHECK_EQUAL(BotLearn_PatternCount(&pattern, BOTLEARN_TOK_THROW, 3000, 1), 1);
+	BOOST_CHECK_EQUAL(BotLearn_PatternCount(&pattern, BOTLEARN_TOK_THROW, 9001, 0), 2);
+	BOOST_CHECK_EQUAL(BotLearn_PatternCount(&pattern, BOTLEARN_TOK_THROW, 999, 0), 0);
+	for (int i = 0; i < BOTLEARN_OPPONENT_PATTERN_SLOTS; ++i)
+		BotLearn_PatternObserve(&pattern, BOTLEARN_TOK_SWING, 4000 + i * 100, 0);
+	BOOST_CHECK_EQUAL(BotLearn_PatternCount(&pattern, BOTLEARN_TOK_THROW, 5000, 0), 0);
+	BOOST_CHECK_EQUAL(BotLearn_PatternCount(&pattern, BOTLEARN_TOK_SWING, 5000, 0),
+		BOTLEARN_OPPONENT_PATTERN_SLOTS);
+	BotLearn_PatternResetTarget(&pattern, 3, 100, 1, 2);
+	BOOST_CHECK_EQUAL(BotLearn_PatternCount(&pattern, BOTLEARN_TOK_SWING, 5000, 0),
+		BOTLEARN_OPPONENT_PATTERN_SLOTS);
+	BotLearn_PatternResetTarget(&pattern, 3, 100, 2, 2);
+	BOOST_CHECK_EQUAL(BotLearn_PatternCount(&pattern, BOTLEARN_TOK_SWING, 5000, 0), 0);
+}
+
 BOOST_AUTO_TEST_CASE( priority_export_preserves_unknown_and_human_duels )
 {
 	sqlite3 *db = NULL;

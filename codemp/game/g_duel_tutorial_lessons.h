@@ -334,6 +334,10 @@ static const duel_curriculum_lesson_t g_duelCurriculumLessons[] = {
 	{"^7Against a Light Sider spamming Absorb-rolls, pop Speed and fan aggressively to strip their shields and stop their Force gain.",1,1,DC_POWER(SPEED),0,0,DUEL_CURRICULUM_LITERAL,-1,-1},
 	{"^7Break out of Grip with a Pull-kick: snap toward the gripper, Pull to break the hold, and ^3flipkick^7 immediately in the same motion.",1,1,DC_POWER(GRIP),0,0,DUEL_CURRICULUM_LITERAL,-1,-1},
 	{"^7Meta-game mastery means turning every clean opening into a killing sequence while using your opponent's own habits against them.",1,1,0,0,0,DUEL_CURRICULUM_LITERAL,-1,-1},
+	/* Appended to preserve the persistent indices of all existing lessons. */
+	DC_B("^7Knocked down and hurt? Hold Drain and press A or D without forward input to roll sideways; aim at a target with ^5FP^7.", DC_POWER(DRAIN)),
+	DC_B("^7A jump kick-up can get you moving, but exposes you to Pull, saber throws and swings. Check the attacker and your escape route first.", 0),
+	DC_B("^7While knocked down, face the attacker and use Push + jump to make space and rise; a throw can punish the exposed Push animation.", DC_POWER(PUSH)),
 };
 
 /* Ordered factual rewards for wins against bots; these do not advance the lesson catalog. */
@@ -522,6 +526,8 @@ static inline int G_DuelCurriculumRender(const duel_curriculum_lesson_t *lesson,
 }
 
 #define DUEL_CURRICULUM_INTRO_COUNT 28
+#define DUEL_CURRICULUM_RECOVERY_COUNT 3
+#define DUEL_CURRICULUM_RECOVERY_FIRST ((int)DUEL_CURRICULUM_COUNT - DUEL_CURRICULUM_RECOVERY_COUNT)
 
 /* Walk the remaining beginner lessons without repeating them in this session. */
 static inline int G_DuelCurriculumNextBasic(int start, unsigned int availablePowers,
@@ -663,6 +669,24 @@ static inline int G_DuelCurriculumUnheardBatchForMode(int first, int end, int ad
 	int i, count = 0, previous = -1, group = -1;
 	unsigned int topic = 0;
 	char message[150];
+	/* Teach recovery after the initial controls/health messages without changing
+	 * existing database IDs; ineligible power-specific lessons remain unheard. */
+	if (fullForce && !advanced && first == 0 && end == DUEL_CURRICULUM_INTRO_COUNT &&
+		seen[0] && seen[1] && seen[2] && seen[3] && seen[4] && seen[5])
+	{
+		for (i = DUEL_CURRICULUM_RECOVERY_FIRST;
+			i < (int)DUEL_CURRICULUM_COUNT && count < limit; ++i)
+		{
+			const duel_curriculum_lesson_t *lesson = &g_duelCurriculumLessons[i];
+			if (seen[i] || !G_DuelCurriculumAllowed(lesson, fullForce, availablePowers, powerLevels) ||
+				!G_DuelCurriculumRender(lesson, inputs, message, sizeof(message)))
+				continue;
+			indices[count] = i;
+			memcpy(messages[count++], message, strlen(message) + 1);
+		}
+		if (count)
+			return count;
+	}
 	for (i = first; i < end && i < (int)DUEL_CURRICULUM_COUNT && count < limit; ++i)
 	{
 		const duel_curriculum_lesson_t *lesson = &g_duelCurriculumLessons[i];

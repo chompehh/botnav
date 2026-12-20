@@ -109,6 +109,38 @@ BOOST_AUTO_TEST_CASE(throw_progress_is_bounded_and_advantage_relative)
 	BOOST_CHECK(!NewBotAI_ThrowProgressHold(1, 1000, 0, 1, 1, 0, 0, 0, 0));
 }
 
+BOOST_AUTO_TEST_CASE(drain_threat_keeps_a_progressing_throw_but_not_an_unsafe_one)
+{
+	BOOST_CHECK(NewBotAI_ThrowDrainProgressHold(3, 3000, 0, 1, 1, 1));
+	BOOST_CHECK(!NewBotAI_ThrowDrainProgressHold(3, 3000, 1, 1, 1, 1));
+	BOOST_CHECK(!NewBotAI_ThrowDrainProgressHold(3, 3000, 0, 1, 1, 0));
+	BOOST_CHECK(!NewBotAI_ThrowDrainProgressHold(3, 3000, 0, 0, 1, 1));
+	BOOST_CHECK(!NewBotAI_ThrowDrainProgressHold(3, 5200, 0, 1, 1, 1));
+	BOOST_CHECK(!NewBotAI_ThrowDrainProgressHold(1, 500, 0, 1, 1, 1));
+}
+
+BOOST_AUTO_TEST_CASE(pull_against_a_throw_requires_a_safe_high_skill_window)
+{
+	BOOST_CHECK(NewBotAI_SafePullAgainstThrow(8.0f, 1, 0, 0, 40, 70));
+	BOOST_CHECK(!NewBotAI_SafePullAgainstThrow(7.0f, 1, 0, 0, 40, 70));
+	BOOST_CHECK(!NewBotAI_SafePullAgainstThrow(10.0f, 1, 1, 0, 40, 70));
+	BOOST_CHECK(!NewBotAI_SafePullAgainstThrow(10.0f, 1, 0, 1, 40, 70));
+	BOOST_CHECK(!NewBotAI_SafePullAgainstThrow(10.0f, 1, 0, 0, 30, 70));
+	BOOST_CHECK(!NewBotAI_SafePullAgainstThrow(10.0f, 1, 0, 0, 40, 50));
+}
+
+BOOST_AUTO_TEST_CASE(swing_throw_counter_depends_on_skill_range_and_reserves)
+{
+	const int neutral = NewBotAI_ExposedSwingThrowWeight(8.0f, 1, 200, 60, 60, 60);
+	BOOST_CHECK_GT(neutral, 0);
+	BOOST_CHECK_GT(NewBotAI_ExposedSwingThrowWeight(10.0f, 1, 200, 80, 60, 70), neutral);
+	BOOST_CHECK_EQUAL(NewBotAI_ExposedSwingThrowWeight(7.0f, 1, 200, 60, 60, 60), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_ExposedSwingThrowWeight(10.0f, 0, 200, 60, 60, 60), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_ExposedSwingThrowWeight(10.0f, 1, 120, 60, 60, 60), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_ExposedSwingThrowWeight(10.0f, 1, 200, 49, 60, 60), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_ExposedSwingThrowWeight(10.0f, 1, 200, 60, 60, 35), 0);
+}
+
 BOOST_AUTO_TEST_CASE(counter_keys_timings_and_evidence)
 {
 	int samples[] = {4, 4, 4, 0}, net[] = {-40, 80, -20, 0};

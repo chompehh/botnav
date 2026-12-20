@@ -67,7 +67,7 @@ BOOST_AUTO_TEST_CASE(catalog_is_complete_unique_and_fits_chat)
 		inputs.minimumFP[i] = inputs.actionCost[i] = 999;
 	for (int i = 0; i < DUEL_CURRICULUM_VALUE_COUNT; ++i)
 		inputs.values[i] = 999;
-	BOOST_REQUIRE_EQUAL(DUEL_CURRICULUM_COUNT, 220u);
+	BOOST_REQUIRE_EQUAL(DUEL_CURRICULUM_COUNT, 223u);
 	for (size_t i = 0; i < DUEL_CURRICULUM_COUNT; ++i)
 	{
 		const duel_curriculum_lesson_t &lesson = g_duelCurriculumLessons[i];
@@ -97,7 +97,7 @@ BOOST_AUTO_TEST_CASE(catalog_is_complete_unique_and_fits_chat)
 		BOOST_CHECK_EQUAL(lesson.level2Powers & ~lesson.requiredPowers, 0u);
 		BOOST_CHECK_EQUAL(lesson.level3Powers & ~lesson.level2Powers, 0u);
 	}
-	BOOST_CHECK_EQUAL(tiers[0], 110);
+	BOOST_CHECK_EQUAL(tiers[0], 113);
 	BOOST_CHECK_EQUAL(tiers[1], 110);
 	BOOST_CHECK_EQUAL(armorBypass, 1);
 	BOOST_CHECK(ptk && drainlock && antiDrain && rage && escape);
@@ -384,9 +384,11 @@ BOOST_AUTO_TEST_CASE(unheard_lessons_resume_after_availability_changes_and_do_no
 	char messages[5][150];
 	int indices[5];
 	BOOST_CHECK(!G_DuelCurriculumStartedBasics(seen));
-	seen[DUEL_CURRICULUM_COUNT - 1] = 1;
+	seen[110] = 1;
 	BOOST_CHECK(!G_DuelCurriculumStartedBasics(seen));
-	seen[DUEL_CURRICULUM_COUNT - 1] = 0;
+	seen[110] = 0;
+	for (int i = DUEL_CURRICULUM_RECOVERY_FIRST; i < (int)DUEL_CURRICULUM_COUNT; ++i)
+		seen[i] = 1;
 	int count = G_DuelCurriculumUnheardBatch(0, DUEL_CURRICULUM_INTRO_COUNT, 0,
 		seen, 0, levels, &inputs, messages, indices, 5);
 	BOOST_REQUIRE_EQUAL(count, 5);
@@ -407,6 +409,39 @@ BOOST_AUTO_TEST_CASE(unheard_lessons_resume_after_availability_changes_and_do_no
 	memset(seen, 1, sizeof(seen));
 	BOOST_CHECK_EQUAL(G_DuelCurriculumUnheardBatch(0, DUEL_CURRICULUM_COUNT, 1,
 		seen, ~0u, levels, &inputs, messages, indices, 5), 0);
+}
+
+BOOST_AUTO_TEST_CASE(early_knockdown_lessons_preserve_ids_and_respect_power_availability)
+{
+	int levels[DUEL_CURRICULUM_POWER_COUNT] = {};
+	duel_curriculum_inputs_t inputs = {};
+	unsigned char seen[DUEL_CURRICULUM_COUNT] = {};
+	char messages[5][150];
+	int indices[5];
+	inputs.validActionCosts = 1u << DUEL_CURRICULUM_PUSH;
+	inputs.actionCost[DUEL_CURRICULUM_PUSH] = 20;
+	for (int i = 0; i < 6; ++i) seen[i] = 1;
+	int count = G_DuelCurriculumUnheardBatch(0, DUEL_CURRICULUM_INTRO_COUNT, 0,
+		seen, 0, levels, &inputs, messages, indices, 5);
+	BOOST_REQUIRE_EQUAL(count, 1);
+	BOOST_CHECK_EQUAL(indices[0], DUEL_CURRICULUM_RECOVERY_FIRST + 1);
+	seen[indices[0]] = 1;
+	levels[DUEL_CURRICULUM_PUSH] = levels[DUEL_CURRICULUM_DRAIN] = 3;
+	count = G_DuelCurriculumUnheardBatch(0, DUEL_CURRICULUM_INTRO_COUNT, 0,
+		seen, (1u << DUEL_CURRICULUM_PUSH) | (1u << DUEL_CURRICULUM_DRAIN),
+		levels, &inputs, messages, indices, 5);
+	BOOST_REQUIRE_EQUAL(count, 2);
+	BOOST_CHECK_EQUAL(indices[0], DUEL_CURRICULUM_RECOVERY_FIRST);
+	BOOST_CHECK_EQUAL(indices[1], DUEL_CURRICULUM_RECOVERY_FIRST + 2);
+	for (int i = 0; i < count; ++i) seen[indices[i]] = 1;
+	count = G_DuelCurriculumUnheardBatch(0, DUEL_CURRICULUM_INTRO_COUNT, 0,
+		seen, ~0u, levels, &inputs, messages, indices, 5);
+	BOOST_REQUIRE_GT(count, 0);
+	BOOST_CHECK_EQUAL(indices[0], 6);
+	count = G_DuelCurriculumUnheardBatchForMode(0, DUEL_CURRICULUM_INTRO_COUNT, 0,
+		0, seen, ~0u, levels, &inputs, messages, indices, 5);
+	BOOST_REQUIRE_GT(count, 0);
+	BOOST_CHECK_LT(indices[0], DUEL_CURRICULUM_INTRO_COUNT);
 }
 
 BOOST_AUTO_TEST_CASE(each_eligible_catalog_lesson_is_offered_once_in_order)

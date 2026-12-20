@@ -36,6 +36,71 @@ typedef enum
 	BOTLEARN_TOK_COUNT
 } botlearn_token_t;
 
+#define BOTLEARN_OPPONENT_PATTERN_SLOTS 8
+#define BOTLEARN_OPPONENT_PATTERN_WINDOW_MS 8000
+
+typedef struct
+{
+	int token, time, mirrored;
+} botlearn_pattern_event_t;
+
+typedef struct
+{
+	int target, connectTime, targetSpawn, selfSpawn, next;
+	botlearn_pattern_event_t events[BOTLEARN_OPPONENT_PATTERN_SLOTS];
+} botlearn_opponent_pattern_t;
+
+static inline void BotLearn_PatternResetTarget(botlearn_opponent_pattern_t *pattern,
+	int target, int connectTime, int targetSpawn, int selfSpawn)
+{
+	int i;
+	if (pattern->target == target && pattern->connectTime == connectTime &&
+		pattern->targetSpawn == targetSpawn && pattern->selfSpawn == selfSpawn)
+		return;
+	pattern->target = target;
+	pattern->connectTime = connectTime;
+	pattern->targetSpawn = targetSpawn;
+	pattern->selfSpawn = selfSpawn;
+	pattern->next = 0;
+	for (i = 0; i < BOTLEARN_OPPONENT_PATTERN_SLOTS; i++)
+	{
+		pattern->events[i].token = BOTLEARN_TOK_NONE;
+		pattern->events[i].time = 0;
+		pattern->events[i].mirrored = 0;
+	}
+}
+
+static inline void BotLearn_PatternObserve(botlearn_opponent_pattern_t *pattern,
+	int token, int time, int ownTime)
+{
+	int i;
+	if (token <= BOTLEARN_TOK_IDLE || token >= BOTLEARN_TOK_COUNT || time <= 0)
+		return;
+	for (i = 0; i < BOTLEARN_OPPONENT_PATTERN_SLOTS; i++)
+		if (pattern->events[i].token == token && pattern->events[i].time == time)
+			return;
+	i = pattern->next;
+	pattern->events[i].token = token;
+	pattern->events[i].time = time;
+	pattern->events[i].mirrored = ownTime > 0 && time > ownTime && time - ownTime <= 1200;
+	pattern->next = (i + 1) % BOTLEARN_OPPONENT_PATTERN_SLOTS;
+}
+
+static inline int BotLearn_PatternCount(const botlearn_opponent_pattern_t *pattern,
+	int token, int now, int mirroredOnly)
+{
+	int i, count = 0;
+	for (i = 0; i < BOTLEARN_OPPONENT_PATTERN_SLOTS; i++)
+	{
+		const botlearn_pattern_event_t *event = &pattern->events[i];
+		if (event->token == token && event->time > 0 && now >= event->time &&
+			now - event->time <= BOTLEARN_OPPONENT_PATTERN_WINDOW_MS &&
+			(!mirroredOnly || event->mirrored))
+			count++;
+	}
+	return count;
+}
+
 /* SQL CASE arms mapping token ids to BotLearn_TokenName strings (keep in sync). */
 #define BOTLEARN_SQL_TOKEN_CASES \
 	"WHEN 1 THEN 'idle' WHEN 2 THEN 'push' WHEN 3 THEN 'pull' WHEN 4 THEN 'grip' WHEN 5 THEN 'drain' " \
