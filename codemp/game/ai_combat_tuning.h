@@ -40,6 +40,13 @@ static inline int NewBotAI_CornerOffenseChoice(int canThrow, int canLightning, i
 	return canLightning ? 2 : 0;
 }
 
+static inline int NewBotAI_CornerLightningHold(int visible, float range, float maxRange,
+	int active, int forcePower, int absorbed)
+{
+	return visible && range >= 800.0f && range <= maxRange && !absorbed &&
+		(active ? forcePower > 0 : forcePower > 25);
+}
+
 static inline int NewBotAI_CornerNextPhase(int phase, int visible, int expired)
 {
 	if (phase == NEWBOTAI_CORNER_APPROACH)
@@ -4135,11 +4142,26 @@ static inline int NewBotAI_SaberThrowLaunchReady(int now, int clearSince)
 	return clearSince > 0 && now >= clearSince && now - clearSince >= 150;
 }
 
+static inline int NewBotAI_SaberThrowParallelWall(float distance, float normalDot)
+{
+	return isfinite(distance) && isfinite(normalDot) &&
+		distance >= 0.0f && distance <= 48.0f && fabsf(normalDot) <= 0.35f;
+}
+
 static inline int NewBotAI_SaberThrowCanReacquire(int visible, int now, int lastVisible,
 	int throwLevel)
 {
 	return visible || (throwLevel >= 2 && lastVisible > 0 &&
 		now >= lastVisible && now - lastVisible <= 600);
+}
+
+static inline int NewBotAI_SaberThrowCornerReacquire(int visible, int now, int lastVisible,
+	int throwLevel, int healthLead, int forceLead, int force)
+{
+	if (NewBotAI_SaberThrowCanReacquire(visible, now, lastVisible, throwLevel))
+		return 1;
+	return throwLevel >= 2 && lastVisible > 0 && now >= lastVisible &&
+		now - lastVisible <= 2000 && healthLead >= 0 && forceLead >= 0 && force >= 40;
 }
 
 static inline float NewBotAI_SaberThrowLeadSeconds(float saberDistance, int cadenceMs)
@@ -4178,6 +4200,84 @@ static inline int NewBotAI_SaberThrowSteeringRay(const float *eye, const float *
 	for (i = 0; i < 3; i++)
 		direction[i] = offset[i] + travel * tangent[i];
 	return 1;
+}
+
+static inline void NewBotAI_SaberThrowIsolationWaypoint(const float *center, const float *saber,
+	const float *eye, int lane, float *waypoint)
+{
+	float x = saber[0] - center[0], y = saber[1] - center[1];
+	float length = sqrtf(x * x + y * y);
+	const float side = lane < 0 ? -1.0f : 1.0f;
+	if (length < 0.01f)
+	{
+		x = saber[0] - eye[0];
+		y = saber[1] - eye[1];
+		length = sqrtf(x * x + y * y);
+	}
+	if (length < 0.01f)
+	{
+		x = 1.0f;
+		y = 0.0f;
+		length = 1.0f;
+	}
+	waypoint[0] = center[0] - y / length * 80.0f * side;
+	waypoint[1] = center[1] + x / length * 80.0f * side;
+	waypoint[2] = center[2];
+}
+
+static inline float NewBotAI_SaberThrowTravelCenter(const float *initial, const float *ownerStart,
+	const float *owner, const float *direction, float previous, float limit, int advancing, float *center)
+{
+	float progress = (owner[0] - ownerStart[0]) * direction[0] +
+		(owner[1] - ownerStart[1]) * direction[1];
+	if (!advancing || progress < previous)
+		progress = previous;
+	if (progress > limit)
+		progress = limit;
+	if (progress < 0.0f)
+		progress = 0.0f;
+	center[0] = initial[0] + direction[0] * progress;
+	center[1] = initial[1] + direction[1] * progress;
+	center[2] = initial[2];
+	return progress;
+}
+
+static inline void NewBotAI_SaberThrowLineWaypoint(const float *center, const float *saber,
+	const float *direction, float *waypoint)
+{
+	const float along = (saber[0] - center[0]) * direction[0] +
+		(saber[1] - center[1]) * direction[1];
+	const float offset = along > 0.0f ? -80.0f : 80.0f;
+	waypoint[0] = center[0] + direction[0] * offset;
+	waypoint[1] = center[1] + direction[1] * offset;
+	waypoint[2] = center[2];
+}
+
+static inline int NewBotAI_SaberThrowIsolationChoice(int fixedAttempts, int fixedHits,
+	int lineAttempts, int lineHits, int roll)
+{
+	int fixedScore, lineScore;
+	if (fixedAttempts < 2 || lineAttempts < 2)
+		return fixedAttempts == lineAttempts ? roll % 2 : fixedAttempts < lineAttempts ? 0 : 1;
+	fixedScore = (fixedHits + 1) * (lineAttempts + 2);
+	lineScore = (lineHits + 1) * (fixedAttempts + 2);
+	if (fixedScore == lineScore)
+		return roll % 2;
+	if (roll < 20)
+		return fixedScore > lineScore ? 1 : 0;
+	return fixedScore > lineScore ? 0 : 1;
+}
+
+static inline int NewBotAI_SaberThrowIsolationSuccess(int hit, int dealt, int taken)
+{
+	return hit && dealt > 0 && dealt >= taken;
+}
+
+static inline int NewBotAI_SaberThrowIsolationAccepted(int candidate, int emitted, int held,
+	float yawError, float pitchError)
+{
+	return candidate && emitted && held && isfinite(yawError) && isfinite(pitchError) &&
+		fabsf(yawError) <= 0.1f && fabsf(pitchError) <= 0.1f;
 }
 
 static inline int NewBotAI_SaberThrowTargetGuarded(int saberEquipped, int bladeAvailable,
@@ -4220,7 +4320,21 @@ static inline float NewBotAI_SaberThrowAimDrop(float range)
 static inline float NewBotAI_SaberThrowLaunchPitch(float pitch, float targetPitch,
 	int airborne, int recentKick)
 {
-	return (airborne || recentKick) && pitch > targetPitch ? targetPitch : pitch;
+	return airborne || recentKick ? targetPitch : pitch;
+}
+
+static inline int NewBotAI_CounterThrowAllowed(float skill, int totalHealth, int mistake)
+{
+	if (skill >= 7.0f && totalHealth <= 60)
+		return mistake;
+	return !mistake;
+}
+
+static inline int NewBotAI_ThrowPushAllowed(int airborne, int enemyForce,
+	int saberBehind, int activeDrain, int ownForce)
+{
+	return !airborne || enemyForce >= 20 || saberBehind ||
+		(activeDrain && ownForce >= 60);
 }
 
 static inline newbotai_throw_phase_t NewBotAI_SaberThrowNextPhase(newbotai_throw_phase_t phase,
@@ -4374,6 +4488,16 @@ static inline int NewBotAI_SaberThrowExtensionRecallDue(int throwLevel, int held
 	const int maximum = throwLevel >= 3 ? NEWBOTAI_SABER_THROW_EXTEND_L3_MS :
 		throwLevel == 2 ? NEWBOTAI_SABER_THROW_EXTEND_L2_MS : NEWBOTAI_SABER_THROW_HOLD_L1_MS;
 	return heldMs < 0 || heldMs >= maximum;
+}
+
+static inline int NewBotAI_SaberThrowCornerHold(int throwLevel, int heldMs, int safety,
+	int force, int healthLead, int forceLead, float contactMs)
+{
+	if (safety || force < 30 || NewBotAI_SaberThrowExtensionRecallDue(throwLevel, heldMs))
+		return 0;
+	if (healthLead >= 0 && forceLead >= 0 && force >= 40)
+		return 1;
+	return isfinite(contactMs) && contactMs >= 0.0f && contactMs <= 900.0f;
 }
 
 /* Pmove sets saberInFlight before the next saber update stamps saberDidThrowTime.

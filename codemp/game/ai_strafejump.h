@@ -165,6 +165,20 @@ static inline int BotSFJ_FlagTeamGoal(int goal, int hasSupport)
 		BOT_SFJ_GOAL_FLAG_ATTACK : goal;
 }
 
+static inline int BotNav_FlagDefenseSlots(int team, int threats, int otherDefenders, int bots)
+{
+	int slots;
+	if (team <= 1 || bots <= 0)
+		return 0;
+	slots = threats > 1 ? threats : 1;
+	if (slots > team - 1)
+		slots = team - 1;
+	slots -= otherDefenders;
+	if (slots < 0)
+		slots = 0;
+	return slots < bots ? slots : bots;
+}
+
 static inline int BotSFJ_FlagPostArrived(int goal, int settled,
 	float distance2D, float heightDelta)
 {

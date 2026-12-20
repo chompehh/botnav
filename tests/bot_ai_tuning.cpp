@@ -3345,6 +3345,183 @@ BOOST_AUTO_TEST_CASE( saber_throw_waits_for_clearance_and_bounds_reacquisition )
 	BOOST_CHECK( !NewBotAI_SaberThrowCanReacquire( 0, 1100, 1000, 1 ) );
 }
 
+BOOST_AUTO_TEST_CASE( wall_throw_and_corner_reacquisition_are_bounded )
+{
+	BOOST_CHECK( NewBotAI_SaberThrowParallelWall( 32.0f, 0.1f ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowParallelWall( 49.0f, 0.1f ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowParallelWall( 32.0f, 0.5f ) );
+	BOOST_CHECK( NewBotAI_SaberThrowCornerReacquire( 0, 3000, 1000, 3, 0, 0, 40 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowCornerReacquire( 0, 3001, 1000, 3, 0, 0, 40 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowCornerReacquire( 0, 2000, 1000, 3, -1, 0, 40 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowCornerReacquire( 0, 2000, 1000, 3, 0, -1, 40 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowCornerReacquire( 0, 2000, 1000, 3, 0, 0, 39 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowCornerReacquire( 0, 2000, 1000, 1, 10, 10, 100 ) );
+	BOOST_CHECK( NewBotAI_SaberThrowCornerHold( 3, 1500, 0, 40, 0, 0, -1.0f ) );
+	BOOST_CHECK( NewBotAI_SaberThrowCornerHold( 3, 1500, 0, 35, -1, -1, 900.0f ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowCornerHold( 3, 1500, 0, 35, -1, -1, 901.0f ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowCornerHold( 3, 1500, 1, 100, 10, 10, 0.0f ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowCornerHold( 3, 3200, 0, 100, 10, 10, 0.0f ) );
+}
+
+BOOST_AUTO_TEST_CASE( moving_throw_isolation_and_yaw_relative_controls )
+{
+	const float pi = 3.14159265358979323846f;
+	float eye[3] = { -100.0f, 0.0f, 0.0f };
+	float saber[3] = { 0.0f, 0.0f, 0.0f };
+	const float center[3] = { 0.0f, 0.0f, 0.0f };
+	float worstEight = 1.0f, worstForwardBack = 1.0f;
+	float moveX = 0.0f, moveY = 0.0f;
+	for (int step = 0; step < 32; ++step)
+	{
+		float waypoint[3], ray[3], endpoint[3], velocity[3], length, f, r, yaw;
+		NewBotAI_SaberThrowIsolationWaypoint( center, saber, eye, 1, waypoint );
+		BOOST_REQUIRE( NewBotAI_SaberThrowSteeringRay( eye, saber, waypoint, ray ) );
+		length = sqrtf( ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2] );
+		for (int axis = 0; axis < 3; ++axis)
+			endpoint[axis] = eye[axis] + 4096.0f * ray[axis] / length;
+		length = 0.0f;
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			velocity[axis] = endpoint[axis] - saber[axis];
+			length += velocity[axis] * velocity[axis];
+		}
+		length = sqrtf(length);
+		for (int axis = 0; axis < 3; ++axis)
+			saber[axis] += velocity[axis] / length * 50.0f;
+		BOOST_CHECK_LE( sqrtf(saber[0] * saber[0] + saber[1] * saber[1]), 80.1f );
+		yaw = atan2f(ray[1], ray[0]);
+		NewBotAI_ProjectWorldMovement( 1.0f, 0.0f, yaw * 180.0f / pi, &f, &r );
+		for (int slice = 0; slice < 2; ++slice)
+		{
+			const float wishX = cosf(yaw) * f + sinf(yaw) * r;
+			const float wishY = sinf(yaw) * f - cosf(yaw) * r;
+			const float speed = sqrtf(moveX * moveX + moveY * moveY);
+			const float remain = std::max(0.0f, speed - std::max(100.0f, speed) * 6.0f * 0.05f);
+			if (speed > 0.0f)
+			{
+				moveX *= remain / speed;
+				moveY *= remain / speed;
+			}
+			const float add = std::max(0.0f, 200.0f - moveX * wishX - moveY * wishY);
+			const float accel = std::min(add, 10.0f * 0.05f * 200.0f);
+			moveX += accel * wishX;
+			moveY += accel * wishY;
+			eye[0] += moveX * 0.05f;
+			eye[1] += moveY * 0.05f;
+		}
+	}
+	BOOST_CHECK_GT( eye[0], 500.0f );
+	BOOST_CHECK_SMALL( eye[1], 0.001f );
+	for (int i = 0; i < 16; ++i)
+	{
+		const float desiredYaw = i * 22.5f;
+		const float x = cosf(desiredYaw * pi / 180.0f);
+		const float y = sinf(desiredYaw * pi / 180.0f);
+		float best = -1.0f, f, r;
+		for (int forward = -1; forward <= 1; ++forward)
+			for (int right = -1; right <= 1; ++right)
+				if (forward || right)
+				{
+					float wx, wy;
+					NewBotAI_SaberWorldDirection( 0.0f, forward, right, &wx, &wy );
+					best = std::max(best, wx * x + wy * y);
+				}
+		worstEight = std::min(worstEight, best);
+		worstForwardBack = std::min(worstForwardBack, fabsf(x));
+		NewBotAI_ProjectWorldMovement( x, y, 137.0f, &f, &r );
+		BOOST_CHECK_SMALL( cosf(137.0f*pi/180.0f)*f + sinf(137.0f*pi/180.0f)*r - x, 0.0001f );
+		BOOST_CHECK_SMALL( sinf(137.0f*pi/180.0f)*f - cosf(137.0f*pi/180.0f)*r - y, 0.0001f );
+	}
+	BOOST_CHECK_GE( worstEight, 0.9238f );
+	BOOST_CHECK_SMALL( worstForwardBack, 0.001f );
+}
+
+BOOST_AUTO_TEST_CASE( level_two_throw_isolation_accounts_for_slower_steering )
+{
+	const float center[3] = { 0.0f, 0.0f, 0.0f };
+	const float eye[3] = { -100.0f, 0.0f, 0.0f };
+	float saber[3] = { 0.0f, 0.0f, 0.0f };
+	for (int step = 0; step < 8; ++step)
+	{
+		float waypoint[3], ray[3], direction[3], length = 0.0f;
+		NewBotAI_SaberThrowIsolationWaypoint(center, saber, eye, 1, waypoint);
+		BOOST_REQUIRE( NewBotAI_SaberThrowSteeringRay(eye, saber, waypoint, ray) );
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			direction[axis] = eye[axis] + ray[axis] - saber[axis];
+			length += direction[axis] * direction[axis];
+		}
+		length = sqrtf(length);
+		for (int axis = 0; axis < 3; ++axis)
+			saber[axis] += direction[axis] / length * 200.0f;
+		BOOST_CHECK_LE( sqrtf(saber[0] * saber[0] + saber[1] * saber[1]), 200.1f );
+	}
+}
+
+BOOST_AUTO_TEST_CASE( moving_throw_line_follows_advance_then_settles )
+{
+	const float initial[3] = { 300.0f, 0.0f, 0.0f };
+	const float start[3] = { 0.0f, 0.0f, 0.0f };
+	const float direction[3] = { 1.0f, 0.0f, 0.0f };
+	float owner[3] = { 0.0f, 0.0f, 0.0f };
+	float saber[3] = { 300.0f, 0.0f, 0.0f };
+	float center[3], waypoint[3], ray[3], progress = 0.0f;
+	for (int step = 0; step < 8; ++step)
+	{
+		owner[0] += 20.0f;
+		progress = NewBotAI_SaberThrowTravelCenter(initial, start, owner, direction,
+			progress, 160.0f, 1, center);
+		NewBotAI_SaberThrowLineWaypoint(center, saber, direction, waypoint);
+		BOOST_REQUIRE( NewBotAI_SaberThrowSteeringRay(owner, saber, waypoint, ray) );
+		const float dx = owner[0] + ray[0] - saber[0];
+		const float dy = owner[1] + ray[1] - saber[1];
+		const float length = sqrtf(dx * dx + dy * dy);
+		saber[0] += dx / length * 50.0f;
+		saber[1] += dy / length * 50.0f;
+		BOOST_CHECK_LE( fabsf(saber[0] - center[0]), 80.1f );
+		BOOST_CHECK_SMALL( saber[1], 0.001f );
+	}
+	BOOST_CHECK_CLOSE( progress, 160.0f, 0.001f );
+	owner[0] = 300.0f;
+	progress = NewBotAI_SaberThrowTravelCenter(initial, start, owner, direction,
+		progress, 160.0f, 1, center);
+	BOOST_CHECK_CLOSE( center[0], 460.0f, 0.001f );
+	owner[0] = 0.0f;
+	progress = NewBotAI_SaberThrowTravelCenter(initial, start, owner, direction,
+		progress, 160.0f, 0, center);
+	BOOST_CHECK_CLOSE( center[0], 460.0f, 0.001f );
+	NewBotAI_SaberThrowIsolationWaypoint(center, saber, owner, 1, waypoint);
+	BOOST_CHECK_NE( waypoint[1], 0.0f );
+}
+
+BOOST_AUTO_TEST_CASE( throw_isolation_learning_explores_and_uses_local_outcomes )
+{
+	BOOST_CHECK( NewBotAI_SaberThrowIsolationAccepted(1, 1, 1, 0.01f, -0.01f) );
+	BOOST_CHECK( !NewBotAI_SaberThrowIsolationAccepted(1, 0, 1, 0.0f, 0.0f) );
+	BOOST_CHECK( !NewBotAI_SaberThrowIsolationAccepted(1, 1, 0, 0.0f, 0.0f) );
+	BOOST_CHECK( !NewBotAI_SaberThrowIsolationAccepted(1, 1, 1, 0.2f, 0.0f) );
+	BOOST_CHECK( !NewBotAI_SaberThrowIsolationAccepted(1, 1, 1, 0.0f, -0.2f) );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowIsolationChoice(0, 0, 0, 0, 0), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowIsolationChoice(1, 1, 0, 0, 99), 1 );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowIsolationChoice(2, 2, 2, 0, 80), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowIsolationChoice(2, 2, 2, 0, 10), 1 );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowIsolationChoice(4, 0, 4, 4, 80), 1 );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowIsolationChoice(4, 0, 4, 4, 10), 0 );
+	BOOST_CHECK( NewBotAI_SaberThrowIsolationSuccess(1, 30, 20) );
+	BOOST_CHECK( !NewBotAI_SaberThrowIsolationSuccess(1, 20, 30) );
+	BOOST_CHECK( !NewBotAI_SaberThrowIsolationSuccess(0, 0, 0) );
+}
+
+BOOST_AUTO_TEST_CASE( flag_defense_slots_preserve_attackers_and_react_to_threat )
+{
+	BOOST_CHECK_EQUAL( BotNav_FlagDefenseSlots( 1, 4, 0, 1 ), 0 );
+	BOOST_CHECK_EQUAL( BotNav_FlagDefenseSlots( 4, 0, 0, 4 ), 1 );
+	BOOST_CHECK_EQUAL( BotNav_FlagDefenseSlots( 4, 2, 0, 4 ), 2 );
+	BOOST_CHECK_EQUAL( BotNav_FlagDefenseSlots( 4, 5, 0, 4 ), 3 );
+	BOOST_CHECK_EQUAL( BotNav_FlagDefenseSlots( 4, 2, 1, 3 ), 1 );
+	BOOST_CHECK_EQUAL( BotNav_FlagDefenseSlots( 4, 0, 2, 2 ), 0 );
+}
+
 BOOST_AUTO_TEST_CASE( saber_throw_leads_from_saber_travel_not_only_control_cadence )
 {
 	BOOST_CHECK_CLOSE( NewBotAI_SaberThrowLeadSeconds( 150.0f, 100 ), 0.3f, 0.01f );
@@ -4073,8 +4250,28 @@ BOOST_AUTO_TEST_CASE( throw_launch_pitch_corrects_airborne_and_recent_kick_downw
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 45.0f, 20.0f, 1, 0 ), 20.0f );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 45.0f, 20.0f, 0, 1 ), 20.0f );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 45.0f, 20.0f, 0, 0 ), 45.0f );
-	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( -10.0f, 20.0f, 1, 0 ), -10.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( -10.0f, 20.0f, 1, 0 ), 20.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( -10.0f, 20.0f, 0, 1 ), 20.0f );
 	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 10.0f, -15.0f, 1, 0 ), -15.0f );
+}
+
+BOOST_AUTO_TEST_CASE( counter_throw_avoids_low_health_trades_except_mistakes )
+{
+	BOOST_CHECK( !NewBotAI_CounterThrowAllowed( 7.0f, 60, 0 ) );
+	BOOST_CHECK( NewBotAI_CounterThrowAllowed( 7.0f, 60, 1 ) );
+	BOOST_CHECK( NewBotAI_CounterThrowAllowed( 7.0f, 61, 0 ) );
+	BOOST_CHECK( !NewBotAI_CounterThrowAllowed( 7.0f, 61, 1 ) );
+	BOOST_CHECK( NewBotAI_CounterThrowAllowed( 6.0f, 30, 0 ) );
+}
+
+BOOST_AUTO_TEST_CASE( throw_push_avoids_displacing_vulnerable_airborne_target )
+{
+	BOOST_CHECK( !NewBotAI_ThrowPushAllowed( 1, 19, 0, 0, 100 ) );
+	BOOST_CHECK( NewBotAI_ThrowPushAllowed( 1, 20, 0, 0, 100 ) );
+	BOOST_CHECK( NewBotAI_ThrowPushAllowed( 0, 19, 0, 0, 100 ) );
+	BOOST_CHECK( NewBotAI_ThrowPushAllowed( 1, 19, 1, 0, 100 ) );
+	BOOST_CHECK( !NewBotAI_ThrowPushAllowed( 1, 19, 0, 1, 59 ) );
+	BOOST_CHECK( NewBotAI_ThrowPushAllowed( 1, 19, 0, 1, 60 ) );
 }
 
 BOOST_AUTO_TEST_CASE( throw_survival_credits_only_affordable_healing_before_impact )
@@ -7637,6 +7834,18 @@ BOOST_AUTO_TEST_CASE( corner_offense_chance_requires_positive_aggression )
 	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(1, 0, 99), 1 );
 	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(0, 1, 0), 2 );
 	BOOST_CHECK_EQUAL( NewBotAI_CornerOffenseChoice(0, 0, 0), 0 );
+}
+
+BOOST_AUTO_TEST_CASE( long_range_corner_lightning_reassesses_on_closing )
+{
+	BOOST_CHECK( NewBotAI_CornerLightningHold(1, 800.0f, 2048.0f, 1, 1, 0) );
+	BOOST_CHECK( NewBotAI_CornerLightningHold(1, 2048.0f, 2048.0f, 0, 26, 0) );
+	BOOST_CHECK( !NewBotAI_CornerLightningHold(1, 799.9f, 2048.0f, 1, 100, 0) );
+	BOOST_CHECK( !NewBotAI_CornerLightningHold(1, 2048.1f, 2048.0f, 1, 100, 0) );
+	BOOST_CHECK( !NewBotAI_CornerLightningHold(0, 1000.0f, 2048.0f, 1, 100, 0) );
+	BOOST_CHECK( !NewBotAI_CornerLightningHold(1, 1000.0f, 2048.0f, 1, 100, 1) );
+	BOOST_CHECK( !NewBotAI_CornerLightningHold(1, 1000.0f, 2048.0f, 1, 0, 0) );
+	BOOST_CHECK( !NewBotAI_CornerLightningHold(1, 1000.0f, 2048.0f, 0, 25, 0) );
 }
 
 BOOST_AUTO_TEST_CASE( high_skill_counter_has_no_extra_post_hit_delay )

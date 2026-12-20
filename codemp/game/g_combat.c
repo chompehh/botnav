@@ -38,6 +38,7 @@ extern qboolean SpotWouldTelefrag3( vec3_t spot );
 //rww - pd
 void BotDamageNotification(gclient_t *bot, gentity_t *attacker, int mod, int damage, int dflags);
 void BotSaberPressureDamage(gentity_t *target, gentity_t *attacker, int damage, int mod);
+void BotThrowIsolationDamage(gentity_t *target, gentity_t *attacker, int damage, int mod, int dflags);
 //end rww
 
 void ThrowSaberToAttacker(gentity_t *self, gentity_t *attacker);
@@ -6207,6 +6208,8 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, vec3_
 	{
 		BotSaberPressureDamage(targ, attacker,
 			G_DuelCaptureDamageAmount(targ->health, targ->health, asave), mod);
+		BotThrowIsolationDamage(targ, attacker,
+			G_DuelCaptureDamageAmount(targ->health, targ->health, asave), mod, dflags);
 		G_BotLearnSaberDamage(targ, attacker,
 			G_DuelCaptureDamageAmount(targ->health, targ->health, asave));
 		G_TrackedDuelRecordDamage(targ, attacker,
@@ -6270,6 +6273,8 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, vec3_
 
 		BotSaberPressureDamage(targ, attacker,
 			G_DuelCaptureDamageAmount(trackedHealth, targ->health, asave), mod);
+		BotThrowIsolationDamage(targ, attacker,
+			G_DuelCaptureDamageAmount(trackedHealth, targ->health, asave), mod, dflags);
 		G_BotLearnSaberDamage(targ, attacker,
 			G_DuelCaptureDamageAmount(trackedHealth, targ->health, asave));
 		G_TrackedDuelRecordDamage(targ, attacker,
