@@ -473,6 +473,7 @@ XCVAR_DEF( bot_aggressionBias,			"0",			NULL,				CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( bot_healthbias,				"0",			NULL,				CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( bot_forcebias,				"0",			NULL,				CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( bot_saberthrowbias,			"0",			NULL,				CVAR_ARCHIVE,									qtrue )
+XCVAR_DEF( bot_saberthrowisolation,		"2",			NULL,				CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( bot_gripkickbias,			"0",			NULL,				CVAR_ARCHIVE,									qtrue )
 // Chance weight (0-100) for imperfect combat decisions (timing, positioning, combos, pull aim).
 // Gripkick escapes use bot_gkmistakebias instead.
