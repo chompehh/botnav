@@ -19,6 +19,37 @@
 
 BOOST_AUTO_TEST_SUITE( bot_ai )
 
+BOOST_AUTO_TEST_CASE(severe_disadvantage_requires_low_resource_and_enemy_lead)
+{
+	BOOST_CHECK(NewBotAI_SevereRecoveryDisadvantage(39, 0, 79, 0, 50, 50));
+	BOOST_CHECK(!NewBotAI_SevereRecoveryDisadvantage(40, 0, 100, 0, 50, 50));
+	BOOST_CHECK(!NewBotAI_SevereRecoveryDisadvantage(39, 20, 98, 0, 50, 50));
+	BOOST_CHECK(NewBotAI_SevereRecoveryDisadvantage(39, 20, 99, 0, 50, 50));
+	BOOST_CHECK(NewBotAI_SevereRecoveryDisadvantage(100, 0, 100, 0, 29, 30));
+	BOOST_CHECK(!NewBotAI_SevereRecoveryDisadvantage(100, 0, 100, 0, 30, 31));
+	BOOST_CHECK(!NewBotAI_SevereRecoveryDisadvantage(100, 0, 100, 0, 29, 29));
+}
+
+BOOST_AUTO_TEST_CASE(grip_choke_rage_requires_late_grip_and_recovery_reserve)
+{
+	BOOST_CHECK(NewBotAI_GripChokeRageWindow(8.0f, 40, 75, 3, 2200));
+	BOOST_CHECK(!NewBotAI_GripChokeRageWindow(7.0f, 40, 75, 3, 2200));
+	BOOST_CHECK(!NewBotAI_GripChokeRageWindow(8.0f, 9, 75, 3, 2200));
+	BOOST_CHECK(!NewBotAI_GripChokeRageWindow(8.0f, 41, 75, 3, 2200));
+	BOOST_CHECK(!NewBotAI_GripChokeRageWindow(8.0f, 40, 74, 3, 2200));
+	BOOST_CHECK(!NewBotAI_GripChokeRageWindow(8.0f, 40, 75, 2, 2200));
+	BOOST_CHECK(!NewBotAI_GripChokeRageWindow(8.0f, 40, 75, 3, 2199));
+	BOOST_CHECK(!NewBotAI_GripChokeRageWindow(8.0f, 40, 75, 3, 3000));
+}
+
+BOOST_AUTO_TEST_CASE(rage_recovery_runs_through_cooldown_but_not_saber_duels)
+{
+	BOOST_CHECK(NewBotAI_RageRecoveryWanted(1, 0, 1000, 0));
+	BOOST_CHECK(NewBotAI_RageRecoveryWanted(0, 1001, 1000, 0));
+	BOOST_CHECK(!NewBotAI_RageRecoveryWanted(0, 1000, 1000, 0));
+	BOOST_CHECK(!NewBotAI_RageRecoveryWanted(1, 1001, 1000, 1));
+}
+
 BOOST_AUTO_TEST_CASE(defense_reserve_and_dark_combo_budget)
 {
 	BOOST_CHECK(!NewBotAI_DefenseCanStart(99, 50, 50, 0.0f));
@@ -3908,8 +3939,7 @@ BOOST_AUTO_TEST_CASE( saber_throw_shared_policy_keeps_soft_recall_out_of_protect
 	BOOST_CHECK( !NewBotAI_SaberThrowWantsHold( 1, NEWBOTAI_THROW_LAUNCH, 750, 0, 1, 0, 0, 30, 1 ) );
 	BOOST_CHECK( !NewBotAI_SaberThrowWantsHold( 3, NEWBOTAI_THROW_RECALL, 50, 0, 1, 0, 0, 30, 1 ) );
 	BOOST_CHECK( !NewBotAI_SaberThrowWantsHold( 3, NEWBOTAI_THROW_BYPASS, -1, 0, 1, 0, 0, 30, 1 ) );
-	// Drainlock, lethal danger, disallowed force, return and route obstruction
-	// all arrive as safetyRecall and override both base and learned holds.
+	// Lethal danger, disallowed force, return and route obstruction override holds.
 	BOOST_CHECK( !NewBotAI_SaberThrowWantsHold( 3, NEWBOTAI_THROW_BYPASS, 50, 0, 1, 1, 0, 30, 1 ) );
 	BOOST_CHECK( !NewBotAI_SaberThrowWantsHold( 3, NEWBOTAI_THROW_REAR, 800, 1, 0, 1, 0, 30, 1 ) );
 }
@@ -4036,6 +4066,15 @@ BOOST_AUTO_TEST_CASE( throw_pitch_stays_near_torso_with_a_small_overhead_lane )
 		NewBotAI_SaberThrowLaneOffsets( NEWBOTAI_THROW_BYPASS, 1, 1, &rear, &side, &height );
 		BOOST_CHECK_LT( fabsf( atan2f( height - drop, range ) * 180.0f / 3.14159265f ), 7.0f );
 	}
+}
+
+BOOST_AUTO_TEST_CASE( throw_launch_pitch_corrects_airborne_and_recent_kick_downward_aim )
+{
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 45.0f, 20.0f, 1, 0 ), 20.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 45.0f, 20.0f, 0, 1 ), 20.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 45.0f, 20.0f, 0, 0 ), 45.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( -10.0f, 20.0f, 1, 0 ), -10.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 10.0f, -15.0f, 1, 0 ), -15.0f );
 }
 
 BOOST_AUTO_TEST_CASE( throw_survival_credits_only_affordable_healing_before_impact )
@@ -4221,6 +4260,132 @@ BOOST_AUTO_TEST_CASE( credible_choices_favor_best_but_vary_even_at_ten_without_m
 	const int ties[] = { 100, 100 };
 	BOOST_CHECK_EQUAL( NewBotAI_WeightedChoice( ties, 2, 10, 0 ), 0 );
 	BOOST_CHECK_EQUAL( NewBotAI_WeightedChoice( ties, 2, 10, 999999 ), 1 );
+}
+
+BOOST_AUTO_TEST_CASE( high_skill_resource_trade_weights_preserve_gates_and_prefer_recovery )
+{
+	BOOST_CHECK_EQUAL(NewBotAI_ResourceTradeWeight(0, NEWBOTAI_TRADE_DRAIN,
+		10, 30, 0, 40, 100, 0, 80), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_ResourceTradeWeight(100, NEWBOTAI_TRADE_THROW,
+		7, 30, 0, 40, 100, 0, 80), 100);
+	BOOST_CHECK_EQUAL(NewBotAI_ResourceTradeWeight(100, NEWBOTAI_TRADE_THROW,
+		8, 30, 0, 40, 100, 0, 80), 85);
+	BOOST_CHECK_EQUAL(NewBotAI_ResourceTradeWeight(100, NEWBOTAI_TRADE_THROW,
+		10, 30, 0, 40, 100, 0, 80), 55);
+	BOOST_CHECK_EQUAL(NewBotAI_ResourceTradeWeight(100, NEWBOTAI_TRADE_PULL,
+		10, 80, 0, 40, 100, 0, 80), 90);
+	BOOST_CHECK_EQUAL(NewBotAI_ResourceTradeWeight(100, NEWBOTAI_TRADE_THROW,
+		10, 80, 0, 40, 30, 0, 80), 85);
+	BOOST_CHECK_EQUAL(NewBotAI_ResourceTradeWeight(100, NEWBOTAI_TRADE_DRAIN,
+		10, 40, 0, 40, 100, 0, 80), 130);
+	BOOST_CHECK_EQUAL(NewBotAI_ResourceTradeWeight(100, NEWBOTAI_TRADE_DRAIN,
+		10, 40, 0, 40, 100, 0, 0), 100);
+	BOOST_CHECK_EQUAL(NewBotAI_ResourceTradeWeight(100, NEWBOTAI_TRADE_THROW,
+		10, 40, 60, 65, 100, 0, 79), 100);
+	BOOST_CHECK_CLOSE(NewBotAI_ForceChoiceBiasScale(7), 1.0f, 0.01f);
+	BOOST_CHECK_CLOSE(NewBotAI_ForceChoiceBiasScale(8), 0.8f, 0.01f);
+	BOOST_CHECK_CLOSE(NewBotAI_ForceChoiceBiasScale(10), 0.4f, 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE( high_skill_saber_preferences_reduce_bias_without_changing_low_levels )
+{
+	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(7, 0), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(7, 100), 100);
+	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(8, 0), 16);
+	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(9, 0), 33);
+	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(10, 0), 50);
+	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(10, 100), 50);
+	BOOST_CHECK_CLOSE(NewBotAI_SaberDuelAggressionScale(7), 1.0f, 0.01f);
+	BOOST_CHECK_CLOSE(NewBotAI_SaberDuelAggressionScale(8), 0.75f, 0.01f);
+	BOOST_CHECK_CLOSE(NewBotAI_SaberDuelAggressionScale(10), 0.25f, 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE( displacement_counter_requires_a_fresh_actionable_enemy_push_or_pull )
+{
+	BOOST_CHECK(NewBotAI_DisplacementCounterWindow(8, 41, 40, 200, 600, 1, 1, 1, 0));
+	BOOST_CHECK(NewBotAI_DisplacementCounterWindow(10, 80, 60, 400, 250, 1, 1, 1, 0));
+	BOOST_CHECK(!NewBotAI_DisplacementCounterWindow(7, 80, 60, 200, 500, 1, 1, 1, 0));
+	BOOST_CHECK(!NewBotAI_DisplacementCounterWindow(10, 40, 60, 200, 500, 1, 1, 1, 0));
+	BOOST_CHECK(!NewBotAI_DisplacementCounterWindow(10, 80, 39, 200, 500, 1, 1, 1, 0));
+	BOOST_CHECK(!NewBotAI_DisplacementCounterWindow(10, 80, 60, 401, 500, 1, 1, 1, 0));
+	BOOST_CHECK(!NewBotAI_DisplacementCounterWindow(10, 80, 60, 200, 249, 1, 1, 1, 0));
+	BOOST_CHECK(!NewBotAI_DisplacementCounterWindow(10, 80, 60, 200, 500, 0, 1, 1, 0));
+	BOOST_CHECK(!NewBotAI_DisplacementCounterWindow(10, 80, 60, 200, 500, 1, 0, 1, 0));
+	BOOST_CHECK(!NewBotAI_DisplacementCounterWindow(10, 80, 60, 200, 500, 1, 1, 0, 0));
+	BOOST_CHECK(!NewBotAI_DisplacementCounterWindow(10, 80, 60, 200, 500, 1, 1, 1, 1));
+}
+
+BOOST_AUTO_TEST_CASE( high_skill_counter_weights_track_individual_enemy_actions )
+{
+	BOOST_CHECK_EQUAL(NewBotAI_SituationalCounterWeight(0, NEWBOTAI_TRADE_THROW,
+		10, BOTLEARN_TOK_SWING, 0, 0, 80, 80, 80, 200, 0), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_SituationalCounterWeight(100, NEWBOTAI_TRADE_THROW,
+		10, BOTLEARN_TOK_SWING, 0, 0, 80, 80, 80, 200, 0), 135);
+	BOOST_CHECK_EQUAL(NewBotAI_SituationalCounterWeight(100, NEWBOTAI_TRADE_THROW,
+		10, BOTLEARN_TOK_SWING, 0, 0, 40, 80, 80, 200, 0), 100);
+	BOOST_CHECK_EQUAL(NewBotAI_SituationalCounterWeight(100, NEWBOTAI_TRADE_THROW,
+		10, BOTLEARN_TOK_SWING, 0, 0, 80, 80, 80, 200, 1), 100);
+	BOOST_CHECK_EQUAL(NewBotAI_SituationalCounterWeight(100, NEWBOTAI_TRADE_PULL,
+		10, BOTLEARN_TOK_THROW, 0, 0, 80, 80, 80, 200, 0), 135);
+	BOOST_CHECK_EQUAL(NewBotAI_SituationalCounterWeight(100, NEWBOTAI_TRADE_DRAIN,
+		10, BOTLEARN_TOK_THROW, 0, 0, 60, 80, 80, 200, 0), 130);
+	BOOST_CHECK_EQUAL(NewBotAI_SituationalCounterWeight(100, NEWBOTAI_TRADE_GRIP,
+		10, BOTLEARN_TOK_THROW, 0, 0, 80, 80, 80, 200, 0), 70);
+	BOOST_CHECK_EQUAL(NewBotAI_SituationalCounterWeight(100, NEWBOTAI_TRADE_PULL,
+		10, BOTLEARN_TOK_DRAIN, 0, 0, 80, 80, 80, 200, 0), 135);
+	BOOST_CHECK_EQUAL(NewBotAI_SituationalCounterWeight(100, NEWBOTAI_TRADE_PULL,
+		10, BOTLEARN_TOK_GRIP, 0, 0, 80, 80, 80, 200, 0), 125);
+	BOOST_CHECK_EQUAL(NewBotAI_SituationalCounterWeight(100, NEWBOTAI_TRADE_PUSH,
+		10, BOTLEARN_TOK_IDLE, 1, 0, 80, 80, 80, 200, 0), 60);
+	BOOST_CHECK_EQUAL(NewBotAI_SituationalCounterWeight(100, NEWBOTAI_TRADE_PULL,
+		10, BOTLEARN_TOK_IDLE, 0, 1, 80, 80, 80, 200, 0), 125);
+	BOOST_CHECK_EQUAL(NewBotAI_SituationalCounterWeight(100, NEWBOTAI_TRADE_PULL,
+		7, BOTLEARN_TOK_DRAIN, 0, 0, 80, 80, 80, 200, 0), 100);
+}
+
+BOOST_AUTO_TEST_CASE( opponent_pattern_bonus_preserves_eligibility_and_learning_controls )
+{
+	BOOST_CHECK_EQUAL(NewBotAI_PatternCounterWeight(0, 10, 4, 3, 1), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_PatternCounterWeight(100, 7, 4, 3, 1), 100);
+	BOOST_CHECK_EQUAL(NewBotAI_PatternCounterWeight(100, 10, 2, 2, 1), 100);
+	BOOST_CHECK_EQUAL(NewBotAI_PatternCounterWeight(100, 10, 3, 1, 1), 110);
+	BOOST_CHECK_EQUAL(NewBotAI_PatternCounterWeight(100, 10, 3, 2, 1), 120);
+	BOOST_CHECK_EQUAL(NewBotAI_PatternCounterWeight(100, 8, 3, 2, 1), 106);
+	BOOST_CHECK_EQUAL(NewBotAI_PatternCounterWeight(100, 10, 3, 2, 0.5f), 110);
+	BOOST_CHECK_EQUAL(NewBotAI_PatternCounterWeight(100, 10, 3, 2, 0), 100);
+	BOOST_CHECK_EQUAL(NewBotAI_PatternCounterWeight(100, 10, 3, 2, 4), 120);
+}
+
+BOOST_AUTO_TEST_CASE( pull_throw_saber_trade_requires_health_range_and_safety )
+{
+	BOOST_CHECK(NewBotAI_PreferSaberVsPullThrow(10, 75, 0, 100, 10, 35, 112, 1, 1));
+	BOOST_CHECK(!NewBotAI_PreferSaberVsPullThrow(7, 100, 0, 100, 0, 35, 100, 1, 1));
+	BOOST_CHECK(!NewBotAI_PreferSaberVsPullThrow(10, 74, 0, 100, 0, 35, 100, 1, 1));
+	BOOST_CHECK(!NewBotAI_PreferSaberVsPullThrow(10, 75, 0, 100, 11, 35, 100, 1, 1));
+	BOOST_CHECK(!NewBotAI_PreferSaberVsPullThrow(10, 100, 0, 100, 0, 36, 100, 1, 1));
+	BOOST_CHECK(!NewBotAI_PreferSaberVsPullThrow(10, 100, 0, 100, 0, 35, 59, 1, 1));
+	BOOST_CHECK(!NewBotAI_PreferSaberVsPullThrow(10, 100, 0, 100, 0, 35, 113, 1, 1));
+	BOOST_CHECK(!NewBotAI_PreferSaberVsPullThrow(10, 100, 0, 100, 0, 35, 100, 0, 1));
+	BOOST_CHECK(!NewBotAI_PreferSaberVsPullThrow(10, 100, 0, 100, 0, 35, 100, 1, 0));
+}
+
+BOOST_AUTO_TEST_CASE( raw_swing_counter_does_not_spend_on_a_pull_combo )
+{
+	BOOST_CHECK(NewBotAI_RawSwingThrowCounter(8, 1, 200, 50, 80, 60, 0, 0));
+	BOOST_CHECK(!NewBotAI_RawSwingThrowCounter(7, 1, 200, 50, 80, 60, 0, 0));
+	BOOST_CHECK(!NewBotAI_RawSwingThrowCounter(10, 0, 200, 50, 80, 60, 0, 0));
+	BOOST_CHECK(!NewBotAI_RawSwingThrowCounter(10, 1, 200, 49, 80, 60, 0, 0));
+	BOOST_CHECK(!NewBotAI_RawSwingThrowCounter(10, 1, 200, 50, 80, 60, 1, 0));
+	BOOST_CHECK(!NewBotAI_RawSwingThrowCounter(10, 1, 200, 50, 80, 60, 0, 1));
+}
+
+BOOST_AUTO_TEST_CASE( anti_drain_throw_requires_evasive_footwork_only_for_nearby_visible_drain )
+{
+	BOOST_CHECK(NewBotAI_AntiDrainThrowNeedsFootwork(8, 1, 1, 288, 256));
+	BOOST_CHECK(!NewBotAI_AntiDrainThrowNeedsFootwork(7, 1, 1, 200, 256));
+	BOOST_CHECK(!NewBotAI_AntiDrainThrowNeedsFootwork(10, 0, 1, 200, 256));
+	BOOST_CHECK(!NewBotAI_AntiDrainThrowNeedsFootwork(10, 1, 0, 200, 256));
+	BOOST_CHECK(!NewBotAI_AntiDrainThrowNeedsFootwork(10, 1, 1, 289, 256));
 }
 
 BOOST_AUTO_TEST_CASE( force_commitment_reuses_choice_but_invalidates_illegal_or_uncredible_actions )
@@ -7447,6 +7612,11 @@ BOOST_AUTO_TEST_CASE( corner_cover_only_hides_against_a_capable_drainer_when_low
 
 BOOST_AUTO_TEST_CASE( corner_peek_transitions_are_bounded )
 {
+	BOOST_CHECK_EQUAL( NewBotAI_CornerCoverPhase(0, 0, 0, NEWBOTAI_CORNER_APPROACH), NEWBOTAI_CORNER_TAKE_COVER );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerCoverPhase(0, 0, 1, NEWBOTAI_CORNER_APPROACH), NEWBOTAI_CORNER_APPROACH );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerCoverPhase(0, 0, 1, NEWBOTAI_CORNER_HIDE), NEWBOTAI_CORNER_HIDE );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerCoverPhase(1, 0, 1, NEWBOTAI_CORNER_HIDE), NEWBOTAI_CORNER_NONE );
+	BOOST_CHECK_EQUAL( NewBotAI_CornerCoverPhase(0, 1, 0, NEWBOTAI_CORNER_APPROACH), NEWBOTAI_CORNER_NONE );
 	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_APPROACH, 0, 0), NEWBOTAI_CORNER_APPROACH );
 	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_APPROACH, 1, 0), NEWBOTAI_CORNER_DRAIN );
 	BOOST_CHECK_EQUAL( NewBotAI_CornerNextPhase(NEWBOTAI_CORNER_APPROACH, 0, 1), NEWBOTAI_CORNER_RETURN );

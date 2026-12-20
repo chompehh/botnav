@@ -239,6 +239,7 @@ typedef struct bot_state_s
 	int					cornerConnectTime;
 	int					cornerHurtTime;
 	int					cornerOffense;
+	int					cornerAfterCover;
 	int					cornerThrowRequested;
 	int					cornerForceUsed;
 	vec3_t				cornerCover;
@@ -614,6 +615,8 @@ typedef struct bot_state_s
 	int					gripkickRestackDir; // latched forward/back direction used to keep restacking movement stable until vertical overlap is resolved
 
 	qboolean			wasDuelInProgress; // previous-think duelInProgress, used to count completed duels
+	int					combatPath; // 0 uninitialized, 1 full force, 2 saber-only
+	botlearn_opponent_pattern_t opponentPattern;
 	int					duelCompletedCount; // duels finished since the last explore window - see bot_duelcountmax
 	int					ffaExploreUntil; // while > level.time, -3/-4 bots skip duel issue/accept and explore for a new opponent - see bot_ffaexploretime
 	int					duelBlacklistIndex; // recently-finished duel target to avoid reacquiring immediately during post-duel exploration
@@ -968,6 +971,7 @@ typedef struct bot_state_s
 	int					navProgressGoal;	// waypoint index + 1 navProgressBest refers to (0 = none)
 	int					counterPtkPulledAt; // level.time an enemy pull on us began (counter-PTK timing)
 	int					counterPtkDoneFor; // counterPtkPulledAt we already answered
+	int					counterDisplacementEffect; // pushEffectTime already answered
 	qboolean			postKickWasGrounded; // grounded state last frame, to detect a flipkick landing
 	int					postKickHandledFor; // lastFlipkickAttemptTime already handled
 	int					postKickLandTime; // landing time after our flipkick with a force lead
