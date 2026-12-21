@@ -667,6 +667,8 @@ typedef struct bot_state_s
 	int					duelRoamUntil; // -4: roam via waypoints after breaking a stalemate
 	int					wallEscapeOption; // retreat wall escape currently committed to (NEWBOTAI_WALLESC_*)
 	int					wallEscapeStart; // level.time the wall escape was chosen
+	int					wallEscapeWallStart;
+	qboolean			wallEscapeJumpOff;
 	int					wallEscapeUntil; // commit timer: no switching options before this
 	int					wallEscapeNextTime; // earliest time a new wall escape may be chosen
 	int					wallEscapeSide; // -1 left / 1 right for roll and hop escapes
@@ -722,7 +724,9 @@ typedef struct bot_state_s
 	int					pullKickJumpTime; // level.time a scheduled pk/ptk flipkick jump should fire (0 = none pending)
 	int					ppkStage;
 	int					ppkEnemy;
-	int					ppkPower;
+	int					ppkCastPower;
+	int					ppkPulls;
+	qboolean			ppkAntiDrain;
 	int					ppkRequestedAt;
 	int					ppkCooldownMarker;
 	int					ppkDeadline;

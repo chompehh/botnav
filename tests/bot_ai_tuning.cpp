@@ -333,6 +333,20 @@ BOOST_AUTO_TEST_CASE( ppk_requires_confirmed_casts_and_weights_context )
 	BOOST_CHECK(NewBotAI_PPKCastConfirmed(1000, 1600, 1600, 1));
 	BOOST_CHECK(NewBotAI_PPKCastConfirmed(1000, 2100, 0, 0));
 	BOOST_CHECK(!NewBotAI_PPKCastConfirmed(1000, 2100, 1600, 0));
+	BOOST_CHECK(NewBotAI_PPKContinueAntiDrain(1, 2, 400.0f, 20, 20));
+	BOOST_CHECK(!NewBotAI_PPKContinueAntiDrain(0, 2, 400.0f, 20, 20));
+	BOOST_CHECK(!NewBotAI_PPKContinueAntiDrain(1, 6, 400.0f, 100, 20));
+	BOOST_CHECK(!NewBotAI_PPKContinueAntiDrain(1, 2, 220.0f, 100, 20));
+	BOOST_CHECK(!NewBotAI_PPKContinueAntiDrain(1, 2, 400.0f, 19, 20));
+	BOOST_CHECK(NewBotAI_PPKFinishForKick(1, 135.0f, 0.0f, 135.0f, 220.0f));
+	BOOST_CHECK(!NewBotAI_PPKFinishForKick(1, 200.0f, 100.0f, 135.0f, 220.0f));
+	BOOST_CHECK(NewBotAI_PPKFinishForKick(2, 200.0f, 100.0f, 135.0f, 220.0f));
+	BOOST_CHECK(!NewBotAI_PPKFinishForKick(2, 200.0f, 0.0f, 135.0f, 220.0f));
+	BOOST_CHECK(NewBotAI_PPKFinalPush(1, 2, 200.0f, 1, 1, 3, 3));
+	BOOST_CHECK(!NewBotAI_PPKFinalPush(1, 2, 221.0f, 1, 1, 3, 3));
+	BOOST_CHECK(!NewBotAI_PPKFinalPush(1, 2, 200.0f, 0, 1, 3, 3));
+	BOOST_CHECK(!NewBotAI_PPKFinalPush(1, 2, 200.0f, 1, 0, 3, 3));
+	BOOST_CHECK(!NewBotAI_PPKFinalPush(1, 2, 200.0f, 1, 1, 2, 3));
 	BOOST_CHECK(NewBotAI_PPKThrownKickAllowed(5, 1, 2000, 2000));
 	BOOST_CHECK(!NewBotAI_PPKThrownKickAllowed(4, 1, 2000, 1000));
 	BOOST_CHECK(!NewBotAI_PPKThrownKickAllowed(5, 0, 2000, 1000));
@@ -4247,12 +4261,8 @@ BOOST_AUTO_TEST_CASE( throw_pitch_stays_near_torso_with_a_small_overhead_lane )
 
 BOOST_AUTO_TEST_CASE( throw_launch_pitch_corrects_airborne_and_recent_kick_downward_aim )
 {
-	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 45.0f, 20.0f, 1, 0 ), 20.0f );
-	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 45.0f, 20.0f, 0, 1 ), 20.0f );
-	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 45.0f, 20.0f, 0, 0 ), 45.0f );
-	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( -10.0f, 20.0f, 1, 0 ), 20.0f );
-	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( -10.0f, 20.0f, 0, 1 ), 20.0f );
-	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 10.0f, -15.0f, 1, 0 ), -15.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( 20.0f ), 5.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_SaberThrowLaunchPitch( -80.0f ), -89.0f );
 }
 
 BOOST_AUTO_TEST_CASE( counter_throw_avoids_low_health_trades_except_mistakes )
@@ -5391,8 +5401,9 @@ BOOST_AUTO_TEST_CASE( recorded_circle_start_has_bounded_reachable_approach )
 	BOOST_CHECK( BotSFJ_TrackEntryAllows( 768.0f, 64.0f, 1, 96.0f ) );
 	BOOST_CHECK( BotSFJ_TrackEntryAllows( BOT_SFJ_TRACK_APPROACH_RADIUS, 0.0f, 1, 96.0f ) );
 	BOOST_CHECK( !BotSFJ_TrackEntryAllows( BOT_SFJ_TRACK_APPROACH_RADIUS + 1.0f, 0.0f, 1, 96.0f ) );
-	BOOST_CHECK( !BotSFJ_TrackEntryAllows( 100.0f, 65.0f, 1, 96.0f ) );
-	BOOST_CHECK( !BotSFJ_TrackEntryAllows( 100.0f, -65.0f, 1, 96.0f ) );
+	BOOST_CHECK( BotSFJ_TrackEntryAllows( 100.0f, 256.0f, 1, 96.0f ) );
+	BOOST_CHECK( BotSFJ_TrackEntryAllows( 100.0f, -256.0f, 1, 96.0f ) );
+	BOOST_CHECK( !BotSFJ_TrackEntryAllows( 100.0f, 257.0f, 1, 96.0f ) );
 	/* Mid-route joins retain their smaller pickup bound. */
 	BOOST_CHECK( BotSFJ_TrackEntryAllows( 192.0f, 96.0f, 0, 192.0f ) );
 	BOOST_CHECK( !BotSFJ_TrackEntryAllows( 193.0f, 0.0f, 0, 192.0f ) );
@@ -6672,11 +6683,10 @@ BOOST_AUTO_TEST_CASE( replay_recorded_vertical_wallrun_keeps_human_jump_off_time
 	BOOST_CHECK_EQUAL( runs[0].exitKind, 1 );
 	BOOST_CHECK_EQUAL( runs[0].jumpOffMs, 500 );
 
-	BOOST_CHECK( !BotSFJ_RouteWallRunJumpOffDue(400, 300) );
-	BOOST_CHECK( BotSFJ_RouteWallRunJumpOffDue(BOT_SFJ_WALLRUN_MIN_ON_WALL_MS, 300) );
-	BOOST_CHECK( !BotSFJ_RouteWallRunJumpOffDue(499, 500) );
-	BOOST_CHECK( BotSFJ_RouteWallRunJumpOffDue(500, 500) );
-	BOOST_CHECK( !BotSFJ_RouteWallRunJumpOffDue(5000, 0) );
+	BOOST_CHECK( !BotSFJ_MaxWallRunJumpOffDue(419, 100) );
+	BOOST_CHECK( !BotSFJ_MaxWallRunJumpOffDue(800, 151) );
+	BOOST_CHECK( BotSFJ_MaxWallRunJumpOffDue(800, 150) );
+	BOOST_CHECK( !BotSFJ_MaxWallRunJumpOffDue(800, 0) );
 	{
 		const float near[3] = {120.0f, 20.0f, 60.0f};
 		const float far[3] = {200.0f, 0.0f, 50.0f};
@@ -6684,6 +6694,50 @@ BOOST_AUTO_TEST_CASE( replay_recorded_vertical_wallrun_keeps_human_jump_off_time
 		BOOST_CHECK( BotSFJ_RouteWallRunInReach(near, &runs[0]) );
 		BOOST_CHECK( !BotSFJ_RouteWallRunInReach(far, &runs[0]) );
 	}
+}
+
+BOOST_AUTO_TEST_CASE( anti_drain_push_uses_outer_force_range )
+{
+	BOOST_CHECK(!NewBotAI_AntiDrainPushInRange(411.0f, 1));
+	BOOST_CHECK(NewBotAI_AntiDrainPushInRange(412.0f, 1));
+	BOOST_CHECK(!NewBotAI_AntiDrainPushInRange(512.0f, 1));
+	BOOST_CHECK(!NewBotAI_AntiDrainPushInRange(923.0f, 3));
+	BOOST_CHECK(NewBotAI_AntiDrainPushInRange(924.0f, 3));
+	BOOST_CHECK(!NewBotAI_AntiDrainPushInRange(1024.0f, 3));
+	BOOST_CHECK(!NewBotAI_AntiDrainPushInRange(950.0f, 0));
+}
+
+BOOST_AUTO_TEST_CASE( escaping_pull_uses_actual_force_range )
+{
+	BOOST_CHECK_EQUAL(NewBotAI_EscapingPullWeight(641.0f, 3, 80.0f), 60);
+	BOOST_CHECK_EQUAL(NewBotAI_EscapingPullWeight(1023.0f, 2, 100.0f), 60);
+	BOOST_CHECK_EQUAL(NewBotAI_EscapingPullWeight(640.0f, 3, 100.0f), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_EscapingPullWeight(1024.0f, 3, 100.0f), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_EscapingPullWeight(800.0f, 1, 100.0f), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_EscapingPullWeight(800.0f, 3, 79.0f), 0);
+	BOOST_CHECK(NewBotAI_PPKPullInRange(511.0f, 1));
+	BOOST_CHECK(!NewBotAI_PPKPullInRange(512.0f, 1));
+	BOOST_CHECK(NewBotAI_PPKPullInRange(900.0f, 3));
+	BOOST_CHECK(!NewBotAI_PPKPullInRange(1024.0f, 3));
+	BOOST_CHECK(!NewBotAI_PPKPullInRange(100.0f, 0));
+}
+
+BOOST_AUTO_TEST_CASE( legacy_wallrun_keeps_late_jump_off )
+{
+	bot_sfj_replay_sample_t samples[20];
+	bot_sfj_replay_wallrun_t run;
+	int i, n = 0;
+
+	samples[n++] = ReplaySample(0, 0, 0, 0, 0, 200, 0, 127, 0, 0, BOT_SFJ_REPLAY_FLAG_GROUNDED);
+	samples[n++] = ReplaySample(10, 0, 10, 0, 0, 200, 50, 127, 0, 127, 0);
+	samples[n++] = ReplaySample(12, 0, 20, 0, 0, 0, 100, 127, 0, 0, 0);
+	for (i = 1; i <= 15; i++)
+		samples[n++] = ReplaySample(12, 0, 20.0f + i * 20.0f, 0, 0, 0,
+			100 + i * 100, 127, 0, i == 15 ? 127 : 0, 0);
+	samples[n++] = ReplaySample(0, 0, 330, 180, 180, 200, 1700, 0, 0, 0, 0);
+	BOOST_REQUIRE_EQUAL(BotSFJ_ReplayScanWallRuns(samples, n, &run, 1), 1);
+	BOOST_CHECK_EQUAL(run.jumpOffMs, 1500);
+	BOOST_CHECK_EQUAL(run.exitKind, 1);
 }
 
 BOOST_AUTO_TEST_CASE( combat_hazard_candidates_strafe_then_back_off_keeping_aim )

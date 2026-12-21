@@ -1829,6 +1829,14 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	if (g_newBotAI.integer && !holdCombat && !duelAccept && !elevatorEscape)
 		NewBotAI_StartThrowIsolationTrial(bs, &bs->lastucmd);
 	NewBotAI_RecordCounterEscape(bs, &bs->lastucmd, time);
+	if (g_entities[bs->client].client && g_entities[bs->client].health <= 0 &&
+		bs->cur_ps.stats[STAT_HEALTH] <= 0 &&
+		g_entities[bs->client].client->sess.sessionTeam != TEAM_SPECTATOR)
+	{
+		bs->lastucmd.buttons = BUTTON_ATTACK;
+		bs->lastucmd.forwardmove = bs->lastucmd.rightmove = bs->lastucmd.upmove = 0;
+		bs->lastucmd.generic_cmd = 0;
+	}
 	//subtract the delta angles
 	for (j = 0; j < 3; j++) {
 		bs->viewangles[j] = AngleMod(bs->viewangles[j] - SHORT2ANGLE(bs->cur_ps.delta_angles[j]));
@@ -8907,7 +8915,7 @@ static void BotSFJ_UpdateConnections(bot_state_t *bs)
 				const float *position = BotSFJ_TrackEntryPosition(to, entry);
 				const float gap = Distance(end, position);
 
-				if (gap > BOT_SFJ_TRACK_CHAIN_RADIUS || fabsf(end[2] - position[2]) > 64.0f ||
+				if (gap > BOT_SFJ_TRACK_CHAIN_RADIUS ||
 					(g_botSfjConnectionProbe[slot] & (1u << entry)))
 					continue;
 				untested = qtrue;
@@ -9485,7 +9493,6 @@ static int BotSFJ_PickTrackRoute(bot_state_t *bs, const playerState_t *ps,
 	int *entryOut)
 {
 	const int loosen = bot_strafe_loosen.integer ? 1 : 0;
-	const float heightTolerance = loosen ? BOT_SFJ_TRACK_LOOSE_HEIGHT : BOT_SFJ_TRACK_ROUTE_HEIGHT_TOLERANCE;
 	const float myFleeDistance = fleeFrom ? Distance(ps->origin, fleeFrom) : 0.0f;
 	float seed[BOT_SFJ_MAX_TRACK_ROUTES], cost[BOT_SFJ_MAX_TRACK_ROUTES];
 	static float edges[BOT_SFJ_MAX_TRACK_ROUTES * BOT_SFJ_MAX_TRACK_ROUTES];
@@ -9638,11 +9645,6 @@ static int BotSFJ_PickTrackRoute(bot_state_t *bs, const playerState_t *ps,
 				continue;
 			}
 			VectorSubtract(entryPos, ps->origin, delta);
-			if (entry ? fabsf(delta[2]) > heightTolerance : fabsf(delta[2]) > 64.0f)
-			{
-				rejected[3]++;
-				continue;
-			}
 			startDistance = sqrtf(BotSFJ_Dist2DSq(entryPos, ps->origin));
 			if (!BotSFJ_TrackEntryAllows(startDistance, delta[2], !entry, pickupRadius))
 			{
@@ -15004,9 +15006,8 @@ static qboolean BotSFJ_WallRunReturnSafe(bot_state_t *bs, const playerState_t *p
 
 /*
  * Replay of a human vertical wallrun recorded on the current route: run up the
- * wall where the human did, stay on it for the human's wall time, then press
- * jump a second time to leave it (or ride it to the ledge flip / drop like the
- * human). Stages: 1 trigger, 2 waiting for the wall anim, 3 on the wall,
+ * wall where the human did, then jump off near the end of the animation or
+ * ride it to a recorded ledge flip. Stages: 1 trigger, 2 waiting for the wall anim, 3 on the wall,
  * 4 leaving the wall. 5 ground takeoff (jump first, then stage 1 in the air).
  */
 static void BotSFJ_RouteWallRunEnd(bot_state_t *bs, int time, const char *why)
@@ -15143,7 +15144,7 @@ static void BotSFJ_ApplyRouteWallRun(bot_state_t *bs, bot_input_t *bi, int time)
 			return;
 		}
 		onWallMs = time - bs->sfjRouteWallStart;
-		if (bs->sfjRouteWallExit == 1 && BotSFJ_RouteWallRunJumpOffDue(onWallMs, bs->sfjRouteWallJumpOffMs))
+		if (bs->sfjRouteWallExit != 2 && BotSFJ_MaxWallRunJumpOffDue(onWallMs, ps->legsTimer))
 		{
 			vec3_t back;
 
@@ -15168,7 +15169,11 @@ static void BotSFJ_ApplyRouteWallRun(bot_state_t *bs, bot_input_t *bi, int time)
 		break;
 	case 4:
 		if (ps->legsAnim != BOTH_FORCEWALLRUNFLIP_START)
+		{
+			bi->viewangles[YAW] = AngleNormalize360(bs->sfjWallRunYaw + 180.0f);
+			bs->viewangles[YAW] = bs->ideal_viewangles[YAW] = bi->viewangles[YAW];
 			BotSFJ_RouteWallRunEnd(bs, time, NULL);
+		}
 		break;
 	case 5:
 		/* Ground takeoff: jump forward, then stage 1 re-presses jump in the air. */
@@ -15190,7 +15195,7 @@ static void BotSFJ_ApplyWallRun(bot_state_t *bs, bot_input_t *bi, int time)
 {
 	gentity_t *self = &g_entities[bs->client];
 	playerState_t *ps;
-	vec3_t forward, end, elevated;
+	vec3_t forward, end, elevated, angles;
 	trace_t tr;
 	const char *reason;
 	int i;
@@ -15287,11 +15292,38 @@ static void BotSFJ_ApplyWallRun(bot_state_t *bs, bot_input_t *bi, int time)
 	bi->actionflags &= ~(ACTION_MOVEFORWARD | ACTION_MOVEBACK | ACTION_MOVELEFT |
 		ACTION_MOVERIGHT | ACTION_JUMP | ACTION_DELAYEDJUMP | ACTION_CROUCH);
 	bi->actionflags |= ACTION_MOVEFORWARD;
-	if (ps->legsAnim == BOTH_FORCEWALLRUNFLIP_START)
+	if (bs->sfjWallRunStage == 6)
+	{
+		if (ps->legsAnim != BOTH_FORCEWALLRUNFLIP_START)
+		{
+			bi->viewangles[YAW] = AngleNormalize360(bs->sfjWallRunYaw + 180.0f);
+			bs->viewangles[YAW] = bs->ideal_viewangles[YAW] = bi->viewangles[YAW];
+			bs->sfjWallRunStage = 0;
+		}
+	}
+	else if (ps->legsAnim == BOTH_FORCEWALLRUNFLIP_START)
 	{
 		if (bs->sfjWallRunStage != 5)
-			bs->sfjWallRunUntil = time + 160;
+		{
+			bs->sfjRouteWallStart = time;
+			bs->sfjWallRunUntil = time + ps->legsTimer + 500;
+		}
 		bs->sfjWallRunStage = 5;
+		if (BotSFJ_MaxWallRunJumpOffDue(time - bs->sfjRouteWallStart, ps->legsTimer) &&
+			!(ps->pm_flags & PMF_JUMP_HELD))
+		{
+			vec3_t back;
+			VectorSet(angles, 0.0f, bs->sfjWallRunYaw, 0.0f);
+			AngleVectors(angles, back, NULL, NULL);
+			VectorScale(back, -1.0f, back);
+			if (!BotNav_CheckInstantDeathHazardSample(bs, back, 96.0f, 512.0f) &&
+				!BotNav_CheckInstantDeathHazardSample(bs, back, 192.0f, 512.0f))
+			{
+				bi->actionflags |= ACTION_JUMP;
+				bs->sfjWallRunStage = 6;
+				bs->sfjWallRunUntil = time + 300;
+			}
+		}
 	}
 	else if (bs->sfjWallRunStage == 1)
 	{
@@ -26072,6 +26104,8 @@ static qboolean NewBotAI_RunRetreatWallEscape(bot_state_t *bs)
 			return qfalse;
 		}
 		bs->wallEscapeStart = level.time;
+		bs->wallEscapeWallStart = 0;
+		bs->wallEscapeJumpOff = qfalse;
 		bs->wallEscapeUntil = level.time + NEWBOTAI_WALL_ESCAPE_COMMIT_MS;
 	}
 
@@ -26080,11 +26114,41 @@ static qboolean NewBotAI_RunRetreatWallEscape(bot_state_t *bs)
 	{
 	case NEWBOTAI_WALLESC_WALLRUN:
 		//Turn into the wall and run up it: forward + jump, then tap jump near the wall.
+		if (bs->wallEscapeJumpOff && bs->cur_ps.legsAnim != BOTH_FORCEWALLRUNFLIP_START)
+		{
+			bs->ideal_viewangles[YAW] = AngleNormalize360(bs->wallEscapeYaw + 180.0f);
+			NewBotAI_StartEscapeYawOverride(bs, 200);
+			bs->wallEscapeOption = NEWBOTAI_WALLESC_NONE;
+			break;
+		}
 		bs->ideal_viewangles[YAW] = AngleNormalize360(bs->wallEscapeYaw);
 		bs->ideal_viewangles[PITCH] = 0.0f;
 		NewBotAI_StartEscapeYawOverride(bs, 200);
 		trap->EA_MoveForward(bs->client);
-		if (age > 100 && bs->cur_ps.groundEntityNum != ENTITYNUM_NONE && age < 500)
+		if (bs->cur_ps.legsAnim == BOTH_FORCEWALLRUNFLIP_START)
+		{
+			if (!bs->wallEscapeWallStart)
+			{
+				bs->wallEscapeWallStart = level.time;
+				bs->wallEscapeUntil = level.time + bs->cur_ps.legsTimer + 500;
+			}
+			if (!bs->wallEscapeJumpOff &&
+				BotSFJ_MaxWallRunJumpOffDue(level.time - bs->wallEscapeWallStart, bs->cur_ps.legsTimer) &&
+				!(bs->cur_ps.pm_flags & PMF_JUMP_HELD))
+			{
+				vec3_t angles, back;
+				VectorSet(angles, 0.0f, bs->wallEscapeYaw, 0.0f);
+				AngleVectors(angles, back, NULL, NULL);
+				VectorScale(back, -1.0f, back);
+				if (!BotNav_CheckInstantDeathHazardSample(bs, back, 96.0f, 512.0f) &&
+					!BotNav_CheckInstantDeathHazardSample(bs, back, 192.0f, 512.0f))
+				{
+					trap->EA_Jump(bs->client);
+					bs->wallEscapeJumpOff = qtrue;
+				}
+			}
+		}
+		else if (age > 100 && bs->cur_ps.groundEntityNum != ENTITYNUM_NONE && age < 500)
 			trap->EA_Jump(bs->client);
 		else if (bs->cur_ps.groundEntityNum == ENTITYNUM_NONE)
 		{
@@ -30185,8 +30249,11 @@ static void NewBotAI_AdjustSaberThrowLead(bot_state_t *bs)
 		qboolean safe;
 		int overhead = i >= 2;
 		VectorCopy(enemy->origin, aim);
-		aim[2] += enemy->groundEntityNum != ENTITYNUM_NONE ?
-			enemy->viewheight - NewBotAI_SaberThrowAimDrop(bs->frame_Enemy_Len) : 12.0f;
+		if (BG_InKnockDown(enemy->legsAnim) || NewBotAI_IsGetupAnim(enemy->legsAnim))
+			aim[2] += DEFAULT_VIEWHEIGHT - 16.0f;
+		else
+			aim[2] += enemy->groundEntityNum != ENTITYNUM_NONE ?
+				enemy->viewheight - NewBotAI_SaberThrowAimDrop(bs->frame_Enemy_Len) : 12.0f;
 		VectorSubtract(aim, saber->r.currentOrigin, direction);
 		VectorMA(aim, NewBotAI_SaberThrowLeadSeconds(VectorLength(direction), cadence),
 			enemy->velocity, aim);
@@ -30197,7 +30264,8 @@ static void NewBotAI_AdjustSaberThrowLead(bot_state_t *bs)
 		VectorMA(aim, sideOffset, right, aim);
 		VectorMA(aim, rearOffset, facing, aim);
 		aim[2] += heightOffset;
-		if ((ps->groundEntityNum == ENTITYNUM_NONE ||
+		if (!BG_InKnockDown(enemy->legsAnim) && !NewBotAI_IsGetupAnim(enemy->legsAnim) &&
+			(ps->groundEntityNum == ENTITYNUM_NONE ||
 			(bs->lastFlipkickAttemptTime > 0 &&
 			 level.time >= bs->lastFlipkickAttemptTime - 300 &&
 			 level.time - (bs->lastFlipkickAttemptTime - 300) <= 1200)) &&
@@ -30497,28 +30565,22 @@ static void NewBotAI_CorrectSaberThrowLaunchPitch(bot_state_t *bs, vec3_t angles
 	const gentity_t *self = &g_entities[bs->client];
 	const playerState_t *enemy;
 	vec3_t start, target, direction, targetAngles;
-	int recentKick;
 
 	if (!bs->currentEnemy || !bs->currentEnemy->client || !bs->frame_Enemy_Vis)
 		return;
-	recentKick = bs->lastFlipkickAttemptTime > 0 &&
-		level.time >= bs->lastFlipkickAttemptTime - 300 &&
-		level.time - (bs->lastFlipkickAttemptTime - 300) <= 1200;
-	if (bs->cur_ps.groundEntityNum != ENTITYNUM_NONE && !recentKick)
-		return;
 	enemy = &bs->currentEnemy->client->ps;
 	VectorCopy(bs->cur_ps.origin, start);
+	start[2] += bs->cur_ps.viewheight;
 	if (self->client->lastSaberStorageTime > 0 &&
 		level.time - self->client->lastSaberStorageTime >= 0 &&
 		level.time - self->client->lastSaberStorageTime < 200)
 		VectorCopy(self->client->lastSaberBase_Always, start);
 	VectorCopy(enemy->origin, target);
-	target[2] += enemy->viewheight * 0.5f;
+	target[2] += (BG_InKnockDown(enemy->legsAnim) || NewBotAI_IsGetupAnim(enemy->legsAnim) ?
+		DEFAULT_VIEWHEIGHT : enemy->viewheight) * 0.5f;
 	VectorSubtract(target, start, direction);
 	vectoangles(direction, targetAngles);
-	angles[PITCH] = NewBotAI_SaberThrowLaunchPitch(AngleNormalize180(angles[PITCH]),
-		AngleNormalize180(targetAngles[PITCH]),
-		bs->cur_ps.groundEntityNum == ENTITYNUM_NONE, recentKick);
+	angles[PITCH] = NewBotAI_SaberThrowLaunchPitch(AngleNormalize180(targetAngles[PITCH]));
 }
 
 static void NewBotAI_FilterThrowPush(bot_state_t *bs, bot_input_t *bi)
@@ -32326,14 +32388,29 @@ int NewBotAI_GetPull(bot_state_t *bs) {
 	int healthDiff = ourHealth - hisHealth;
 	float weight = (float)healthDiff;
 	int ptkWeight = 0;
+	int rangedPullWeight = 0;
 	if (NewBotAI_GetThrowSurvivalDefense(bs) != NEWBOTAI_THROW_DEFENSE_NONE)
 		return 0;
 	if (g_forcePowerDisable.integer & (1 << FP_PULL))
 		return 0;
 	if  (!(bs->cur_ps.fd.forcePowersKnown & (1 << FP_PULL)))
 		return 0;
-	if (bs->frame_Enemy_Len > 640) //Check pull range..
+	if (bs->cur_ps.fd.forcePowerLevel[FP_PULL] <= FORCE_LEVEL_0 ||
+		bs->cur_ps.fd.forcePowerLevel[FP_PULL] > FORCE_LEVEL_3)
 		return 0;
+	if (bs->frame_Enemy_Len > 640.0f)
+	{
+		vec3_t toEnemy, relativeVelocity;
+		VectorSubtract(bs->currentEnemy->client->ps.origin, bs->cur_ps.origin, toEnemy);
+		toEnemy[2] = 0.0f;
+		VectorNormalize(toEnemy);
+		VectorSubtract(bs->currentEnemy->client->ps.velocity, bs->cur_ps.velocity, relativeVelocity);
+		rangedPullWeight = NewBotAI_EscapingPullWeight(bs->frame_Enemy_Len,
+			(g_tweakForce.integer & FT_WEAKPULL) ? FORCE_LEVEL_1 : bs->cur_ps.fd.forcePowerLevel[FP_PULL],
+			DotProduct(relativeVelocity, toEnemy));
+		if (!rangedPullWeight)
+			return 0;
+	}
 	if (bs->frame_Enemy_Len < 50)
 		return 0; //dont need to pull, we are so close
 	if (bs->cur_ps.groundEntityNum == ENTITYNUM_NONE)
@@ -32366,6 +32443,9 @@ int NewBotAI_GetPull(bot_state_t *bs) {
 		return 0;
 	if (NewBotAI_IsStandingRoll(bs->cur_ps.legsAnim) && !NewBotAI_ShouldEmergencyDrainRollSaberThrow(bs))
 		return 0;
+
+	if (rangedPullWeight)
+		return rangedPullWeight;
 
 	if (weight < 1)
 		weight = 1;
@@ -32544,8 +32624,6 @@ int NewBotAI_GetPush(bot_state_t *bs) {
 		return 0;
 	if  (!(bs->cur_ps.fd.forcePowersKnown & (1 << FP_PUSH)))
 		return 0;
-	if (bs->frame_Enemy_Len > 640)
-		return 0;
 	if (!bs->frame_Enemy_Vis)
 		return 0;
 	if (bs->currentEnemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB))
@@ -32562,19 +32640,23 @@ int NewBotAI_GetPush(bot_state_t *bs) {
 	if (NewBotAI_IsIncomingSaberThrowLethal(bs))
 		return 0;
 
-	if (NewBotAI_GetAntiDarkPushBonus(
+	if (!NewBotAI_IsDrainlockAdvantage(bs) && !NewBotAI_ShouldHealDrainlock(bs) &&
+		NewBotAI_AntiDrainPushInRange(bs->frame_Enemy_Len,
+			(g_tweakWeapons.integer & WT_TRIBES) ? FORCE_LEVEL_2 :
+				bs->cur_ps.fd.forcePowerLevel[FP_PUSH]) &&
+		NewBotAI_GetAntiDarkPushBonus(
 		bs->currentEnemy->client->ps.fd.forceSide == FORCE_DARKSIDE,
 		absorbAboutToEnd,
 		healthLead,
 		bs->frame_Enemy_Len,
-		NEWBOTAI_PULL_STUN_ONLY_RANGE) > 0)
+		1024.0f) > 0)
 	{
 		return NewBotAI_GetAntiDarkPushBonus(
 			bs->currentEnemy->client->ps.fd.forceSide == FORCE_DARKSIDE,
 			absorbAboutToEnd,
 			healthLead,
 			bs->frame_Enemy_Len,
-			NEWBOTAI_PULL_STUN_ONLY_RANGE);
+			1024.0f);
 	}
 
 	if (NewBotAI_IsEnemyPullable(bs) && (ourHealth < 25) && (bs->frame_Enemy_Len < 160) && (bs->currentEnemy->client->ps.weapon == WP_SABER)) {
@@ -33842,14 +33924,19 @@ static qboolean NewBotAI_RunPPK(bot_state_t *bs)
 	gentity_t *self = &g_entities[bs->client];
 	playerState_t *ps = &self->client->ps;
 	gentity_t *enemy = bs->currentEnemy;
-	int chance, power, pullBonus, pushBonus, bonus;
+	int chance, pullBonus, bonus;
 
 	if (!enemy || !enemy->client || !enemy->inuse || enemy->health <= 0 ||
 		!bot_forcepowers.integer || !NewBotAI_CanAttemptFlipkick(bs) ||
 		NewBotAI_IsSaberOnlyDuel(bs) ||
+		((ps->fd.forcePowersActive & (1 << FP_DRAIN)) &&
+			!NewBotAI_IsPullkickDrainWindow(bs)) ||
 		(g_forcePowerDisable.integer & (1 << FP_PULL)) ||
 		!(ps->fd.forcePowersKnown & (1 << FP_PULL)) ||
-		!bs->frame_Enemy_Vis || bs->frame_Enemy_Len > 420.0f ||
+		ps->fd.forcePowerLevel[FP_PULL] <= FORCE_LEVEL_0 ||
+		ps->fd.forcePowerLevel[FP_PULL] > FORCE_LEVEL_3 ||
+		!bs->frame_Enemy_Vis || !NewBotAI_PPKPullInRange(bs->frame_Enemy_Len,
+			(g_tweakForce.integer & FT_WEAKPULL) ? FORCE_LEVEL_1 : ps->fd.forcePowerLevel[FP_PULL]) ||
 		(enemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB)) ||
 		NewBotAI_IsIncomingSaberThrowLethal(bs) || (ps->saberInFlight && bs->ppkStage != 5) ||
 		(bs->ppkStage && (bs->ppkEnemy != enemy->s.number || bs->ppkDeadline < level.time)))
@@ -33857,19 +33944,33 @@ static qboolean NewBotAI_RunPPK(bot_state_t *bs)
 		bs->ppkStage = 0;
 		return qfalse;
 	}
+	if (bs->ppkAntiDrain && (bot_antidrainbias.value <= 0.0f || enemy->health >= 100 ||
+		!(enemy->client->ps.fd.forcePowersKnown & (1 << FP_DRAIN)) ||
+		(g_forcePowerDisable.integer & (1 << FP_DRAIN))))
+		bs->ppkAntiDrain = qfalse;
 
-	if (bs->ppkStage == 1 || bs->ppkStage == 3)
+	if (bs->ppkStage == 1 || bs->ppkStage == 3 || bs->ppkStage == 6)
 	{
 		if (!NewBotAI_PPKCastConfirmed(bs->ppkCooldownMarker, ps->powerups[PW_DISINT_4],
-			ps->powerups[PW_PULL], bs->ppkStage == 3 || bs->ppkPower == FP_PULL))
+			ps->powerups[PW_PULL], bs->ppkCastPower == FP_PULL))
 		{
 			if (level.time - bs->ppkRequestedAt > 250)
 				bs->ppkStage = 0;
 			return qtrue;
 		}
-		if (bs->ppkStage == 1)
+		if (bs->ppkCastPower == FP_PULL)
+			bs->ppkPulls++;
+		if (bs->ppkStage == 1 ||
+			(bs->ppkStage == 3 && NewBotAI_PPKContinueAntiDrain(bs->ppkAntiDrain,
+				bs->ppkPulls, bs->frame_Enemy_Len, ps->fd.forcePower,
+				forcePowerNeeded[ps->fd.forcePowerLevel[FP_PULL]][FP_PULL])))
 		{
 			bs->ppkStage = 2;
+			return qtrue;
+		}
+		if (bs->ppkStage == 3 && bs->ppkAntiDrain)
+		{
+			bs->ppkStage = 7;
 			return qtrue;
 		}
 		NewBotAI_SchedulePullkickJump(bs);
@@ -33892,24 +33993,80 @@ static qboolean NewBotAI_RunPPK(bot_state_t *bs)
 		return qtrue;
 	}
 
-	if (bs->ppkStage == 2)
+	if (bs->ppkStage == 2 || bs->ppkStage == 7)
 	{
-		if (ps->fd.forcePower < 20)
+		const int pushLevel = (g_tweakWeapons.integer & WT_TRIBES) ?
+			FORCE_LEVEL_2 : ps->fd.forcePowerLevel[FP_PUSH];
+		int defenseLevel = enemy->client->ps.fd.forcePowerLevel[FP_PUSH];
+		qboolean finalPush;
+
+		if (NewBotAI_PPKFinishForKick(bs->ppkPulls, bs->frame_Enemy_Len,
+			NewBotAI_GetProjectedPullkickClosingSpeed(bs, NEWBOTAI_PULL_TIMING_STUN_ONLY),
+			NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE, NEWBOTAI_PULL_STUN_ONLY_RANGE))
 		{
+			NewBotAI_SchedulePullkickJump(bs);
+			if (bs->frame_Enemy_Len <= NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE &&
+				NewBotAI_IsFlipkickSetupReady(bs))
+				NewBotAI_Flipkick(bs);
 			bs->ppkStage = 0;
-			return qfalse;
+			return qtrue;
 		}
 		if (ps->powerups[PW_DISINT_4] > level.time ||
 			ps->fd.forceButtonNeedRelease || ps->forceHandExtend != HANDEXTEND_NONE ||
 			ps->weaponTime > self->client->saberDelay)
 			return qtrue;
-		if (!WP_ForcePowerUsable(self, FP_PULL) || !NewBotAI_CanUseForcePowerNow(bs, FP_PULL))
+		if (bs->ppkPulls >= 2 && bs->ppkAntiDrain &&
+			!NewBotAI_PPKContinueAntiDrain(qtrue, bs->ppkPulls, bs->frame_Enemy_Len,
+				ps->fd.forcePower, forcePowerNeeded[ps->fd.forcePowerLevel[FP_PULL]][FP_PULL]))
+			bs->ppkStage = 7;
+		if ((enemy->client->pers.cmd.forwardmove || enemy->client->pers.cmd.rightmove) &&
+			defenseLevel > 0)
+			defenseLevel--;
+		finalPush = NewBotAI_PPKFinalPush(bs->ppkAntiDrain, bs->ppkPulls,
+			bs->frame_Enemy_Len, enemy->client->ps.groundEntityNum != ENTITYNUM_NONE,
+			CanCounterThrow(enemy, self, qfalse) > 0, defenseLevel, pushLevel) &&
+			!BG_InKnockDown(enemy->client->ps.legsAnim) &&
+			!(g_debugMelee.integer && (enemy->client->ps.pm_flags & PMF_STUCK_TO_WALL)) &&
+			!(g_forcePowerDisable.integer & (1 << FP_PUSH)) &&
+			(ps->fd.forcePowersKnown & (1 << FP_PUSH)) &&
+			ps->fd.forcePowerLevel[FP_PUSH] > FORCE_LEVEL_0 &&
+			ps->fd.forcePowerLevel[FP_PUSH] <= FORCE_LEVEL_3 &&
+			WP_ForcePowerUsable(self, FP_PUSH) && NewBotAI_CanUseForcePowerNow(bs, FP_PUSH) &&
+			ForcePowerUsableOn(self, enemy, FP_PUSH);
+		if (bs->ppkStage == 7)
+		{
+			if (finalPush)
+			{
+				bs->ppkCooldownMarker = ps->powerups[PW_DISINT_4];
+				bs->ppkRequestedAt = level.time;
+				bs->ppkCastPower = FP_PUSH;
+				bs->ppkStage = 6;
+				ps->fd.forcePowerSelected = FP_PUSH;
+				trap->EA_ForcePower(bs->client);
+				return qtrue;
+			}
+			NewBotAI_SchedulePullkickJump(bs);
+			if (bs->frame_Enemy_Len <= NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE &&
+				NewBotAI_IsFlipkickSetupReady(bs))
+				NewBotAI_Flipkick(bs);
+			bs->ppkStage = 0;
+			return qtrue;
+		}
+		if (ps->fd.forcePower < forcePowerNeeded[ps->fd.forcePowerLevel[FP_PULL]][FP_PULL])
+		{
+			NewBotAI_SchedulePullkickJump(bs);
+			bs->ppkStage = 0;
+			return qfalse;
+		}
+		if (!WP_ForcePowerUsable(self, FP_PULL) || !NewBotAI_CanUseForcePowerNow(bs, FP_PULL) ||
+			!ForcePowerUsableOn(self, enemy, FP_PULL))
 		{
 			bs->ppkStage = 0;
 			return qfalse;
 		}
 		bs->ppkCooldownMarker = ps->powerups[PW_DISINT_4];
 		bs->ppkRequestedAt = level.time;
+		bs->ppkCastPower = FP_PULL;
 		bs->ppkStage = 3;
 		ps->fd.forcePowerSelected = FP_PULL;
 		trap->EA_ForcePower(bs->client);
@@ -33960,42 +34117,34 @@ static qboolean NewBotAI_RunPPK(bot_state_t *bs)
 		ps->weaponTime > self->client->saberDelay ||
 		(ps->groundEntityNum == ENTITYNUM_NONE &&
 			(ps->velocity[2] >= 0.0f || NewBotAI_FlipkickMsToGround(bs) > 800.0f)) ||
-		!WP_ForcePowerUsable(self, FP_PULL) || !NewBotAI_CanUseForcePowerNow(bs, FP_PULL))
+		!WP_ForcePowerUsable(self, FP_PULL) || !NewBotAI_CanUseForcePowerNow(bs, FP_PULL) ||
+		!ForcePowerUsableOn(self, enemy, FP_PULL))
 		return qfalse;
 
 	bs->ppkRetryAt = level.time + 2200;
 	pullBonus = G_BotLearnPPKBonus(self, enemy, BOTLEARN_TOK_PULL, 0, bs->settings.skill);
-	pushBonus = G_BotLearnPPKBonus(self, enemy, BOTLEARN_TOK_PUSH, 0, bs->settings.skill);
 	bonus = G_BotLearnPPKBonus(self, enemy, BOTLEARN_TOK_PULL, 1, bs->settings.skill);
 	if (bonus > pullBonus) pullBonus = bonus;
-	bonus = G_BotLearnPPKBonus(self, enemy, BOTLEARN_TOK_PUSH, 1, bs->settings.skill);
-	if (bonus > pushBonus) pushBonus = bonus;
 	chance = NewBotAI_PPKChance(BotGetAggressionBias(bs),
 		BotGetChanceBiasPercent(bot_pkbias.value), BotGetChanceBiasPercent(bot_ptk_aggressionbias.value),
 		NewBotAI_GetAntiDrainWeight(bs),
 		enemy->health <= Com_Clampi(15, 50, 30 + (int)(BotGetBiasWeight(bot_healthbias.value) * 10.0f)));
-	chance = Com_Clampi(0, 95, chance +
-		(bs->frame_Enemy_Len <= NEWBOTAI_PULL_STUN_ONLY_RANGE && pushBonus > pullBonus ?
-			pushBonus : pullBonus));
+	chance = Com_Clampi(0, 95, chance + pullBonus);
 	if (Q_irand(1, 100) > chance)
 		return qfalse;
 
-	power = FP_PULL;
-	if (bs->frame_Enemy_Len <= NEWBOTAI_PULL_STUN_ONLY_RANGE &&
-		!(g_forcePowerDisable.integer & (1 << FP_PUSH)) &&
-		(ps->fd.forcePowersKnown & (1 << FP_PUSH)) &&
-		WP_ForcePowerUsable(self, FP_PUSH) && NewBotAI_CanUseForcePowerNow(bs, FP_PUSH) &&
-		Q_irand(1, 100) <= Com_Clampi(5, 65, 25 + pushBonus - pullBonus))
-		power = FP_PUSH;
 	bs->ppkEnemy = enemy->s.number;
-	bs->ppkPower = power;
-	bs->ppkThrowBonus = G_BotLearnPPKBonus(self, enemy,
-		power == FP_PUSH ? BOTLEARN_TOK_PUSH : BOTLEARN_TOK_PULL, 1, bs->settings.skill);
+	bs->ppkCastPower = FP_PULL;
+	bs->ppkPulls = 0;
+	bs->ppkAntiDrain = (bot_antidrainbias.value > 0.0f && enemy->health < 100 &&
+		(enemy->client->ps.fd.forcePowersKnown & (1 << FP_DRAIN)) &&
+		!(g_forcePowerDisable.integer & (1 << FP_DRAIN))) ? qtrue : qfalse;
+	bs->ppkThrowBonus = G_BotLearnPPKBonus(self, enemy, BOTLEARN_TOK_PULL, 1, bs->settings.skill);
 	bs->ppkCooldownMarker = ps->powerups[PW_DISINT_4];
 	bs->ppkRequestedAt = level.time;
-	bs->ppkDeadline = level.time + 2300;
+	bs->ppkDeadline = level.time + (bs->ppkAntiDrain ? 7000 : 2300);
 	bs->ppkStage = 1;
-	ps->fd.forcePowerSelected = power;
+	ps->fd.forcePowerSelected = FP_PULL;
 	trap->EA_ForcePower(bs->client);
 	return qtrue;
 }
@@ -34129,10 +34278,10 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 		NewBotAI_IsWithinLightningRange(bs)) ? qtrue : qfalse;
 	if (longRangeLightningOnly)
 	{
-		//Beyond the effective range of pull/push/grip/drain, force selection should be
-		//lightning-only.
-		pullWeight = 0;
-		pushWeight = 0;
+		//Long range favors lightning; an independently range-gated anti-drain push
+		//remains available near the edge of actual push range.
+		if (bs->frame_Enemy_Len <= 640.0f)
+			pullWeight = 0;
 		gripWeight = 0;
 		drainWeight = 0;
 	}
@@ -37654,29 +37803,56 @@ static qboolean NewBotAI_WallThrowLaunch(bot_state_t *bs, vec3_t angles)
 	vec3_t start, end, forward, normal, bestNormal;
 	trace_t tr;
 	float best = 49.0f;
-	int i;
+	int i, target;
 
-	VectorCopy(bs->cur_ps.origin, start);
-	start[2] += bs->cur_ps.viewheight - 8;
 	AngleVectors(angles, forward, NULL, NULL);
 	forward[2] = 0.0f;
 	VectorNormalize(forward);
-	for (i = 0; i < 8; i++)
+	for (target = 0; target < 2; target++)
 	{
-		const float yaw = i * (6.28318530718f / 8.0f);
-		VectorSet(end, start[0] + 48.0f * cosf(yaw),
-			start[1] + 48.0f * sinf(yaw), start[2]);
-		JP_Trace(&tr, start, NULL, NULL, end, bs->client, MASK_SOLID, qfalse, 0, 0);
-		if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f)
-			continue;
-		VectorCopy(tr.plane.normal, normal);
-		normal[2] = 0.0f;
-		if (VectorNormalize(normal) < 0.8f ||
-			!NewBotAI_SaberThrowParallelWall(48.0f * tr.fraction, DotProduct(forward, normal)) ||
-			48.0f * tr.fraction >= best)
-			continue;
-		best = 48.0f * tr.fraction;
-		VectorCopy(normal, bestNormal);
+		if (target)
+		{
+			if (!bs->currentEnemy || !bs->currentEnemy->client)
+				break;
+			VectorCopy(bs->currentEnemy->client->ps.origin, start);
+			start[2] += DEFAULT_VIEWHEIGHT - 8;
+		}
+		else
+		{
+			VectorCopy(bs->cur_ps.origin, start);
+			start[2] += bs->cur_ps.viewheight - 8;
+		}
+		for (i = 0; i < 8; i++)
+		{
+			const float yaw = i * (6.28318530718f / 8.0f);
+			VectorSet(end, start[0] + 48.0f * cosf(yaw),
+				start[1] + 48.0f * sinf(yaw), start[2]);
+			JP_Trace(&tr, start, NULL, NULL, end, bs->client, MASK_SOLID, qfalse, 0, 0);
+			if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f)
+				continue;
+			VectorCopy(tr.plane.normal, normal);
+			normal[2] = 0.0f;
+			if (VectorNormalize(normal) < 0.8f ||
+				(!target && !NewBotAI_SaberThrowParallelWall(48.0f * tr.fraction, DotProduct(forward, normal))) ||
+				(target && DotProduct(forward, normal) >= 0.0f) ||
+				48.0f * tr.fraction >= best)
+				continue;
+			best = 48.0f * tr.fraction;
+			VectorCopy(normal, bestNormal);
+		}
+		if (best <= 48.0f)
+		{
+			if (target)
+			{
+				vec3_t tangent;
+				VectorSet(tangent, -bestNormal[1], bestNormal[0], 0.0f);
+				if (DotProduct(tangent, forward) < 0.0f)
+					VectorScale(tangent, -1.0f, tangent);
+				VectorScale(bestNormal, 0.25f, bestNormal);
+				VectorMA(bestNormal, 0.968f, tangent, bestNormal);
+			}
+			break;
+		}
 	}
 	if (best > 48.0f)
 		return qfalse;
