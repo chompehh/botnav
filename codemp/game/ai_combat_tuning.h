@@ -68,6 +68,32 @@ static inline int NewBotAI_CornerShouldHide(int health, int maxHealth,
 		enemyHasDrain && enemyForce > 0;
 }
 
+/* Recovery needs a resource source, not unbounded separation from it. */
+static inline int NewBotAI_RecoveryDrainMovement(int needsHealth, int drainAvailable,
+	float distance, float drainRange)
+{
+	if (!needsHealth || !drainAvailable || !isfinite(distance) ||
+		!isfinite(drainRange) || distance < 0.0f || drainRange <= 0.0f)
+		return 0;
+	if (distance > drainRange * 0.8f)
+		return 1;
+	if (distance < drainRange * 0.45f)
+		return -1;
+	return 2;
+}
+
+static inline int NewBotAI_RouteAwareEnemy(float distance, float targetLimit)
+{
+	return isfinite(distance) && distance >= 0.0f && distance <= 512.0f &&
+		(!(targetLimit > 0.0f) || distance <= targetLimit);
+}
+
+static inline int NewBotAI_RecoveryFleeMayYield(int ready, int objective,
+	int movementLocked, int danger, int recentlyHurt)
+{
+	return ready && !objective && !movementLocked && !danger && !recentlyHurt;
+}
+
 static inline int NewBotAI_SevereRecoveryDisadvantage(int health, int armor,
 	int enemyHealth, int enemyArmor, int force, int enemyForce)
 {
@@ -326,6 +352,54 @@ static inline int NewBotAI_PTKReadinessBonus(int force, int aggressionWeight,
 	if (msSinceConfirmedHit >= 0 && msSinceConfirmedHit <= 800)
 		bonus += 20 + aggressionWeight / 4;
 	return bonus;
+}
+
+/* These are preference thresholds, not minimum resource leads required to pull. */
+static inline int NewBotAI_PTKDifferenceBonus(int forceLead, int healthLead,
+	int forceThreshold, int healthThreshold, int aggressionWeight)
+{
+	int bonus = 0;
+	if (aggressionWeight < 0) aggressionWeight = 0;
+	if (aggressionWeight > 100) aggressionWeight = 100;
+	if (forceLead >= forceThreshold) bonus += aggressionWeight * 40 / 100;
+	if (healthLead >= healthThreshold) bonus += aggressionWeight * 35 / 100;
+	return bonus;
+}
+
+static inline int NewBotAI_PTKExposedOpportunity(int enemyHealth, int recentlyHit,
+	int knockedDown, int brokenDefense, int attacking, int antiDrain, int aggressionWeight)
+{
+	return enemyHealth < 90 || recentlyHit || knockedDown || brokenDefense ||
+		attacking || antiDrain || aggressionWeight >= 50;
+}
+
+static inline int NewBotAI_PTKExposureBonus(int enemyHealth, int recentlyHit,
+	int knockedDown, int brokenDefense, int attacking, int antiDrain)
+{
+	int bonus = enemyHealth < 90 ? 20 : 0;
+	if (recentlyHit) bonus += 20;
+	if (knockedDown) bonus += 20;
+	if (brokenDefense) bonus += 35;
+	if (attacking) bonus += 20;
+	if (antiDrain) bonus += 20;
+	return bonus;
+}
+
+static inline int NewBotAI_LateJumpFlipkickWindow(int enemyAirborne, float enemyVerticalSpeed,
+	float closingSpeed, float distance, float heightDifference)
+{
+	return enemyAirborne && enemyVerticalSpeed <= 0.0f && closingSpeed > 0.0f &&
+		distance <= 110.0f && heightDifference >= -48.0f && heightDifference <= 48.0f;
+}
+
+static inline int NewBotAI_LateJumpAttackCompatible(int attack, int altAttack, int staff,
+	int activeSwing, int weaponTime, int continuing, int kickWindow, int frameTime)
+{
+	if (altAttack && staff)
+		return 0;
+	if (attack && (!activeSwing || weaponTime <= (continuing ? frameTime : kickWindow + frameTime)))
+		return 0;
+	return 1;
 }
 
 static inline int NewBotAI_RecoveryPriorityBonus(int healthDeficit, float aggression)
@@ -2758,6 +2832,13 @@ static inline int NewBotAI_RouteRetreatPushInRange(float distance, int powerLeve
 		powerLevel <= 3 && distance < radius[powerLevel] && distance <= 512.0f;
 }
 
+static inline int NewBotAI_RetreatPushTakeoff(int airborne, int airSince, int now,
+	int healthLead, int forceLead)
+{
+	return airborne && airSince > 0 && now >= airSince && now - airSince <= 500 &&
+		!(healthLead >= 20 && forceLead >= 0);
+}
+
 static inline float NewBotAI_FreeStrafeYawOffset(int side, int mode, float aggression)
 {
 	float lean;
@@ -4192,6 +4273,78 @@ static inline int NewBotAI_SaberThrowCornerReacquire(int visible, int now, int l
 		now - lastVisible <= 2000 && healthLead >= 0 && forceLead >= 0 && force >= 40;
 }
 
+static inline int NewBotAI_SaberThrowFinishHold(int throwLevel, int heldMs, int safety,
+	int enemyHealth, int heading, int kick, int progress)
+{
+	return !safety && throwLevel >= 2 && heldMs >= 0 && heldMs < 2200 &&
+		enemyHealth > 0 && enemyHealth <= 50 && (heading || kick || progress);
+}
+
+static inline int NewBotAI_SaberThrowFreshObservation(int target, int observedTarget,
+	int connectTime, int observedConnectTime, int now, int observedTime, int maxAge)
+{
+	return target == observedTarget && connectTime == observedConnectTime &&
+		observedTime > 0 && now >= observedTime && now - observedTime <= maxAge;
+}
+
+static inline int NewBotAI_SaberThrowFinishAdvance(int enemyHealth, int ourHealth,
+	int heldMs, int safety)
+{
+	return !safety && enemyHealth > 0 && enemyHealth <= 50 && ourHealth >= 50 &&
+		heldMs >= 0 && heldMs < 2200;
+}
+
+static inline int NewBotAI_SaberThrowHiddenResources(int force, int cost,
+	int enemyForce, int drain, int draining, int inRange, int absorb, int dump)
+{
+	if (force < cost || (force < 30 && !dump))
+		return 0;
+	if (!dump && drain && inRange && !absorb &&
+		((draining && force < 40) || (enemyForce >= 25 && force < 50)))
+		return 0;
+	return 1;
+}
+
+static inline int NewBotAI_SaberThrowHiddenContext(int enemyHealth, int enemyTotal,
+	int enemyForce, int health, int armor, int force, float throwBias)
+{
+	if (enemyHealth <= 0 || health < 50)
+		return 0;
+	if (enemyHealth <= 50)
+		return 1;
+	return throwBias > 0.0f && force >= 40 && force >= enemyForce &&
+		health + armor >= enemyTotal;
+}
+
+static inline int NewBotAI_SaberThrowCornerRiseMs(float clearance)
+{
+	if (!isfinite(clearance) || clearance < 200.0f)
+		return 0;
+	return clearance < 400.0f ? 400 : 600;
+}
+
+/* Paired hull probes describe an axis only when both directions are open and
+ * appreciably wider than the perpendicular axis. */
+static inline int NewBotAI_SaberThrowCorridorAxis(const float *distances)
+{
+	int axis, best = -1;
+	float width = 0.0f;
+	for (axis = 0; axis < 4; axis++)
+	{
+		float open = distances[axis] < distances[axis + 4] ?
+			distances[axis] : distances[axis + 4];
+		float across = distances[(axis + 2) % 8] < distances[(axis + 6) % 8] ?
+			distances[(axis + 2) % 8] : distances[(axis + 6) % 8];
+		if (isfinite(open) && isfinite(across) && open >= 96.0f &&
+			across < open * 0.65f && open > width)
+		{
+			best = axis;
+			width = open;
+		}
+	}
+	return best;
+}
+
 static inline float NewBotAI_SaberThrowLeadSeconds(float saberDistance, int cadenceMs)
 {
 	float lead = saberDistance / 500.0f;
@@ -4357,8 +4510,17 @@ static inline int NewBotAI_AntiDrainPushInRange(float distance, int powerLevel)
 
 	if (!isfinite(distance) || powerLevel < 1 || powerLevel > 3)
 		return 0;
-	maximum = powerLevel == 1 ? 512.0f : 1024.0f;
+	/* Drain reaches 512 units; pushing beyond its edge can actually deny it. */
+	maximum = 512.0f;
 	return distance >= maximum - 100.0f && distance < maximum;
+}
+
+static inline int NewBotAI_AntiDrainPushWorthwhile(int drainKnown, int enemyForce,
+	int enemyHealth, int enemyMaxHealth, int ourForce, int healthLead)
+{
+	return drainKnown && enemyForce >= 25 && enemyHealth > 0 &&
+		enemyMaxHealth > 0 && enemyHealth < enemyMaxHealth && ourForce > 0 &&
+		!(healthLead >= 20 && ourForce >= enemyForce);
 }
 
 static inline int NewBotAI_EscapingPullWeight(float distance, int powerLevel, float radialSpeed)
