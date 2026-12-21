@@ -419,6 +419,40 @@ BOOST_AUTO_TEST_CASE( ptk_exposure_and_difference_thresholds )
 	BOOST_CHECK_EQUAL(NewBotAI_PTKExposureBonus(89, 1, 1, 1, 1, 1), 135);
 }
 
+BOOST_AUTO_TEST_CASE( exchange_projection_prefers_close_openings_without_inventing_damage )
+{
+	const int ptk = NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_PTK, 50, 70, 0, 200, 1, 1);
+	BOOST_CHECK_EQUAL(ptk, 45);
+	BOOST_CHECK_EQUAL(NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_PTK, 50, 70, 0, 200, 0, 1), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_PTK, 50, 70, 0, 200, 1, 0), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_PTK, 50, 70, 0, 385, 1, 1), 0);
+	BOOST_CHECK_GT(ptk, NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_PTK, 50, 70, 0, 300, 1, 1));
+	BOOST_CHECK_GT(NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_PK, 50, 70, 0, 100, 1, 1),
+		NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_SWING, 50, 70, 0, 100, 1, 1));
+	BOOST_CHECK_GT(NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_FLIPKICK, 50, 70, 0, 100, 1, 1),
+		NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_THROW, 50, 70, 0, 100, 1, 1));
+	BOOST_CHECK_GT(NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_THROW, 50, 70, 0, 200, 1, 1),
+		NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_THROW, 50, 70, 0, 500, 1, 1));
+	BOOST_CHECK_LT(NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_PTK, 50, 70, 100, 200, 1, 1), ptk);
+	BOOST_CHECK_EQUAL(NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_FLIPKICK, 50, 70, 0, 121, 1, 1), 0);
+}
+
+BOOST_AUTO_TEST_CASE( urgent_pullkick_requires_opening_and_finisher_or_drain_threat )
+{
+	BOOST_CHECK(NewBotAI_PTKUrgentSpend(26, 50, 0, 0, 1, 1));
+	BOOST_CHECK(!NewBotAI_PTKUrgentSpend(25, 50, 1, 100, 1, 1));
+	BOOST_CHECK(!NewBotAI_PTKUrgentSpend(40, 51, 0, 100, 1, 1));
+	BOOST_CHECK(NewBotAI_PTKUrgentSpend(40, 70, 1, 100, 1, 1));
+	BOOST_CHECK(!NewBotAI_PTKUrgentSpend(40, 70, 1, 0, 1, 1));
+	BOOST_CHECK(!NewBotAI_PTKUrgentSpend(40, 50, 1, 100, 0, 1));
+	BOOST_CHECK(!NewBotAI_PTKUrgentSpend(40, 50, 1, 100, 1, 0));
+	BOOST_CHECK(!NewBotAI_PTKUrgentSpend(40, 0, 1, 100, 1, 1));
+	BOOST_CHECK_EQUAL(NewBotAI_PTKUrgentThrowWeight(80, 60, 39, 40, 1), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_PTKUrgentThrowWeight(80, 60, 40, 40, 1), 80);
+	BOOST_CHECK_EQUAL(NewBotAI_PTKUrgentThrowWeight(80, 0, 39, 40, 1), 80);
+	BOOST_CHECK_EQUAL(NewBotAI_PTKUrgentThrowWeight(80, 60, 39, 40, 0), 80);
+}
+
 BOOST_AUTO_TEST_CASE( late_jump_flipkick_window_requires_descending_approach )
 {
 	BOOST_CHECK(NewBotAI_LateJumpFlipkickWindow(1, 0, 1, 110, 48));

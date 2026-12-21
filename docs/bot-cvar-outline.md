@@ -284,6 +284,20 @@ a non-emergency retreat. An already committed swing can continue during the kick
 otherwise legal non-staff throw can coexist; neither is forced. A new W-only attack while
 jumping is suppressed to avoid DFA and blue/yellow vertical attacks.
 
+For a visible opening such as a recovery, broken defense or a safe returning saber, attack
+preferences consider a bounded hypothetical exchange: a PTK can change the HP+armor
+comparison by up to 40, and a kick by up to 20, with kick damage limited by the target's
+raw HP. PTK's delayed payoff is discounted, more so at longer range; throws and swings
+receive smaller, range-sensitive preferences. These are not applied as actual damage or
+used to bypass danger, route, defense, visibility or Force legality checks. A confirmed
+close saber hit can also raise local saber aggression when the bot actually has the lead.
+
+An eligible stable pullkick opening against an opponent under 51 raw HP, or a wounded,
+drain-capable opponent when `bot_antidrainbias` is enabled, gains extra preference independently
+of `bot_ptk_aggressionbias`. At 26–39 FP this may favor a pullkick rather than waiting
+for the 40-FP pull-and-throw budget. It does not force a full PTK without that budget,
+override recovery or safety checks, or guarantee a hit or drain denial.
+
 PPK attempts start outside immediate kick range and within the engine's pull range (under 512 units for level 1 or weak pull, under 1024 for levels 2–3), with at least 55 force, including while descending near the ground. Casts must be confirmed; the bot releases the force button and waits for the engine cooldown between pulls. With anti-drain enabled against a wounded drain-capable opponent, the sequence can repeat pulls until the opponent closes, force runs low, six pulls have cast, or seven seconds pass. A final push is considered only at close range against a grounded opponent who can counter it at equal or greater effective push level, limiting displacement. A viable kick takes priority; other PPKs stop after two pulls unless a kick becomes available sooner. At high remaining force and aggression/force bias, an optional saber throw can be attempted before the kick when its normal gates allow it. Absorb, lost sight, lethal throw defense, power restrictions, target changes and recovery still cancel or preempt the sequence. Long-range plain pulls also consider visibly escaping opponents moving away at least 80 units/s, without changing kick-range gates.
 
 Tracked full-force duels separately aggregate observed push/pull → pull → kick and push/pull → pull → throw → kick sequences, including jump preparation and opponent reactions. A recorded kick animation or confirmed flipkick against the opponent is required; a generic melee-damage event alone is not treated as a kick. Their contextual, source-weighted outcomes provide bounded additive PPK/PPTK preferences, not evidence that the combo caused all subsequent damage.

@@ -385,6 +385,84 @@ static inline int NewBotAI_PTKExposureBonus(int enemyHealth, int recentlyHit,
 	return bonus;
 }
 
+enum
+{
+	NEWBOTAI_EXCHANGE_PTK,
+	NEWBOTAI_EXCHANGE_PK,
+	NEWBOTAI_EXCHANGE_FLIPKICK,
+	NEWBOTAI_EXCHANGE_THROW,
+	NEWBOTAI_EXCHANGE_SWING
+};
+
+/* A conditional preference, never a change to the actual health or safety state. */
+static inline int NewBotAI_ExchangeProjectionBonus(int action, int ourTotal, int enemyHealth,
+	int enemyArmor, float range, int visible, int opening)
+{
+	int kickDamage = 0, saberDamage = 0, damage, lead, bonus;
+
+	if (!visible || !opening || enemyHealth <= 0 || !isfinite(range) || range < 0.0f)
+		return 0;
+	if (enemyArmor < 0)
+		enemyArmor = 0;
+	switch (action)
+	{
+	case NEWBOTAI_EXCHANGE_PTK:
+		if (range > 384.0f) return 0;
+		kickDamage = 20;
+		saberDamage = 20;
+		break;
+	case NEWBOTAI_EXCHANGE_PK:
+		if (range > 384.0f) return 0;
+		kickDamage = 20;
+		break;
+	case NEWBOTAI_EXCHANGE_FLIPKICK:
+		if (range > 120.0f) return 0;
+		kickDamage = 20;
+		break;
+	case NEWBOTAI_EXCHANGE_THROW:
+		if (range > 640.0f) return 0;
+		saberDamage = 20;
+		break;
+	case NEWBOTAI_EXCHANGE_SWING:
+		if (range > 120.0f) return 0;
+		saberDamage = 20;
+		break;
+	default:
+		return 0;
+	}
+	if (kickDamage > enemyHealth)
+		kickDamage = enemyHealth;
+	if (saberDamage > enemyHealth - kickDamage + enemyArmor)
+		saberDamage = enemyHealth - kickDamage + enemyArmor;
+	damage = kickDamage + saberDamage;
+	lead = ourTotal - enemyHealth - enemyArmor;
+	bonus = damage;
+	if (lead < 0 && lead + damage >= 0)
+		bonus += 20;
+	if (enemyHealth < 51)
+		bonus += 20;
+	if (action == NEWBOTAI_EXCHANGE_PTK)
+		bonus = bonus * (range <= 256.0f ? 3 : 2) / 4;
+	else if (action == NEWBOTAI_EXCHANGE_THROW)
+		bonus = bonus / (range <= 256.0f ? 2 : 4);
+	else if (action == NEWBOTAI_EXCHANGE_SWING)
+		bonus /= 3;
+	return bonus;
+}
+
+static inline int NewBotAI_PTKUrgentSpend(int force, int enemyHealth, int drainThreat,
+	int antiDrainBias, int opening, int stable)
+{
+	return force >= 26 && enemyHealth > 0 && opening && stable &&
+		(enemyHealth < 51 || (drainThreat && antiDrainBias > 0));
+}
+
+static inline int NewBotAI_PTKUrgentThrowWeight(int throwWeight, int pullWeight,
+	int force, int comboBudget, int urgent)
+{
+	return urgent && pullWeight > 0 && force < comboBudget ? 0 : throwWeight;
+}
+
 static inline int NewBotAI_LateJumpFlipkickWindow(int enemyAirborne, float enemyVerticalSpeed,
 	float closingSpeed, float distance, float heightDifference)
 {
