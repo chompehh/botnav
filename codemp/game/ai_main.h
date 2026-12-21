@@ -412,7 +412,14 @@ typedef struct bot_state_s
 	int					saberThrowWallUntil;
 	int					saberThrowLastVisibleTime;
 	int					saberThrowSeenEnemyHealth;
+	int					saberThrowSeenEnemyRawHealth;
 	int					saberThrowSeenEnemyForce;
+	int					saberThrowObservationTarget;
+	int					saberThrowObservationConnectTime;
+	int					saberThrowObservationTime;
+	qboolean			saberThrowObservationProtected;
+	qboolean			saberThrowObservationDrain;
+	qboolean			saberThrowObservationDraining;
 	int					saberThrowIsolationFor;
 	vec3_t				saberThrowIsolationPoint;
 	vec3_t				saberThrowIsolationOwner;
