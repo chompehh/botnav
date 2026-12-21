@@ -1677,7 +1677,7 @@ void G_ArcadeHandlePlayerDisconnect(int clientNum)
 	}
 }
 
-static void G_ArcadeSaveRunScore(void)
+static qboolean G_ArcadeSaveRunScore(void)
 {
 	int indices[MAX_CLIENTS];
 	int count = 0;
@@ -1695,7 +1695,7 @@ static void G_ArcadeSaveRunScore(void)
 		kills += level.arcadeTotalKills[i];
 	}
 	if (!count)
-		return;
+		return qfalse;
 	G_ArcadeRankPlayers(indices, count, level.arcadeScore);
 	for (i = 0; i < count; i++)
 	{
@@ -1726,6 +1726,7 @@ static void G_ArcadeSaveRunScore(void)
 		if (!saved)
 			trap->SendServerCommand(indices[i], "print \"^1Arcade: failed to save score.\n\"");
 	}
+	return saved;
 }
 
 static void G_ArcadeFinishRound(qboolean gameOver, qboolean arcadeComplete)
@@ -1769,13 +1770,13 @@ static void G_ArcadeFinishRound(qboolean gameOver, qboolean arcadeComplete)
 			const int elapsed = level.time - level.arcadeRoundStartTime;
 			const int armorResource = G_ArcadeGetArmorResource(ent);
 			timeBonus = G_ArcadeGetTimeBonus(elapsed);
-			healthBonus = ent->health * 5;
-			armorBonus = armorResource * 10;
+			healthBonus = G_ArcadeHealthBonus(ent->health);
+			armorBonus = G_ArcadeArmorBonus(armorResource);
 			killBonus = level.arcadeRoundKills[i] * 100;
 			if (ent->health > 98 && armorResource > 97)
 			{
 				flawlessVictory = qtrue;
-				flawlessBonus = 400 * level.arcadeLevel;
+				flawlessBonus = G_ArcadeFlawlessBonus(level.arcadeLevel);
 			}
 			roundScore = 1000 + healthBonus + armorBonus + timeBonus + killBonus + flawlessBonus;
 			level.arcadeLastRoundScore[i] = roundScore;
@@ -1799,13 +1800,24 @@ static void G_ArcadeFinishRound(qboolean gameOver, qboolean arcadeComplete)
 	else
 	{
 		int topScore = 0;
-		G_ArcadeSaveRunScore();
+		int previousTop = 0;
+		int runTop = 0;
+		qboolean queryFailed = qfalse;
+		qboolean saved;
+		G_GetArcadeTopScore(level.rawmapname, &previousTop, NULL, 0, &queryFailed);
+		for (i = 0; i < MAX_CLIENTS; i++)
+			if (level.arcadeParticipant[i] && G_ArcadeCanReceiveMessages(&g_entities[i]) &&
+				level.arcadeScore[i] > runTop)
+				runTop = level.arcadeScore[i];
+		saved = G_ArcadeSaveRunScore();
 		G_GetArcadeTopScore(level.rawmapname, &topScore, NULL, 0, NULL);
 		for (i = 0; i < MAX_CLIENTS; i++)
 		{
 			gentity_t *ent = &g_entities[i];
 			if (!level.arcadeParticipant[i] || !G_ArcadeCanReceiveMessages(ent))
 				continue;
+			if (G_ArcadeNewHighscore(saved, queryFailed, runTop, previousTop))
+				trap->SendServerCommand(i, "print \"^3New Highscore!\n\"");
 			G_ArcadeSendCenterMessage(ent,
 				arcadeComplete ? "^2ARCADE COMPLETE" : "^1GAME OVER",
 				arcadeComplete ? level.arcadeLastRoundScore[i] : level.arcadeScore[i],

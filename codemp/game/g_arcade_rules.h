@@ -7,6 +7,26 @@
 #define G_ARCADE_TEAM_NAMES_SIZE (MAX_CLIENTS * 16)
 #define G_ARCADE_TEAM_SCORES_SIZE (MAX_CLIENTS * 12)
 
+static inline int G_ArcadeHealthBonus(int health)
+{
+	return health * 15 / 2;
+}
+
+static inline int G_ArcadeArmorBonus(int armor)
+{
+	return armor * 30;
+}
+
+static inline int G_ArcadeFlawlessBonus(int level)
+{
+	return level * 600;
+}
+
+static inline int G_ArcadeNewHighscore(int saved, int queryFailed, int score, int previous)
+{
+	return saved && !queryFailed && score > previous;
+}
+
 static inline void G_ArcadeRankPlayers(int *indices, int count, const int *scores)
 {
 	int i;

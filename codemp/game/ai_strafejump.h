@@ -318,7 +318,7 @@ static inline int BotSFJ_TrackEntryAllows(float distance, float height,
 	int circleStart, float pickupRadius)
 {
 	return isfinite(distance) && distance >= 0.0f && isfinite(height) &&
-		fabsf(height) <= (circleStart ? 64.0f : 96.0f) &&
+		fabsf(height) <= 256.0f &&
 		distance <= (circleStart ? BOT_SFJ_TRACK_APPROACH_RADIUS : pickupRadius);
 }
 
@@ -3202,13 +3202,10 @@ static inline int BotSFJ_RouteWallRunInReach(const float *botOrigin, const bot_s
 		fabsf(botOrigin[2] - run->origin[2]) <= BOT_SFJ_WALLRUN_REACH_Z;
 }
 
-/* Second jump press is due after the human's wall time, never before the engine allows it. */
-static inline int BotSFJ_RouteWallRunJumpOffDue(int onWallMs, int jumpOffMs)
+static inline int BotSFJ_MaxWallRunJumpOffDue(int onWallMs, int legsTimer)
 {
-	if (jumpOffMs <= 0)
-		return 0;
-	return onWallMs >= (jumpOffMs > BOT_SFJ_WALLRUN_MIN_ON_WALL_MS ? jumpOffMs :
-		BOT_SFJ_WALLRUN_MIN_ON_WALL_MS);
+	return onWallMs >= BOT_SFJ_WALLRUN_MIN_ON_WALL_MS &&
+		legsTimer > 0 && legsTimer <= 150;
 }
 
 static inline int BotSFJ_ReplayRisingJump(const bot_sfj_replay_sample_t *samples, int i)
@@ -3267,7 +3264,8 @@ static inline int BotSFJ_ReplayScanWallRuns(const bot_sfj_replay_sample_t *sampl
 			{
 				onset = 1;
 				for (end = i; end + 1 < count && !(samples[end + 1].flags & BOT_SFJ_REPLAY_FLAG_GROUNDED) &&
-					samples[end + 1].speed <= 120.0f && samples[end + 1].timeMs - s->timeMs <= 1200; end++)
+					samples[end + 1].speed <= 120.0f &&
+					samples[end + 1].origin[2] >= s->origin[2] - 16.0f; end++)
 					;
 			}
 		}

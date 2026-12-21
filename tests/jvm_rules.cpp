@@ -11,6 +11,18 @@
 
 BOOST_AUTO_TEST_SUITE(jvm_rules)
 
+BOOST_AUTO_TEST_CASE(arcade_resource_and_flawless_bonuses)
+{
+	BOOST_CHECK_EQUAL(G_ArcadeHealthBonus(99), 742);
+	BOOST_CHECK_EQUAL(G_ArcadeHealthBonus(100), 750);
+	BOOST_CHECK_EQUAL(G_ArcadeArmorBonus(100), 3000);
+	BOOST_CHECK_EQUAL(G_ArcadeFlawlessBonus(3), 1800);
+	BOOST_CHECK(G_ArcadeNewHighscore(1, 0, 101, 100));
+	BOOST_CHECK(!G_ArcadeNewHighscore(1, 0, 100, 100));
+	BOOST_CHECK(!G_ArcadeNewHighscore(0, 0, 101, 100));
+	BOOST_CHECK(!G_ArcadeNewHighscore(1, 1, 101, 100));
+}
+
 static std::string ArcadeSQL(const std::string &marker)
 {
 	std::ifstream file(BOTNAV_SOURCE_DIR "/codemp/game/g_account.c");

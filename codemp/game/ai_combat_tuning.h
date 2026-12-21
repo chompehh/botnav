@@ -3485,6 +3485,34 @@ static inline int NewBotAI_PPKCastConfirmed(int oldCooldown, int cooldown,
 	return cooldown > oldCooldown && (pull ? pullCooldown == cooldown : pullCooldown == 0);
 }
 
+static inline int NewBotAI_PPKContinueAntiDrain(int antiDrain, int pulls,
+	float distance, int force, int pullCost)
+{
+	return antiDrain && pulls >= 1 && pulls < 6 && isfinite(distance) &&
+		distance > 220.0f && pullCost > 0 && force >= pullCost;
+}
+
+static inline int NewBotAI_PPKFinishForKick(int pulls, float distance, float closing,
+	float kickRange, float stunRange)
+{
+	return pulls >= 1 && isfinite(distance) && isfinite(closing) &&
+		(distance <= kickRange || (pulls >= 2 && distance <= stunRange && closing > 0.0f));
+}
+
+static inline int NewBotAI_PPKFinalPush(int antiDrain, int pulls, float distance,
+	int grounded, int canCounter, int defenseLevel, int pushLevel)
+{
+	return antiDrain && pulls >= 2 && isfinite(distance) && distance > 0.0f &&
+		distance <= 220.0f && grounded && canCounter && pushLevel > 0 &&
+		defenseLevel >= pushLevel;
+}
+
+static inline int NewBotAI_PPKPullInRange(float distance, int powerLevel)
+{
+	return isfinite(distance) && distance >= 0.0f && powerLevel >= 1 && powerLevel <= 3 &&
+		distance < (powerLevel == 1 ? 512.0f : 1024.0f);
+}
+
 static inline int NewBotAI_PPKThrownKickAllowed(int stage, int targetMatches, int deadline, int now)
 {
 	return stage == 5 && targetMatches && deadline >= now;
@@ -4317,10 +4345,27 @@ static inline float NewBotAI_SaberThrowAimDrop(float range)
 	return drop > 32.0f ? 32.0f : drop;
 }
 
-static inline float NewBotAI_SaberThrowLaunchPitch(float pitch, float targetPitch,
-	int airborne, int recentKick)
+static inline float NewBotAI_SaberThrowLaunchPitch(float targetPitch)
 {
-	return airborne || recentKick ? targetPitch : pitch;
+	float launch = targetPitch - 15.0f;
+	return launch < -89.0f ? -89.0f : launch;
+}
+
+static inline int NewBotAI_AntiDrainPushInRange(float distance, int powerLevel)
+{
+	float maximum;
+
+	if (!isfinite(distance) || powerLevel < 1 || powerLevel > 3)
+		return 0;
+	maximum = powerLevel == 1 ? 512.0f : 1024.0f;
+	return distance >= maximum - 100.0f && distance < maximum;
+}
+
+static inline int NewBotAI_EscapingPullWeight(float distance, int powerLevel, float radialSpeed)
+{
+	return isfinite(distance) && isfinite(radialSpeed) && powerLevel >= 2 &&
+		powerLevel <= 3 && distance > 640.0f && distance < 1024.0f &&
+		radialSpeed >= 80.0f ? 60 : 0;
 }
 
 static inline int NewBotAI_CounterThrowAllowed(float skill, int totalHealth, int mistake)
