@@ -1230,6 +1230,14 @@ static inline int BotSFJ_UpdatePursuitLatch(int latched, float distance, float p
 		BOT_SFJ_PURSUIT_START_DISTANCE, BOT_SFJ_PURSUIT_STOP_DISTANCE);
 }
 
+static inline int BotSFJ_HoldLostSightPursuit(int latched, int chasing, int visible,
+	int observationAgeMs, float distance, float stopDistance)
+{
+	return latched && chasing && !visible && observationAgeMs >= 0 &&
+		observationAgeMs <= 2000 && isfinite(distance) && isfinite(stopDistance) &&
+		distance > stopDistance;
+}
+
 /* Pursuit start distance from bot_minstrafe and disposition. Positive
  * aggression shortens it; negative aggression lengthens it up to 1.5x. */
 static inline float BotSFJ_PursuitStartDistance(float minStrafe, float aggression, int advantage)

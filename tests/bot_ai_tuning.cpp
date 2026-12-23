@@ -1482,6 +1482,10 @@ BOOST_AUTO_TEST_CASE( strafejump_pursuit_uses_start_stop_hysteresis )
 	BOOST_CHECK( BotSFJ_UpdatePursuitLatch( 1, 548.0f, 540.0f, 200 ) );
 	BOOST_CHECK( !BotSFJ_UpdatePursuitLatch( 1, 550.0f, 548.0f, 200 ) );
 	BOOST_CHECK( !BotSFJ_UpdatePursuitLatch( 1, 380.0f, 360.0f, 200 ) );
+	BOOST_CHECK( BotSFJ_HoldLostSightPursuit(1, 1, 0, 2000, 300.0f, 100.0f) );
+	BOOST_CHECK( !BotSFJ_HoldLostSightPursuit(1, 1, 0, 2001, 300.0f, 100.0f) );
+	BOOST_CHECK( !BotSFJ_HoldLostSightPursuit(1, 1, 1, 100, 300.0f, 100.0f) );
+	BOOST_CHECK( !BotSFJ_HoldLostSightPursuit(1, 1, 0, 100, 100.0f, 100.0f) );
 }
 
 BOOST_AUTO_TEST_CASE( strafejump_pursuit_start_distance_is_configurable )
@@ -3440,7 +3444,8 @@ BOOST_AUTO_TEST_CASE( saber_throw_waits_for_clearance_and_bounds_reacquisition )
 BOOST_AUTO_TEST_CASE( wall_throw_and_corner_reacquisition_are_bounded )
 {
 	BOOST_CHECK( NewBotAI_SaberThrowParallelWall( 32.0f, 0.1f ) );
-	BOOST_CHECK( !NewBotAI_SaberThrowParallelWall( 49.0f, 0.1f ) );
+	BOOST_CHECK( NewBotAI_SaberThrowParallelWall( 96.0f, 0.1f ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowParallelWall( 96.1f, 0.1f ) );
 	BOOST_CHECK( !NewBotAI_SaberThrowParallelWall( 32.0f, 0.5f ) );
 	BOOST_CHECK( NewBotAI_SaberThrowCornerReacquire( 0, 3000, 1000, 3, 0, 0, 40 ) );
 	BOOST_CHECK( !NewBotAI_SaberThrowCornerReacquire( 0, 3001, 1000, 3, 0, 0, 40 ) );
@@ -8098,12 +8103,54 @@ BOOST_AUTO_TEST_CASE( drain_cone_prioritizes_enemies_and_urgent_recovery )
 
 BOOST_AUTO_TEST_CASE( lost_sight_chase_is_weighted_by_aggression_and_advantage )
 {
+	BOOST_CHECK( NewBotAI_ImmediateLostSightChase(0.1f, 1, 1, 0, 500) );
+	BOOST_CHECK( NewBotAI_ImmediateLostSightChase(0.1f, 1, 0, 1, 0) );
+	BOOST_CHECK( !NewBotAI_ImmediateLostSightChase(0.0f, 1, 1, 1, 0) );
+	BOOST_CHECK( !NewBotAI_ImmediateLostSightChase(0.1f, 0, 1, 1, 0) );
+	BOOST_CHECK( !NewBotAI_ImmediateLostSightChase(0.1f, 1, 0, 0, 0) );
+	BOOST_CHECK( !NewBotAI_ImmediateLostSightChase(0.1f, 1, 1, 0, 501) );
 	BOOST_CHECK_EQUAL( NewBotAI_LostSightChoice(0.0f, 0, 1, 39), NEWBOTAI_LOST_SIGHT_CHASE );
 	BOOST_CHECK_EQUAL( NewBotAI_LostSightChoice(0.0f, 0, 1, 40), NEWBOTAI_LOST_SIGHT_WAIT );
 	BOOST_CHECK_EQUAL( NewBotAI_LostSightChoice(0.0f, 0, 1, 99), NEWBOTAI_LOST_SIGHT_ROAM );
 	BOOST_CHECK_EQUAL( NewBotAI_LostSightChoice(0.0f, 0, 0, 40), NEWBOTAI_LOST_SIGHT_ROAM );
 	BOOST_CHECK_EQUAL( NewBotAI_LostSightChoice(1.0f, 1, 1, 79), NEWBOTAI_LOST_SIGHT_CHASE );
 	BOOST_CHECK_EQUAL( NewBotAI_LostSightChoice(-1.0f, 0, 1, 20), NEWBOTAI_LOST_SIGHT_WAIT );
+}
+
+BOOST_AUTO_TEST_CASE( lightning_response_requires_damage_and_a_viable_charge )
+{
+	BOOST_CHECK( NewBotAI_LightningDamageCharge(0.1f, 51, 899.0f, 1) );
+	BOOST_CHECK( !NewBotAI_LightningDamageCharge(0.1f, 51, 900.0f, 1) );
+	BOOST_CHECK( !NewBotAI_LightningDamageCharge(0.1f, 50, 899.0f, 1) );
+	BOOST_CHECK( !NewBotAI_LightningDamageCharge(0.0f, 51, 899.0f, 1) );
+	BOOST_CHECK( !NewBotAI_LightningDamageCharge(0.1f, 51, 899.0f, 0) );
+	BOOST_CHECK( NewBotAI_AvoidLightningTrade(1, 1, 80, 100, 50, 50) );
+	BOOST_CHECK( NewBotAI_AvoidLightningTrade(1, 1, 100, 100, 49, 50) );
+	BOOST_CHECK( !NewBotAI_AvoidLightningTrade(0, 1, 80, 100, 50, 50) );
+	BOOST_CHECK( !NewBotAI_AvoidLightningTrade(1, 0, 80, 100, 50, 50) );
+	BOOST_CHECK( !NewBotAI_AvoidLightningTrade(1, 1, 100, 100, 50, 50) );
+}
+
+BOOST_AUTO_TEST_CASE( anti_drain_throw_hold_requires_safe_advance )
+{
+	BOOST_CHECK( NewBotAI_SaberThrowAdvanceToLastSeen(33.0f) );
+	BOOST_CHECK( NewBotAI_SaberThrowAdvanceToLastSeen(500.0f) );
+	BOOST_CHECK( !NewBotAI_SaberThrowAdvanceToLastSeen(32.0f) );
+	BOOST_CHECK( NewBotAI_ThrowAntiDrainAdvanceHold(3, 3000, 0, 1, 1, 300.0f, 100.0f) );
+	BOOST_CHECK( !NewBotAI_ThrowAntiDrainAdvanceHold(3, 3000, 1, 1, 1, 300.0f, 100.0f) );
+	BOOST_CHECK( !NewBotAI_ThrowAntiDrainAdvanceHold(3, 3000, 0, 0, 1, 300.0f, 100.0f) );
+	BOOST_CHECK( !NewBotAI_ThrowAntiDrainAdvanceHold(3, 3000, 0, 1, 1, 300.0f, 40.0f) );
+	BOOST_CHECK( !NewBotAI_ThrowAntiDrainAdvanceHold(3, 5200, 0, 1, 1, 300.0f, 100.0f) );
+}
+
+BOOST_AUTO_TEST_CASE( lightning_drain_transition_keeps_approach_while_releasing_lightning )
+{
+	BOOST_CHECK_EQUAL( NewBotAI_LightningDrainMovement(0, 1, 1, 0, 800.0f, 512.0f), 1 );
+	BOOST_CHECK_EQUAL( NewBotAI_LightningDrainMovement(0, 1, 0, 1, 800.0f, 512.0f), 1 );
+	BOOST_CHECK_EQUAL( NewBotAI_LightningDrainMovement(0, 1, 0, 0, 800.0f, 512.0f), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_LightningDrainMovement(0, 0, 1, 0, 800.0f, 512.0f), 0 );
+	BOOST_CHECK_EQUAL( NewBotAI_LightningDrainMovement(0, 1, 1, 0, 300.0f, 512.0f), 2 );
+	BOOST_CHECK_EQUAL( NewBotAI_LightningDrainMovement(1, 0, 0, 1, 800.0f, 512.0f), 1 );
 }
 
 BOOST_AUTO_TEST_CASE( saber_throw_guard_break_leads_contact_by_at_least_100ms )
@@ -8129,6 +8176,15 @@ BOOST_AUTO_TEST_CASE( saber_throw_guard_break_leads_contact_by_at_least_100ms )
 	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( contact, -1, 1 ) );
 	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( 500.0f, 50, 1 ) );
 	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue( contact, 50, 0 ) );
+	BOOST_CHECK( NewBotAI_SaberThrowBreakRange( 900.0f, 3 ) );
+	BOOST_CHECK( NewBotAI_SaberThrowBreakRange( 1023.0f, 2 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakRange( 1024.0f, 3 ) );
+	BOOST_CHECK( NewBotAI_SaberThrowBreakRange( 511.0f, 1 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakRange( 512.0f, 1 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakRange( 900.0f, 0 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakRange( 900.0f, 4 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakRange( 95.0f, 3 ) );
+	BOOST_CHECK( !NewBotAI_SaberThrowBreakRange( NAN, 3 ) );
 
 	BOOST_CHECK_CLOSE( NewBotAI_SaberThrowContactMs(position, fast), 75.0f, 0.01f );
 	BOOST_CHECK( !NewBotAI_SaberThrowBreakDue(

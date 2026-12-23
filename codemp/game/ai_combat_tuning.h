@@ -1596,6 +1596,34 @@ enum
 	NEWBOTAI_LOST_SIGHT_ROAM
 };
 
+static inline int NewBotAI_ImmediateLostSightChase(float aggression, int advantage,
+	int lowHealth, int drainlocked, int observationAgeMs)
+{
+	return isfinite(aggression) && aggression > 0.0f && advantage &&
+		(lowHealth || drainlocked) && observationAgeMs >= 0 && observationAgeMs <= 500;
+}
+
+static inline int NewBotAI_LightningDamageCharge(float aggression, int health, float distance,
+	int drainReady)
+{
+	return isfinite(aggression) && aggression > 0.0f && health > 50 &&
+		isfinite(distance) && distance >= 0.0f && distance < 900.0f && drainReady;
+}
+
+static inline int NewBotAI_LightningDrainMovement(int needsHealth, int wantsResponse,
+	int activeLightning, int drainReady, float distance, float drainRange)
+{
+	return NewBotAI_RecoveryDrainMovement(needsHealth || wantsResponse,
+		drainReady || (wantsResponse && activeLightning), distance, drainRange);
+}
+
+static inline int NewBotAI_AvoidLightningTrade(int observed, int enemyLightning,
+	int ourHealthArmor, int enemyHealthArmor, int ourForce, int enemyForce)
+{
+	return observed && enemyLightning &&
+		(ourHealthArmor < enemyHealthArmor || ourForce < enemyForce);
+}
+
 static inline int NewBotAI_LostSightChoice(float aggression, int advantage, int allowWait, int roll)
 {
 	int chase;
@@ -4332,7 +4360,7 @@ static inline int NewBotAI_SaberThrowLaunchReady(int now, int clearSince)
 static inline int NewBotAI_SaberThrowParallelWall(float distance, float normalDot)
 {
 	return isfinite(distance) && isfinite(normalDot) &&
-		distance >= 0.0f && distance <= 48.0f && fabsf(normalDot) <= 0.35f;
+		distance >= 0.0f && distance <= 96.0f && fabsf(normalDot) <= 0.35f;
 }
 
 static inline int NewBotAI_SaberThrowCanReacquire(int visible, int now, int lastVisible,
@@ -4499,6 +4527,11 @@ static inline float NewBotAI_SaberThrowTravelCenter(const float *initial, const 
 	center[1] = initial[1] + direction[1] * progress;
 	center[2] = initial[2];
 	return progress;
+}
+
+static inline int NewBotAI_SaberThrowAdvanceToLastSeen(float distance)
+{
+	return isfinite(distance) && distance > 32.0f;
 }
 
 static inline void NewBotAI_SaberThrowLineWaypoint(const float *center, const float *saber,
@@ -4675,6 +4708,13 @@ static inline int NewBotAI_SaberThrowBreakDue(float contactMs, int commandMsec,
 		contactMs >= minimum && contactMs <= minimum + 200.0f;
 }
 
+static inline int NewBotAI_SaberThrowBreakRange(float distance, int powerLevel)
+{
+	return isfinite(distance) && distance >= 96.0f &&
+		powerLevel > 0 && powerLevel <= 3 &&
+		distance < (powerLevel == 1 ? 512.0f : 1024.0f);
+}
+
 // Dueltracks throw_start/throw_end pairs: humans held a median 990ms (p90 2930ms) and hit
 // 59.7%; long human throws (1.5s+) still hit 54-56%. Bots held a median 759ms (p90 1075ms)
 // partly because a stale start time from a previous throw recalled the next one at once.
@@ -4720,6 +4760,14 @@ static inline int NewBotAI_ThrowDrainProgressHold(int level, int held, int safet
 {
 	return level >= 2 && held >= 0 && held < 5200 && !safety &&
 		drainThreat && visible && recentProgress;
+}
+
+static inline int NewBotAI_ThrowAntiDrainAdvanceHold(int level, int held, int safety,
+	int visible, int drainableThreat, float distance, float closingSpeed)
+{
+	return level >= 2 && held >= 0 && held < 5200 && !safety && visible &&
+		drainableThreat && isfinite(distance) && distance > 90.0f && distance <= 512.0f &&
+		isfinite(closingSpeed) && closingSpeed > 40.0f;
 }
 
 static inline int NewBotAI_SafePullAgainstThrow(float skill, int enemyFlight,
