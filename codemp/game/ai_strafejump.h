@@ -881,6 +881,12 @@ static inline int BotSFJ_BackwardRouteEscape(int retreat, int enabled)
 	return retreat && enabled;
 }
 
+static inline int BotSFJ_LightRecoveryRoutePriority(int recoveryTargetMatches,
+	int retreating, int objective, int danger)
+{
+	return recoveryTargetMatches && retreating && !objective && !danger;
+}
+
 /* Multi-source Dijkstra: seeds are safe approaches, edges are safe connectors.
  * A negative cost means unreachable; first[] keeps the acquisition route. */
 static inline void BotSFJ_RoutePathsDirected(int count, const float *edges,

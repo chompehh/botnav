@@ -396,8 +396,32 @@ static inline int NewBotAI_PTKThrowPriority(int throwWeight, int pullWeight,
 		return throwWeight;
 	if (ptkWeight > 100)
 		ptkWeight = 100;
-	priority = pullWeight + ptkWeight / 2 + (recentCombo ? 25 : 0);
+	priority = pullWeight + ptkWeight + 40 + (recentCombo ? 25 : 0);
 	return throwWeight > priority ? throwWeight : priority;
+}
+
+static inline int NewBotAI_LightPullkickPriority(int weight, int available, float bias)
+{
+	if (weight <= 0 || !available)
+		return weight;
+	if (bias < -100.0f) bias = -100.0f;
+	if (bias > 100.0f) bias = 100.0f;
+	return weight + (int)(80.0f * (1.0f + bias / 100.0f));
+}
+
+static inline int NewBotAI_PreferredPTKReady(int throwWeight, int pullWeight,
+	int ptkWeight, float bias, int launchLegal)
+{
+	return bias >= 50.0f && throwWeight > 0 && pullWeight > 0 &&
+		ptkWeight > 0 && launchLegal;
+}
+
+static inline int NewBotAI_ClosePullBlocked(float distance, float kickRange,
+	int flipkickAvailable, int ptkSetup, int pendingThrowPull)
+{
+	if (distance < 50.0f && !pendingThrowPull && !ptkSetup)
+		return 1;
+	return !pendingThrowPull && !ptkSetup && flipkickAvailable && distance <= kickRange;
 }
 
 static inline int NewBotAI_ThrowBreakPreferPull(int enemyHealth, float outwardSpeed,
@@ -469,7 +493,7 @@ static inline int NewBotAI_ConserveThrowForce(int ourForce, int enemyForce,
 	if (forceDifference < 0)
 		forceDifference = -forceDifference;
 	return forceDifference <= 10 && healthLead < 20 && !absorbActive &&
-		!enemyKnockedDown && !(ptkAvailable && ptkWeight >= 80) && !antiDrainDump;
+		!enemyKnockedDown && !(ptkAvailable && ptkWeight > 0) && !antiDrainDump;
 }
 
 static inline int NewBotAI_PTKExposureBonus(int enemyHealth, int recentlyHit,
@@ -687,12 +711,10 @@ static inline float NewBotAI_SaberDuelAggressionScale(float skill)
 
 static inline int NewBotAI_SaberSkillFanBias(float skill, int configured)
 {
-	int scale;
+	(void)skill;
 	if (configured < 0) configured = 0;
 	if (configured > 100) configured = 100;
-	if (skill < 8.0f) return configured;
-	scale = skill >= 10.0f ? 3 : (int)skill - 7;
-	return (configured * (3 - scale) + 50 * scale) / 3;
+	return configured;
 }
 
 static inline int NewBotAI_ResourceTradeWeight(int base, newbotai_resource_trade_t action,
@@ -3804,13 +3826,15 @@ static inline int NewBotAI_DuelPreparationReady(int elapsed, float yawError, flo
 	return elapsed >= 100 && fabsf(yawError) < 5.0f && fabsf(pitchError) < 5.0f;
 }
 
-static inline int NewBotAI_PPKChance(float aggression, float pkBias, float ptkBias,
-	int antiDrain, int finisher)
+static inline int NewBotAI_PPKChance(float pkBias, int antiDrain, int finisher)
 {
-	int chance = 5 + (int)(aggression * 12.0f) + (int)(pkBias * 0.3f) +
-		(int)(ptkBias * 0.15f) + antiDrain / 4 + (finisher ? 20 : 0);
+	int chance;
+	if (!antiDrain && !finisher) return 0;
+	if (pkBias < 0.0f) pkBias = 0.0f;
+	if (pkBias > 100.0f) pkBias = 100.0f;
+	chance = 5 + (int)(pkBias * 0.2f) + (antiDrain ? 5 : 0) + (finisher ? 10 : 0);
 	if (chance < 0) return 0;
-	if (chance > 85) return 85;
+	if (chance > 45) return 45;
 	return chance;
 }
 

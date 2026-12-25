@@ -357,11 +357,47 @@ BOOST_AUTO_TEST_CASE( ppk_requires_confirmed_casts_and_weights_context )
 	BOOST_CHECK(!NewBotAI_PPKThrownKickAllowed(4, 1, 2000, 1000));
 	BOOST_CHECK(!NewBotAI_PPKThrownKickAllowed(5, 0, 2000, 1000));
 	BOOST_CHECK(!NewBotAI_PPKThrownKickAllowed(5, 1, 1999, 2000));
-	BOOST_CHECK_GT(NewBotAI_PPKChance(0.5f, 0, 0, 0, 0),
-		NewBotAI_PPKChance(0, 0, 0, 0, 0));
-	BOOST_CHECK_GT(NewBotAI_PPKChance(0, 50, 50, 60, 1),
-		NewBotAI_PPKChance(0, 0, 0, 0, 0));
-	BOOST_CHECK_EQUAL(NewBotAI_PPKChance(1, 100, 100, 100, 1), 85);
+	BOOST_CHECK_EQUAL(NewBotAI_PPKChance(100, 0, 0), 0);
+	BOOST_CHECK_GT(NewBotAI_PPKChance(50, 1, 0), NewBotAI_PPKChance(0, 1, 0));
+	BOOST_CHECK_GT(NewBotAI_PPKChance(0, 0, 1), NewBotAI_PPKChance(0, 0, 0));
+	BOOST_CHECK_EQUAL(NewBotAI_PPKChance(100, 1, 1), 40);
+	BOOST_CHECK_EQUAL(NewBotAI_PPKChance(200, 1, 1), 40);
+}
+
+BOOST_AUTO_TEST_CASE( light_pullkick_priority_preserves_unavailable_actions )
+{
+	int scores[] = {50, 20, 75, 65, 0, 25};
+
+	BOOST_CHECK_EQUAL(NewBotAI_LightPullkickPriority(0, 1, 0), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_LightPullkickPriority(20, 0, 0), 20);
+	BOOST_CHECK_EQUAL(NewBotAI_LightPullkickPriority(20, 1, -100), 20);
+	BOOST_CHECK_EQUAL(NewBotAI_LightPullkickPriority(20, 1, 0), 100);
+	BOOST_CHECK_EQUAL(NewBotAI_LightPullkickPriority(20, 1, 100), 180);
+	scores[1] = NewBotAI_LightPullkickPriority(scores[1], 1, 0);
+	scores[5] = NewBotAI_LightPullkickPriority(scores[5], 1, 0);
+	for (int roll = 0; roll < 1000000; roll += 1000)
+	{
+		const int choice = NewBotAI_WeightedChoice(scores, 6, 10, roll);
+		BOOST_CHECK(choice == 1 || choice == 5);
+	}
+}
+
+BOOST_AUTO_TEST_CASE( preferred_ptk_requires_a_legal_throw_and_pull_not_other_biases )
+{
+	BOOST_CHECK(NewBotAI_PreferredPTKReady(40, 80, 100, 100, 1));
+	BOOST_CHECK(NewBotAI_PreferredPTKReady(1, 1, 1, 50, 1));
+	BOOST_CHECK(!NewBotAI_PreferredPTKReady(40, 80, 100, 0, 1));
+	BOOST_CHECK(!NewBotAI_PreferredPTKReady(0, 80, 100, 100, 1));
+	BOOST_CHECK(!NewBotAI_PreferredPTKReady(40, 0, 100, 100, 1));
+	BOOST_CHECK(!NewBotAI_PreferredPTKReady(40, 80, 0, 100, 1));
+	BOOST_CHECK(!NewBotAI_PreferredPTKReady(40, 80, 100, 100, 0));
+	BOOST_CHECK(NewBotAI_ClosePullBlocked(100, 135, 1, 0, 0));
+	BOOST_CHECK(!NewBotAI_ClosePullBlocked(100, 135, 1, 1, 0));
+	BOOST_CHECK(!NewBotAI_ClosePullBlocked(100, 135, 1, 0, 1));
+	BOOST_CHECK(NewBotAI_ClosePullBlocked(49, 135, 1, 0, 0));
+	BOOST_CHECK(!NewBotAI_ClosePullBlocked(49, 135, 1, 1, 0));
+	BOOST_CHECK(!NewBotAI_ClosePullBlocked(49, 135, 1, 0, 1));
+	BOOST_CHECK(!NewBotAI_ClosePullBlocked(136, 135, 1, 0, 0));
 }
 
 BOOST_AUTO_TEST_CASE( duel_opening_randomness_tracks_aggression )
@@ -446,8 +482,8 @@ BOOST_AUTO_TEST_CASE( ptk_bias_opens_guarded_windows_and_extends_stun_kick_timin
 
 BOOST_AUTO_TEST_CASE( saber_throw_conserves_narrow_force_leads_without_an_opening )
 {
-	BOOST_CHECK(NewBotAI_ConserveThrowForce(55, 50, 0, 0, 0, 79, 1, 0));
-	BOOST_CHECK(NewBotAI_ConserveThrowForce(50, 55, 0, 0, 0, 79, 1, 0));
+	BOOST_CHECK(NewBotAI_ConserveThrowForce(55, 50, 0, 0, 0, 0, 1, 0));
+	BOOST_CHECK(!NewBotAI_ConserveThrowForce(50, 55, 0, 0, 0, 1, 1, 0));
 	BOOST_CHECK(!NewBotAI_ConserveThrowForce(61, 50, 0, 0, 0, 79, 1, 0));
 	BOOST_CHECK(!NewBotAI_ConserveThrowForce(55, 50, 20, 0, 0, 79, 1, 0));
 	BOOST_CHECK(!NewBotAI_ConserveThrowForce(55, 50, 0, 1, 0, 79, 1, 0));
@@ -466,6 +502,8 @@ BOOST_AUTO_TEST_CASE( throw_combo_waits_for_launch_and_saber_approach )
 	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(1200, 1000, 2400, 1, 1000, 1, 350, 220),
 		NEWBOTAI_THROW_COMBO_FIRE);
 	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(1050, 1000, 2400, 1, 1000, 1, 200, 300),
+		NEWBOTAI_THROW_COMBO_FIRE);
+	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(1050, 1000, 2400, 1, 1000, 1, 80, 300),
 		NEWBOTAI_THROW_COMBO_FIRE);
 	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(1200, 1000, 2400, 0, 1000, 1, 200, 200),
 		NEWBOTAI_THROW_COMBO_CANCEL);
@@ -494,9 +532,9 @@ BOOST_AUTO_TEST_CASE( ptk_throw_priority_does_not_turn_plain_pk_into_ptk )
 {
 	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(0, 100, 80, 0, 1), 0);
 	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(0, 0, 80, 1, 0), 0);
-	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(0, 100, 80, 1, 0), 140);
-	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(0, 100, 80, 1, 1), 165);
-	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(200, 100, 80, 1, 0), 200);
+	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(0, 100, 80, 1, 0), 220);
+	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(0, 100, 80, 1, 1), 245);
+	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(250, 100, 80, 1, 0), 250);
 	BOOST_CHECK(NewBotAI_ThrowBreakPreferPull(50, -100.0f, 1, -1.0f));
 	BOOST_CHECK(!NewBotAI_ThrowBreakPreferPull(51, -100.0f, 1, -1.0f));
 	BOOST_CHECK(NewBotAI_ThrowBreakPreferPull(100, 41.0f, 1, -1.0f));
@@ -4754,14 +4792,14 @@ BOOST_AUTO_TEST_CASE( high_skill_resource_trade_weights_preserve_gates_and_prefe
 	BOOST_CHECK_CLOSE(NewBotAI_ForceChoiceBiasScale(10), 0.4f, 0.01f);
 }
 
-BOOST_AUTO_TEST_CASE( high_skill_saber_preferences_reduce_bias_without_changing_low_levels )
+BOOST_AUTO_TEST_CASE( saber_preferences_respect_zero_and_full_bias_at_every_skill )
 {
 	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(7, 0), 0);
 	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(7, 100), 100);
-	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(8, 0), 16);
-	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(9, 0), 33);
-	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(10, 0), 50);
-	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(10, 100), 50);
+	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(8, 0), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(9, 0), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(10, 0), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_SaberSkillFanBias(10, 100), 100);
 	BOOST_CHECK_CLOSE(NewBotAI_SaberDuelAggressionScale(7), 1.0f, 0.01f);
 	BOOST_CHECK_CLOSE(NewBotAI_SaberDuelAggressionScale(8), 0.75f, 0.01f);
 	BOOST_CHECK_CLOSE(NewBotAI_SaberDuelAggressionScale(10), 0.25f, 0.01f);
@@ -7683,6 +7721,11 @@ BOOST_AUTO_TEST_CASE( nearby_combat_prevents_route_restarts_but_finishes_airborn
 		BotNav_DuelRouteCombatTravel(1, 1), 0, 0));
 	BOOST_CHECK(!BotNav_RouteCombatPriority(1, 1, 256, 4096,
 		BotNav_DuelRouteCombatTravel(0, 1), 0, 0));
+	BOOST_CHECK(BotSFJ_LightRecoveryRoutePriority(1, 1, 0, 0));
+	BOOST_CHECK(!BotSFJ_LightRecoveryRoutePriority(0, 1, 0, 0));
+	BOOST_CHECK(!BotSFJ_LightRecoveryRoutePriority(1, 0, 0, 0));
+	BOOST_CHECK(!BotSFJ_LightRecoveryRoutePriority(1, 1, 1, 0));
+	BOOST_CHECK(!BotSFJ_LightRecoveryRoutePriority(1, 1, 0, 1));
 }
 
 BOOST_AUTO_TEST_CASE( flag_threats_override_carrier_travel_only_near_the_flag )
