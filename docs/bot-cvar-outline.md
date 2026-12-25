@@ -2,6 +2,12 @@
 
 This document describes all cvars added for the NewBotAI system and how they relate to one another.
 
+## Console inspection
+
+Run `botcvars` from the server console or through RCON to print the current registered bot
+behavior, difficulty, and related Force/duel cvars. Values are read at command time, so this
+is useful for checking the active settings after executing a config or test preset.
+
 ## Core Enable
 
 | Cvar | Default | Description |

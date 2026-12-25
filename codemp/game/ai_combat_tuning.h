@@ -373,6 +373,35 @@ static inline int NewBotAI_PTKExposedOpportunity(int enemyHealth, int recentlyHi
 		attacking || antiDrain || aggressionWeight >= 50;
 }
 
+static inline int NewBotAI_PTKAllowsGuardedOpportunity(float distance,
+	int enemyCanCounter, int ptkBias)
+{
+	return enemyCanCounter && isfinite(distance) && distance >= 220.0f &&
+		distance <= 384.0f && ptkBias >= 50;
+}
+
+static inline float NewBotAI_PTKStunKickRange(float baseRange, int ptkWeight)
+{
+	if (!isfinite(baseRange) || baseRange < 0.0f)
+		return 0.0f;
+	if (ptkWeight < 0)
+		ptkWeight = 0;
+	if (ptkWeight > 96)
+		ptkWeight = 96;
+	return baseRange + ptkWeight / 3.0f;
+}
+
+static inline int NewBotAI_ConserveThrowForce(int ourForce, int enemyForce,
+	int healthLead, int absorbActive, int enemyKnockedDown, int ptkWeight,
+	int antiDrainDump)
+{
+	int forceDifference = ourForce - enemyForce;
+	if (forceDifference < 0)
+		forceDifference = -forceDifference;
+	return forceDifference <= 10 && healthLead < 20 && !absorbActive &&
+		!enemyKnockedDown && ptkWeight < 80 && !antiDrainDump;
+}
+
 static inline int NewBotAI_PTKExposureBonus(int enemyHealth, int recentlyHit,
 	int knockedDown, int brokenDefense, int attacking, int antiDrain)
 {
@@ -772,6 +801,12 @@ static inline float BotCombat_WeaponScore(int skill, float dps, float effectiven
 	return score;
 }
 
+static inline int BotCombat_LongRangeWeaponPreferred(int hasRangedWeapon,
+	int closeRangeWeapon, float distance)
+{
+	return hasRangedWeapon && !closeRangeWeapon && distance >= 600.0f;
+}
+
 static inline int BotCombat_PickupPriority(int needsRanged, int weaponPickup,
 	int ammoPickup, int replenishesOwned)
 {
@@ -780,6 +815,22 @@ static inline int BotCombat_PickupPriority(int needsRanged, int weaponPickup,
 	if (weaponPickup)
 		return 100;
 	return ammoPickup && replenishesOwned ? 120 : 0;
+}
+
+static inline int BotCombat_UsefulPickupPriority(int healthNeeded, int armorNeeded,
+	int weaponNeeded, int ammoNeeded, int holdableNeeded, int powerupNeeded)
+{
+	if (healthNeeded)
+		return 50;
+	if (armorNeeded)
+		return 45;
+	if (weaponNeeded)
+		return 35;
+	if (ammoNeeded)
+		return 30;
+	if (holdableNeeded)
+		return 20;
+	return powerupNeeded ? 15 : 0;
 }
 
 static inline int BotCombat_RefreshIdleFooting(int idle, int defensive, int recovering,

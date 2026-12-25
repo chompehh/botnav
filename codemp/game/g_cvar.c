@@ -714,3 +714,54 @@ void G_UpdateCvars( void ) {
 		}
 	}
 }
+
+void G_PrintBotBehaviorCvars(void)
+{
+	size_t i;
+	size_t j;
+	int printed = 0;
+	qboolean duplicate;
+	const cvarTable_t *cv;
+	char value[MAX_CVAR_VALUE_STRING];
+
+	trap->Print("Bot behavior and difficulty cvars:\n");
+	for (i = 0, cv = gameCvarTable; i < gameCvarTableSize; i++, cv++)
+	{
+		const char *name = cv->cvarName;
+		qboolean relevant =
+			!Q_stricmpn(name, "bot_", 4) ||
+			!Q_stricmpn(name, "g_newBotAI", 10) ||
+			!Q_stricmpn(name, "merc_", 5) ||
+			!Q_stricmpn(name, "jedi_", 5) ||
+			!Q_stricmp(name, "g_flipKick") ||
+			!Q_stricmp(name, "g_forcePowerDisable") ||
+			!Q_stricmp(name, "g_forcePowerDisableFFA") ||
+			!Q_stricmp(name, "g_forceRegenTime") ||
+			!Q_stricmp(name, "g_tweakForce") ||
+			!Q_stricmp(name, "g_tweakWeapons") ||
+			!Q_stricmp(name, "g_movementStyle") ||
+			!Q_stricmp(name, "g_jediVmerc") ||
+			!Q_stricmp(name, "g_mercforceregentime") ||
+			!Q_stricmp(name, "g_forceBasedTeams") ||
+			!Q_stricmpn(name, "g_duel", 6) ||
+			!Q_stricmpn(name, "g_saberDuel", 11) ||
+			!Q_stricmpn(name, "g_forceDuel", 11);
+
+		duplicate = qfalse;
+		for (j = 0; relevant && j < i; j++)
+		{
+			if (!Q_stricmp(gameCvarTable[j].cvarName, name))
+			{
+				duplicate = qtrue;
+				break;
+			}
+		}
+		if (!relevant || duplicate || !cv->vmCvar)
+			continue;
+		trap->Cvar_VariableStringBuffer(name, value, sizeof(value));
+		trap->Print("  %-32s %s\n", name, value);
+		printed++;
+	}
+	if (!printed)
+		trap->Print("  No matching cvars are registered.\n");
+}
