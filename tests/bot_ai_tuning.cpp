@@ -142,6 +142,38 @@ BOOST_AUTO_TEST_CASE(absorb_releases_for_health_or_force_only_when_threat_has_pa
 	BOOST_CHECK(!NewBotAI_LightRecoveryFinished(1, 1, 1, 1, 1000));
 }
 
+BOOST_AUTO_TEST_CASE(light_recovery_and_dark_bide_rules)
+{
+	BOOST_CHECK(NewBotAI_LightKnockdownProtect(1, 1, 1, 0));
+	BOOST_CHECK(NewBotAI_LightKnockdownProtect(1, 1, 0, 1));
+	BOOST_CHECK(!NewBotAI_LightKnockdownProtect(1, 0, 1, 1));
+	BOOST_CHECK(!NewBotAI_LightKnockdownProtect(0, 1, 1, 1));
+
+	BOOST_CHECK(NewBotAI_LightHealWhileTrapped(1, 60, 100, 50, 1, 0, 0, 0));
+	BOOST_CHECK(NewBotAI_LightHealWhileTrapped(1, 80, 100, 20, 1, -10, -10, 0));
+	BOOST_CHECK(!NewBotAI_LightHealWhileTrapped(1, 81, 100, 50, 1, 0, 0, 0));
+	BOOST_CHECK(NewBotAI_LightHealWhileTrapped(1, 60, 100, 19, 1, 0, 0, 0));
+	BOOST_CHECK(!NewBotAI_LightHealWhileTrapped(1, 60, 100, 50, 1, 0, 0, 1));
+	BOOST_CHECK(!NewBotAI_LightHealWhileTrapped(1, 60, 100, 50, 1, 20, 30, 1));
+
+	BOOST_CHECK(NewBotAI_DarkVsLightBide(1, 1, 180.0f, 60, 1, 0, 40, 60, 100));
+	BOOST_CHECK(NewBotAI_DarkVsLightBide(1, 1, 220.0f, 20, 1, 0, 20, 80, 80));
+	BOOST_CHECK(!NewBotAI_DarkVsLightBide(1, 1, 89.0f, 60, 1, 0, 40, 60, 100));
+	BOOST_CHECK(!NewBotAI_DarkVsLightBide(1, 1, 221.0f, 60, 1, 0, 40, 60, 100));
+	BOOST_CHECK(NewBotAI_DarkVsLightBide(1, 1, 180.0f, 60, 1, 1, 40, 60, 100));
+	BOOST_CHECK(!NewBotAI_DarkVsLightBide(1, 1, 180.0f, 60, 1, 0, 100, 100, 60));
+}
+
+BOOST_AUTO_TEST_CASE(kick_arrival_accounts_for_relative_motion)
+{
+	BOOST_CHECK_CLOSE(NewBotAI_KickArrivalMs(200, 0, -200, 0, 0, 135), 325.0f, 0.01f);
+	BOOST_CHECK_CLOSE(NewBotAI_KickArrivalMs(200, 0, -100, 0, 0, 135), 650.0f, 0.01f);
+	BOOST_CHECK(NewBotAI_KickArrivalMs(200, 0, 0, 100, 0, 135) < 0);
+	BOOST_CHECK(NewBotAI_KickArrivalMs(200, 0, -100, 200, 0, 135) < 0);
+	BOOST_CHECK_CLOSE(NewBotAI_KickArrivalMs(200, 0, 0, 0, 200, 135), 325.0f, 0.01f);
+	BOOST_CHECK_EQUAL(NewBotAI_KickArrivalMs(100, 0, 100, 0, 0, 135), 0.0f);
+}
+
 BOOST_AUTO_TEST_CASE(backstab_requires_a_target_behind_and_in_range)
 {
 	BOOST_CHECK(BG_BackstabTargetBehind(-50, 0, 0, 1, 0, 128));

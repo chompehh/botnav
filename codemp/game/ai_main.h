@@ -740,6 +740,8 @@ typedef struct bot_state_s
 	int					nextHopTime;      // level.time the next bot_hopfrequency-gated hop may fire (ambient/random or discretionary combat hop) - set to -1 after firing so the interval re-rolls only once we land again
 	qboolean			hopWasGrounded;   // groundEntityNum state as of the last hop-frequency update - used to detect a fresh landing (from a flipkick/knockdown/etc, not our own hop) so we re-roll instead of firing immediately
 	int					pullKickJumpTime; // level.time a scheduled pk/ptk flipkick jump should fire (0 = none pending)
+	int					pullKickStunDeadline;
+	int					pullKickTarget;
 	int					ppkStage;
 	int					ppkEnemy;
 	int					ppkCastPower;
