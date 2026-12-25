@@ -1648,6 +1648,11 @@ void Svcmd_ClanKick_f( void );
 void Svcmd_ClanCreate_f( void );
 void Svcmd_ClanDelete_f( void );
 
+static void Svcmd_BotCvars_f(void)
+{
+	G_PrintBotBehaviorCvars();
+}
+
 /* This array MUST be sorted correctly by alphabetical name field */
 svcmd_t svcmds[] = {
 	{ "accountInfo",				Svcmd_AccountInfo_f,				qfalse },
@@ -1672,6 +1677,7 @@ svcmd_t svcmds[] = {
 	{ "bot_eloreset",				SV_BotEloReset_f,					qfalse },
 	{ "bot_eloseed",				SV_BotEloSeed_f,					qfalse },
 #endif
+	{ "botcvars",					Svcmd_BotCvars_f,					qfalse },
 	{ "botlearn",					Svcmd_BotLearn_f,					qfalse },
 	{ "botlist",					Svcmd_BotList_f,					qfalse },
 
@@ -1697,8 +1703,8 @@ svcmd_t svcmds[] = {
 	{ "exportTrackSummary",			Svcmd_ExportTrackSummary_f,			qfalse },
 	{ "flagAccount",				Svcmd_FlagAccount_f,				qfalse },
 	{ "forceteam",					Svcmd_ForceTeam_f,					qfalse },
-	{ "gametype",					Svcmd_ChangeGametype_f,				qfalse },
 	{ "game_memory",				Svcmd_GameMem_f,					qfalse },
+	{ "gametype",					Svcmd_ChangeGametype_f,				qfalse },
 	{ "importDuelTrack",			Svcmd_ImportDuelTrack_f,			qfalse },
 
 	{ "listAdmins",					Svcmd_ListAdmins_f,					qfalse },
@@ -1726,9 +1732,9 @@ svcmd_t svcmds[] = {
 	{ "resetdueltracks",			Svcmd_ResetDuelTrack_f,				qfalse },
 	{ "resetlearningtrack",			Svcmd_ResetLearningTrack_f,			qfalse },
 	{ "resetSaberSoakLearning",		Svcmd_ResetSaberSoakLearning_f,		qfalse },
+	{ "resetScores",				Svcmd_ResetScores_f,				qfalse },
 	{ "resetstrafetrack",			Svcmd_ResetStrafeTrack_f,			qfalse },
 	{ "routepriority",				Svcmd_RoutePriority_f,				qfalse },
-	{ "resetScores",				Svcmd_ResetScores_f,				qfalse },
 
 	{ "saberDisable",				Svcmd_ToggleSaberDisable_f,			qfalse },
 

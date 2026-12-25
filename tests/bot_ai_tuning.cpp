@@ -419,6 +419,30 @@ BOOST_AUTO_TEST_CASE( ptk_exposure_and_difference_thresholds )
 	BOOST_CHECK_EQUAL(NewBotAI_PTKExposureBonus(89, 1, 1, 1, 1, 1), 135);
 }
 
+BOOST_AUTO_TEST_CASE( ptk_bias_opens_guarded_windows_and_extends_stun_kick_timing )
+{
+	BOOST_CHECK(NewBotAI_PTKAllowsGuardedOpportunity(300.0f, 1, 50));
+	BOOST_CHECK(!NewBotAI_PTKAllowsGuardedOpportunity(300.0f, 0, 100));
+	BOOST_CHECK(!NewBotAI_PTKAllowsGuardedOpportunity(384.1f, 1, 100));
+	BOOST_CHECK(!NewBotAI_PTKAllowsGuardedOpportunity(300.0f, 1, 49));
+	BOOST_CHECK_CLOSE(NewBotAI_PTKStunKickRange(220.0f, 0), 220.0f, 0.001f);
+	BOOST_CHECK_CLOSE(NewBotAI_PTKStunKickRange(220.0f, 48), 236.0f, 0.001f);
+	BOOST_CHECK_CLOSE(NewBotAI_PTKStunKickRange(220.0f, 200), 252.0f, 0.001f);
+	BOOST_CHECK_CLOSE(NewBotAI_PTKStunKickRange(220.0f, -1), 220.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE( saber_throw_conserves_narrow_force_leads_without_an_opening )
+{
+	BOOST_CHECK(NewBotAI_ConserveThrowForce(55, 50, 0, 0, 0, 79, 0));
+	BOOST_CHECK(NewBotAI_ConserveThrowForce(50, 55, 0, 0, 0, 79, 0));
+	BOOST_CHECK(!NewBotAI_ConserveThrowForce(61, 50, 0, 0, 0, 79, 0));
+	BOOST_CHECK(!NewBotAI_ConserveThrowForce(55, 50, 20, 0, 0, 79, 0));
+	BOOST_CHECK(!NewBotAI_ConserveThrowForce(55, 50, 0, 1, 0, 79, 0));
+	BOOST_CHECK(!NewBotAI_ConserveThrowForce(55, 50, 0, 0, 1, 79, 0));
+	BOOST_CHECK(!NewBotAI_ConserveThrowForce(55, 50, 0, 0, 0, 80, 0));
+	BOOST_CHECK(!NewBotAI_ConserveThrowForce(55, 50, 0, 0, 0, 79, 1));
+}
+
 BOOST_AUTO_TEST_CASE( exchange_projection_prefers_close_openings_without_inventing_damage )
 {
 	const int ptk = NewBotAI_ExchangeProjectionBonus(NEWBOTAI_EXCHANGE_PTK, 50, 70, 0, 200, 1, 1);
@@ -1072,6 +1096,25 @@ BOOST_AUTO_TEST_CASE( merc_resupply_prioritizes_ammo_that_restores_owned_ranged_
 	BOOST_CHECK( BotCombat_PickupPriority( 1, 0, 1, 1 ) >
 		BotCombat_PickupPriority( 1, 1, 0, 0 ) );
 	BOOST_CHECK( BotCombat_PickupPriority( 1, 1, 0, 0 ) > 0 );
+}
+
+BOOST_AUTO_TEST_CASE( long_range_ranged_weapons_outrank_lightning_but_not_pistols )
+{
+	BOOST_CHECK( BotCombat_LongRangeWeaponPreferred( 1, 0, 600.0f ) );
+	BOOST_CHECK( !BotCombat_LongRangeWeaponPreferred( 1, 0, 599.0f ) );
+	BOOST_CHECK( !BotCombat_LongRangeWeaponPreferred( 1, 1, 1000.0f ) );
+	BOOST_CHECK( !BotCombat_LongRangeWeaponPreferred( 0, 0, 1000.0f ) );
+}
+
+BOOST_AUTO_TEST_CASE( opportunistic_pickups_favor_survival_and_useful_supplies )
+{
+	BOOST_CHECK( BotCombat_UsefulPickupPriority( 1, 0, 0, 0, 0, 0 ) >
+		BotCombat_UsefulPickupPriority( 0, 1, 0, 0, 0, 0 ) );
+	BOOST_CHECK( BotCombat_UsefulPickupPriority( 0, 1, 0, 0, 0, 0 ) >
+		BotCombat_UsefulPickupPriority( 0, 0, 1, 0, 0, 0 ) );
+	BOOST_CHECK( BotCombat_UsefulPickupPriority( 0, 0, 1, 0, 0, 0 ) >
+		BotCombat_UsefulPickupPriority( 0, 0, 0, 1, 0, 0 ) );
+	BOOST_CHECK_EQUAL( BotCombat_UsefulPickupPriority( 0, 0, 0, 0, 0, 0 ), 0 );
 }
 
 BOOST_AUTO_TEST_CASE( saber_idle_approach_releases_cached_zero_footing_not_defense )

@@ -17727,6 +17727,8 @@ static int BotCombat_SelectRanged(bot_state_t *bs, int *altOut)
 		{
 			float damage, effectiveness, score, dps;
 			int interval;
+			if (distance >= 600.0f && (weapon == WP_BRYAR_PISTOL || weapon == WP_BRYAR_OLD))
+				continue;
 			if (!BotCombat_ModeAvailable(bs, weapon, alt))
 				continue;
 			switch (weapon)
@@ -18024,6 +18026,80 @@ int GetBestIdleGoal(bot_state_t *bs)
 		if (desiredindex >= 0)
 			return desiredindex;
 	}
+
+	/* Opportunistic supplies stay below objectives and visible enemy pursuit. */
+	highestweight = 0;
+	desiredindex = -1;
+	for (i = MAX_CLIENTS; i < level.num_entities &&
+		!JVM_IsFlagMode(level.gametype) && level.gametype != GT_CTY &&
+		level.gametype != GT_SIEGE && level.gametype != GT_JEDIMASTER; i++)
+	{
+		qboolean healthNeeded = qfalse;
+		qboolean armorNeeded = qfalse;
+		qboolean weaponNeeded = qfalse;
+		qboolean ammoNeeded = qfalse;
+		qboolean holdableNeeded = qfalse;
+		qboolean powerupNeeded = qfalse;
+
+		pickup = &g_entities[i];
+		if (!pickup->inuse || !pickup->item ||
+			(pickup->s.eFlags & (EF_NODRAW | EF_ITEMPLACEHOLDER)) ||
+			(pickup->r.svFlags & SVF_NOCLIENT) ||
+			!(pickup->r.contents & CONTENTS_TRIGGER) ||
+			!BG_CanItemBeGrabbed(level.gametype, &pickup->s, &bs->cur_ps) ||
+			Distance(bs->origin, pickup->r.currentOrigin) > 1024.0f)
+			continue;
+		if (pickup->item->giType == IT_HEALTH)
+			healthNeeded = g_entities[bs->client].health <
+				(bs->cur_ps.stats[STAT_MAX_HEALTH] > 0 ?
+					bs->cur_ps.stats[STAT_MAX_HEALTH] : 100);
+		else if (pickup->item->giType == IT_ARMOR)
+			armorNeeded = bs->cur_ps.stats[STAT_ARMOR] < 100;
+		else if (pickup->item->giType == IT_WEAPON &&
+			pickup->item->giTag > WP_SABER &&
+			pickup->item->giTag <= LAST_USEABLE_WEAPON)
+			weaponNeeded = !(bs->cur_ps.stats[STAT_WEAPONS] & (1 << pickup->item->giTag));
+		else if (pickup->item->giType == IT_AMMO &&
+			pickup->item->giTag >= 0 && pickup->item->giTag < AMMO_MAX)
+		{
+			for (weapon = WP_SABER + 1; weapon <= LAST_USEABLE_WEAPON; weapon++)
+			{
+				if (weapon != WP_TRIP_MINE && weapon != WP_DET_PACK &&
+					(bs->cur_ps.stats[STAT_WEAPONS] & (1 << weapon)) &&
+					weaponData[weapon].ammoIndex == pickup->item->giTag &&
+					bs->cur_ps.ammo[pickup->item->giTag] <= 10)
+					ammoNeeded = qtrue;
+			}
+		}
+		else if (pickup->item->giType == IT_HOLDABLE &&
+			pickup->item->giTag >= 0 && pickup->item->giTag < 32)
+			holdableNeeded = !(bs->cur_ps.stats[STAT_HOLDABLE_ITEMS] & (1 << pickup->item->giTag));
+		else if (pickup->item->giType == IT_POWERUP &&
+			pickup->item->giTag >= 0 && pickup->item->giTag < MAX_POWERUPS)
+			powerupNeeded = !bs->cur_ps.powerups[pickup->item->giTag];
+		priority = BotCombat_UsefulPickupPriority(healthNeeded, armorNeeded,
+			weaponNeeded, ammoNeeded, holdableNeeded, powerupNeeded);
+		if (!priority)
+			continue;
+		pickupWP = GetNearestVisibleWP(pickup->r.currentOrigin, pickup->s.number);
+		if (pickupWP < 0 || !gWPArray[pickupWP] ||
+			Distance(pickup->r.currentOrigin, gWPArray[pickupWP]->origin) > 256.0f ||
+			fabsf(pickup->r.currentOrigin[2] - gWPArray[pickupWP]->origin[2]) > 64.0f ||
+			(traildist = TotalTrailDistance(bs->wpCurrent->index, pickupWP, bs)) < 0 ||
+			traildist > 1024)
+			continue;
+		dist_to_weight = priority - traildist / 512;
+		if (dist_to_weight > highestweight)
+		{
+			highestweight = dist_to_weight;
+			desiredindex = pickupWP;
+			bs->rangedPickupEntity = pickup->s.number;
+			bs->rangedPickupWaypoint = pickupWP;
+		}
+	}
+	if (desiredindex >= 0)
+		return desiredindex;
+
 	i = 0;
 
 	if (bs->isCamper != 2)
@@ -25744,7 +25820,8 @@ static void NewBotAI_SchedulePullkickJump(bot_state_t *bs)
 static qboolean NewBotAI_IsPullkickOpportunity(bot_state_t *bs)
 {
 	const playerState_t *enemy;
-	int recentlyHit;
+	int recentlyHit, canCounter;
+	const int ptkBias = (int)BotGetChanceBiasPercent(bot_ptk_aggressionbias.value);
 
 	if (!bs || !bs->currentEnemy || !bs->currentEnemy->client)
 	{
@@ -25769,8 +25846,10 @@ static qboolean NewBotAI_IsPullkickOpportunity(bot_state_t *bs)
 		bs->saberTacticLastHitTime > 0 &&
 		level.time - bs->saberTacticLastHitTime >= 0 &&
 		level.time - bs->saberTacticLastHitTime <= NEWBOTAI_SABER_LANDED_HIT_WINDOW_MS;
+	canCounter = CanCounterThrow(bs->currentEnemy, &g_entities[bs->client], qtrue);
 	if ((bs->frame_Enemy_Len <= 384.0f &&
-		CanCounterThrow(bs->currentEnemy, &g_entities[bs->client], qtrue) <= 0 &&
+		(canCounter <= 0 || NewBotAI_PTKAllowsGuardedOpportunity(
+			bs->frame_Enemy_Len, canCounter > 0, ptkBias)) &&
 		NewBotAI_PTKExposedOpportunity(bs->currentEnemy->health, recentlyHit,
 			BG_InKnockDown(enemy->legsAnim),
 			enemy->saberBlocked == BLOCKED_PARRY_BROKEN || PM_SaberInBrokenParry(enemy->saberMove),
@@ -29164,6 +29243,14 @@ static int NewBotAI_GetLightningWeight(bot_state_t *bs)
 	{
 		weight = 100;
 	}
+	{
+		int rangedAlt = 0;
+		int rangedWeapon = BotCombat_SelectRanged(bs, &rangedAlt);
+		if (BotCombat_LongRangeWeaponPreferred(rangedWeapon != WP_NONE,
+			rangedWeapon == WP_BRYAR_PISTOL || rangedWeapon == WP_BRYAR_OLD,
+			bs->frame_Enemy_Len))
+			return 0;
+	}
 
 	return weight;
 }
@@ -30531,6 +30618,7 @@ static qboolean NewBotAI_TryHiddenSaberThrow(bot_state_t *bs)
 {
 	playerState_t *ps = &g_entities[bs->client].client->ps;
 	vec3_t origin, mins, maxs, preferred, corridor, angles;
+	const qboolean routeOwnedMovement = (bs->sfjRoute || bs->sfjWalking) ? qtrue : qfalse;
 	int throwLevel = ps->fd.forcePowerLevel[FP_SABERTHROW];
 	int riseMs, dump;
 	float distance;
@@ -30545,7 +30633,7 @@ static qboolean NewBotAI_TryHiddenSaberThrow(bot_state_t *bs)
 			BotGetChanceBiasPercent(bot_saberthrowbias.value)) ||
 		bs->saberThrowObservationProtected || !bot_forcepowers.integer ||
 		NewBotAI_IsSaberOnlyDuel(bs) || NewBotAI_HasDroppedOwnSaber(bs) ||
-		BotNav_ShouldHoldCombat(bs) || bs->sfjRoute || bs->sfjWalking ||
+		(BotNav_ShouldHoldCombat(bs) && !routeOwnedMovement) ||
 		BotSFJ_PhaseInProgress(bs->sfjPhase) || bs->gripkickActive ||
 		ps->groundEntityNum == ENTITYNUM_NONE || ps->weapon != WP_SABER ||
 		ps->saberInFlight || ps->saberHolstered || !ps->saberCanThrow ||
@@ -30687,7 +30775,7 @@ static void NewBotAI_AdjustSaberThrowLead(bot_state_t *bs)
 		}
 		distance = Distance(ps->origin, bs->lastEnemySpotted);
 		advancing = ps->groundEntityNum != ENTITYNUM_NONE &&
-			NewBotAI_SaberThrowAdvanceToLastSeen(distance) && !bs->sfjRoute && !bs->sfjWalking &&
+			NewBotAI_SaberThrowAdvanceToLastSeen(distance) &&
 			!BotSFJ_PhaseInProgress(bs->sfjPhase) &&
 			((g_entities[bs->client].health + ps->stats[STAT_ARMOR] >= bs->saberThrowSeenEnemyHealth &&
 			ps->fd.forcePower >= 40) ||
@@ -33979,6 +34067,8 @@ int NewBotAI_GetSaberthrow(bot_state_t* bs) {
 	const int enemyArmor = bs->currentEnemy->client->ps.stats[STAT_ARMOR];
 	const int enemyTotalHealth = NewBotAI_GetEnemyTotalHealth(bs);
 	const int forceLead = ourForce - hisForce;
+	const int totalHealthLead = g_entities[bs->client].health +
+		bs->cur_ps.stats[STAT_ARMOR] - enemyTotalHealth;
 	const qboolean enemyKnockedDown = BG_InKnockDown(bs->currentEnemy->client->ps.legsAnim) ? qtrue : qfalse;
 	const qboolean enemyPreGetupResponse = NewBotAI_IsEnemyPreGetupKnockdownState(bs);
 	const qboolean enemyAirborne = (bs->currentEnemy->client->ps.groundEntityNum == ENTITYNUM_NONE) ? qtrue : qfalse;
@@ -34058,6 +34148,12 @@ int NewBotAI_GetSaberthrow(bot_state_t* bs) {
 	//Don't hand the opponent a drain lock: if the throw's force budget would leave us
 	//without enough banked to push/pull free, keep the saber (and the force) in hand.
 	if (!antiDrainDump && NewBotAI_WouldThrowInviteDrainlock(bs))
+	{
+		return 0;
+	}
+	if (NewBotAI_ConserveThrowForce(ourForce, hisForce, totalHealthLead,
+		(bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB)) != 0,
+		enemyKnockedDown, NewBotAI_GetPTKWeight(bs), antiDrainDump))
 	{
 		return 0;
 	}
@@ -34694,7 +34790,9 @@ static qboolean NewBotAI_RunPPK(bot_state_t *bs)
 
 		if (NewBotAI_PPKFinishForKick(bs->ppkPulls, bs->frame_Enemy_Len,
 			NewBotAI_GetProjectedPullkickClosingSpeed(bs, NEWBOTAI_PULL_TIMING_STUN_ONLY),
-			NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE, NEWBOTAI_PULL_STUN_ONLY_RANGE))
+			NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE,
+			NewBotAI_PTKStunKickRange(NEWBOTAI_PULL_STUN_ONLY_RANGE,
+				NewBotAI_GetPTKWeight(bs))))
 		{
 			NewBotAI_SchedulePullkickJump(bs);
 			if (bs->frame_Enemy_Len <= NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE &&
@@ -35127,7 +35225,9 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 				NewBotAI_IsEnemySaberInReturnPhase(bs)) > 0 &&
 				NewBotAI_GetPTKWeight(bs) > 0 && NewBotAI_GetPull(bs) > 0;
 			const qboolean ptkWeighted = ((BotGetAggressionBias(bs) > 0.0f ||
-				bot_ptk_aggressionbias.value >= 50.0f || returnPTK || NewBotAI_UrgentPullkick(bs)) &&
+				bot_ptk_aggressionbias.value >= 50.0f || returnPTK || NewBotAI_UrgentPullkick(bs) ||
+				bs->currentEnemy->health <= 50 ||
+				BG_InKnockDown(bs->currentEnemy->client->ps.legsAnim)) &&
 				NewBotAI_GetPTKWeight(bs) > 0 && NewBotAI_GetPull(bs) > 0) ? qtrue : qfalse;
 			if (ptkWeighted && g_useWhileThrowing.integer &&
 				!bs->cur_ps.fd.forceButtonNeedRelease &&
@@ -35456,7 +35556,9 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 				NewBotAI_IsEnemySaberInReturnPhase(bs)) > 0 &&
 				NewBotAI_GetPTKWeight(bs) > 0 && NewBotAI_GetPull(bs) > 0;
 			const qboolean ptkWeighted = ((BotGetAggressionBias(bs) > 0.0f ||
-				bot_ptk_aggressionbias.value >= 50.0f || returnPTK || NewBotAI_UrgentPullkick(bs)) &&
+				bot_ptk_aggressionbias.value >= 50.0f || returnPTK || NewBotAI_UrgentPullkick(bs) ||
+				bs->currentEnemy->health <= 50 ||
+				BG_InKnockDown(bs->currentEnemy->client->ps.legsAnim)) &&
 				NewBotAI_GetPTKWeight(bs) > 0 && NewBotAI_GetPull(bs) > 0) ? qtrue : qfalse;
 			if (ptkWeighted && g_useWhileThrowing.integer &&
 				!bs->cur_ps.fd.forceButtonNeedRelease &&
@@ -41922,13 +42024,13 @@ void StandardBotAI(bot_state_t *bs, float thinktime)
 		bs->wpDestination && bs->wpDestination->index == bs->rangedPickupWaypoint &&
 		!bs->ctfState && !bs->siegeState && !bs->wpCamping &&
 		level.gametype != GT_JEDIMASTER && !bs->dangerousObject &&
-		bs->dontGoBack <= level.time && BotCombat_IsMerc(bs) && !BotCombat_HasRangedAmmo(bs))
+		bs->dontGoBack <= level.time &&
+		(!bs->currentEnemy || bs->currentEnemy->health <= 0))
 	{
 		gentity_t *pickup = &g_entities[bs->rangedPickupEntity];
 		vec3_t pickupGoal;
 		trace_t pickupTrace;
 		if (pickup->inuse && pickup->item && !(pickup->s.eFlags & (EF_NODRAW | EF_ITEMPLACEHOLDER)) &&
-			(pickup->item->giType == IT_WEAPON || pickup->item->giType == IT_AMMO) &&
 			!(pickup->r.svFlags & SVF_NOCLIENT) && (pickup->r.contents & CONTENTS_TRIGGER) &&
 			Distance(bs->origin, pickup->r.currentOrigin) < 256.0f &&
 			fabsf(bs->origin[2] - pickup->r.currentOrigin[2]) < 64.0f &&
