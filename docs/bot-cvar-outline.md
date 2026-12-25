@@ -99,6 +99,7 @@ BotGetAggressionBias = clamp(clamp(base, -1, 1) + healthComponent*bot_healthbias
 - When a level 8+ bot selects an eligible throw against an exposed, non-imminent saber swing at 120–400 units, it does not automatically add the usual Pull or Push combo. This preserves Force for subsequent decisions rather than spending on every counter-throw.
 - Against a visible nearby active Drain, a level 8+ bot only starts a selected counter-throw with an existing safe lateral/retreat input or a safety-checked sidestep; exclusive flipkick movement also qualifies. If it cannot establish that movement, it defers the throw rather than launching stationary. An already airborne throw is governed separately by its hold and safety rules.
 - Light-side recovery against either side starts at 80% HP when healing is available, at the `bot_absorbFP` retreat threshold, before Absorb's final second, or below 40 FP under unabsorbed drain. Recovery uses the existing retreat/wall-escape and strafe-route intent. At under 75% FP or 80% HP, the bot releases Absorb when its minimum hold expires and no immediate Force threat exists, allowing regeneration or healing; it avoids discretionary reactivation during that recovery. A dark-side enemy able to Drain within 512 units is treated as an immediate threat even before casting, including behind cover; active nearby Drain, Grip or Lightning, an incoming grip, a close dark-side pull/grip threat and the existing lethal-edge or saber-exchange protections also retain priority, including threats from other enemies. When safely separated it aims for full HP/FP, healing only when legal with 20 FP left afterward, including on recorded routes. Pursuit allows a smaller reentry budget (Absorb cost plus 40 FP and 90% HP); unavailable healing does not hold reentry. A completed recovery clears even when separated so the bot can resume engaging. Observed fleeing light-side opponents with low HP or FP, or with Absorb active beyond 320 units, also trigger dark-side pursuit before healing starts; existing defense and movement-safety gates still take priority.
+- Against an unabsorbed light-side opponent, a dark-side bot with at least 35 FP and no Force deficit can favor Drain to deny recovery even at full health. It stops extending this extra pressure if Absorb returns or its reserve or lead falls; existing drainlock and survival checks remain in control.
 - Pursuit recognizes outward runs at 300 u/s, or 250 u/s with positive aggression or an advantage. Positive aggression reduces the chase-start distance even without an advantage; a neutral bot with an advantage also starts closer. Defensive disposition, objective and movement-safety rules still apply.
 - When a target disappears outside objective modes, aggression and a health advantage weight a choice between pursuing its last known position or roaming; in duels, waiting 2–15 seconds is also possible. A waiting bot first moves toward a nearby covered point when the existing walking and cover checks find one, stopping on arrival, a blocked path or after 1.2 seconds. A wait is followed by roaming; a visible enemy or damage interrupts it. Lost-target pursuit still respects `bot_target_timeout`, and escape and recovery take priority.
 - On a latched pursuit route, rising ordinary jumps can use repeated jump presses to attempt flipkicks against a visible opponent. Force-jump holds, nearby walls, and the existing flipkick restrictions take priority; route safety checks remain unchanged.
@@ -298,16 +299,18 @@ During the temporary duel no-strafe gate, free selection boundaries deliberately
 
 PTK also favors enemies below 90 raw HP, recently hit, knocked down, in broken parry,
 attacking, or exposed to antidrain pressure. At up to 384 units these or PTK bias 50+
-open an opportunity against a grounded enemy; bias 50+ also permits a guarded enemy
-who can counter the pull. Counterable pulls use stun-only rather than displacement
+open an opportunity against an exposed grounded enemy; guarded enemies who can counter
+the pull are also considered. Counterable pulls use stun-only rather than displacement
 timing. Pull legality, stable alignment, visibility, Force budget, throw survival and
 movement gates remain. When opponents have similar Force and no clear health or
 knockdown advantage, the PTK exception to throw conservation applies only if the
 pull-and-throw combination is currently selectable.
 An eligible selected throw can pair with a legal PTK pull, not just a free-pull window,
-when `g_useWhileThrowing` permits it and the pull is ready. Kick scheduling for that
-combination begins only when its force input is emitted; engine cooldowns, Force
-expenditure on the throw or a later safety gate can still prevent a cast or kick.
+when `g_useWhileThrowing` permits it. The bot requests the throw first, then waits for
+the launched saber before using Force: at close range it may pull immediately, while
+farther away it waits until the blade approaches the target. Kick scheduling begins
+only after the pull is confirmed by the engine; cooldowns, Force expenditure on the
+throw or later safety gates can still prevent a cast or kick.
 
 A nearby approaching opponent whose jump has reached its apex or descent can prompt a
 flipkick when the normal safety, ownership and recovery gates permit it, including from
@@ -333,11 +336,12 @@ PPK attempts start outside immediate kick range and within the engine's pull ran
 
 Tracked full-force duels separately aggregate observed push/pull → pull → kick and push/pull → pull → throw → kick sequences, including jump preparation and opponent reactions. A recorded kick animation or confirmed flipkick against the opponent is required; a generic melee-damage event alone is not treated as a kick. Their contextual, source-weighted outcomes provide bounded additive PPK/PPTK preferences, not evidence that the combo caused all subsequent damage.
 
-**PTK chain flow:**
-1. `NewBotAI_GetPTKWeight()` computes a weight based on FP/HP advantages + aggression.
-2. This weight feeds into `NewBotAI_GetPull()` — if high enough, the bot pulls.
-3. After a successful pull, `NewBotAI_Flipkick()` is called (the "kick" in PTK).
-4. When saber is thrown, `NewBotAI_TrySaberThrowDefenseBreak()` selects pull (aggressive) or push (defensive).
+**PTK chain flow:** PTK means saber throw → pull → flipkick; pull → flipkick alone
+is PK. A legal PTK opportunity raises the throw choice as well as informing pullkick
+preferences. After a confirmed throw launch the bot attempts the timed pull, then
+plans the kick after a confirmed cast. A recent attempted kick in a confirmed PTK
+raises a subsequent legal PTK throw's preference, without bypassing safety or Force
+gates. The separate saber isolation guard-break logic may also choose push or pull.
 
 **Force reactions from duel timings** (full force, release dueltracks):
 - *Counter-PTK.* After an enemy pull, an airborne puller within 400 units is pulled back 750–1100ms after their pull (humans countered at 800–1000ms and knocked 31%; bots at 400–800ms knocked 13–16%).

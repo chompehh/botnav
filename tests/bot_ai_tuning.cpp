@@ -427,18 +427,21 @@ BOOST_AUTO_TEST_CASE( ptk_exposure_and_difference_thresholds )
 
 BOOST_AUTO_TEST_CASE( ptk_bias_opens_guarded_windows_and_extends_stun_kick_timing )
 {
-	BOOST_CHECK(NewBotAI_PTKAllowsGuardedOpportunity(300.0f, 1, 50));
-	BOOST_CHECK(NewBotAI_PTKAllowsGuardedOpportunity(150.0f, 1, 50));
-	BOOST_CHECK(!NewBotAI_PTKAllowsGuardedOpportunity(-1.0f, 1, 100));
-	BOOST_CHECK(!NewBotAI_PTKAllowsGuardedOpportunity(300.0f, 0, 100));
-	BOOST_CHECK(!NewBotAI_PTKAllowsGuardedOpportunity(384.1f, 1, 100));
-	BOOST_CHECK(!NewBotAI_PTKAllowsGuardedOpportunity(300.0f, 1, 49));
+	BOOST_CHECK(NewBotAI_PTKAllowsGuardedOpportunity(300.0f, 1));
+	BOOST_CHECK(NewBotAI_PTKAllowsGuardedOpportunity(150.0f, 1));
+	BOOST_CHECK(!NewBotAI_PTKAllowsGuardedOpportunity(-1.0f, 1));
+	BOOST_CHECK(!NewBotAI_PTKAllowsGuardedOpportunity(300.0f, 0));
+	BOOST_CHECK(!NewBotAI_PTKAllowsGuardedOpportunity(384.1f, 1));
 	BOOST_CHECK_CLOSE(NewBotAI_PTKStunKickRange(220.0f, 0, 120.0f, 400.0f), 220.0f, 0.001f);
 	BOOST_CHECK_CLOSE(NewBotAI_PTKStunKickRange(220.0f, 48, 120.0f, 400.0f), 236.0f, 0.001f);
 	BOOST_CHECK_CLOSE(NewBotAI_PTKStunKickRange(220.0f, 200, 120.0f, 400.0f), 252.0f, 0.001f);
 	BOOST_CHECK_CLOSE(NewBotAI_PTKStunKickRange(220.0f, -1, 120.0f, 400.0f), 220.0f, 0.001f);
 	BOOST_CHECK_CLOSE(NewBotAI_PTKStunKickRange(220.0f, 100, 120.0f, 100.0f), 160.0f, 0.001f);
 	BOOST_CHECK_CLOSE(NewBotAI_PTKStunKickRange(220.0f, 100, 120.0f, 0.0f), 120.0f, 0.001f);
+	BOOST_CHECK(NewBotAI_StunKickScheduleAllowed(1000, 1300, 1400));
+	BOOST_CHECK(NewBotAI_StunKickScheduleAllowed(1000, 1400, 1400));
+	BOOST_CHECK(!NewBotAI_StunKickScheduleAllowed(1000, 1401, 1400));
+	BOOST_CHECK(!NewBotAI_StunKickScheduleAllowed(1000, 999, 1400));
 }
 
 BOOST_AUTO_TEST_CASE( saber_throw_conserves_narrow_force_leads_without_an_opening )
@@ -452,6 +455,51 @@ BOOST_AUTO_TEST_CASE( saber_throw_conserves_narrow_force_leads_without_an_openin
 	BOOST_CHECK(!NewBotAI_ConserveThrowForce(55, 50, 0, 0, 0, 80, 1, 0));
 	BOOST_CHECK(NewBotAI_ConserveThrowForce(55, 50, 0, 0, 0, 80, 0, 0));
 	BOOST_CHECK(!NewBotAI_ConserveThrowForce(55, 50, 0, 0, 0, 79, 1, 1));
+}
+
+BOOST_AUTO_TEST_CASE( throw_combo_waits_for_launch_and_saber_approach )
+{
+	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(1050, 1000, 2400, 0, 900, 1, 350, 350),
+		NEWBOTAI_THROW_COMBO_WAIT);
+	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(1100, 1000, 2400, 1, 1000, 1, 350, 300),
+		NEWBOTAI_THROW_COMBO_WAIT);
+	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(1200, 1000, 2400, 1, 1000, 1, 350, 220),
+		NEWBOTAI_THROW_COMBO_FIRE);
+	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(1050, 1000, 2400, 1, 1000, 1, 200, 300),
+		NEWBOTAI_THROW_COMBO_FIRE);
+	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(1200, 1000, 2400, 0, 1000, 1, 200, 200),
+		NEWBOTAI_THROW_COMBO_CANCEL);
+	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(2401, 1000, 2400, 1, 1000, 1, 200, 200),
+		NEWBOTAI_THROW_COMBO_CANCEL);
+	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(1100, 1000, 2400, 1, 900, 1, 200, 200),
+		NEWBOTAI_THROW_COMBO_WAIT);
+	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(1100, 1000, 2400, 1, 1000, 0, 200, 200),
+		NEWBOTAI_THROW_COMBO_WAIT);
+	BOOST_CHECK_EQUAL(NewBotAI_ThrowComboTiming(999, 1000, 2400, 1, 1000, 1, 200, 200),
+		NEWBOTAI_THROW_COMBO_CANCEL);
+}
+
+BOOST_AUTO_TEST_CASE( dark_drain_pressure_respects_absorb_and_force_reserve )
+{
+	BOOST_CHECK(NewBotAI_DarkDrainLightRecovery(1, 1, 0, 80, 60));
+	BOOST_CHECK(!NewBotAI_DarkDrainLightRecovery(1, 1, 1, 80, 60));
+	BOOST_CHECK(!NewBotAI_DarkDrainLightRecovery(1, 1, 0, 34, 20));
+	BOOST_CHECK(!NewBotAI_DarkDrainLightRecovery(1, 1, 0, 50, 51));
+	BOOST_CHECK(!NewBotAI_DarkDrainLightRecovery(1, 1, 0, 80, 19));
+	BOOST_CHECK(!NewBotAI_DarkDrainLightRecovery(0, 1, 0, 80, 60));
+	BOOST_CHECK(!NewBotAI_DarkDrainLightRecovery(1, 0, 0, 80, 60));
+}
+
+BOOST_AUTO_TEST_CASE( ptk_throw_priority_does_not_turn_plain_pk_into_ptk )
+{
+	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(0, 100, 80, 0, 1), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(0, 0, 80, 1, 0), 0);
+	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(0, 100, 80, 1, 0), 140);
+	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(0, 100, 80, 1, 1), 165);
+	BOOST_CHECK_EQUAL(NewBotAI_PTKThrowPriority(200, 100, 80, 1, 0), 200);
+	BOOST_CHECK(NewBotAI_ThrowBreakPreferPull(50, -100.0f, 1, -1.0f));
+	BOOST_CHECK(!NewBotAI_ThrowBreakPreferPull(51, -100.0f, 1, -1.0f));
+	BOOST_CHECK(NewBotAI_ThrowBreakPreferPull(100, 41.0f, 1, -1.0f));
 }
 
 BOOST_AUTO_TEST_CASE( exchange_projection_prefers_close_openings_without_inventing_damage )

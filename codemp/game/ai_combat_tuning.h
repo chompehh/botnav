@@ -382,10 +382,54 @@ static inline int NewBotAI_PTKExposedOpportunity(int enemyHealth, int recentlyHi
 }
 
 static inline int NewBotAI_PTKAllowsGuardedOpportunity(float distance,
-	int enemyCanCounter, int ptkBias)
+	int enemyCanCounter)
 {
 	return enemyCanCounter && isfinite(distance) && distance >= 0.0f &&
-		distance <= 384.0f && ptkBias >= 50;
+		distance <= 384.0f;
+}
+
+static inline int NewBotAI_PTKThrowPriority(int throwWeight, int pullWeight,
+	int ptkWeight, int available, int recentCombo)
+{
+	int priority;
+	if (!available || pullWeight <= 0 || ptkWeight <= 0)
+		return throwWeight;
+	if (ptkWeight > 100)
+		ptkWeight = 100;
+	priority = pullWeight + ptkWeight / 2 + (recentCombo ? 25 : 0);
+	return throwWeight > priority ? throwWeight : priority;
+}
+
+static inline int NewBotAI_ThrowBreakPreferPull(int enemyHealth, float outwardSpeed,
+	int skill, float aggression)
+{
+	return (enemyHealth > 0 && enemyHealth <= 50) || outwardSpeed > 40.0f ||
+		(outwardSpeed >= -40.0f && (skill >= 7 || aggression > 0.0f));
+}
+
+enum
+{
+	NEWBOTAI_THROW_COMBO_CANCEL,
+	NEWBOTAI_THROW_COMBO_WAIT,
+	NEWBOTAI_THROW_COMBO_FIRE
+};
+
+static inline int NewBotAI_ThrowComboTiming(int now, int requestedAt, int deadline,
+	int inFlight, int throwTime, int saberValid, float enemyDistance, float saberDistance)
+{
+	if (now < requestedAt || now > deadline)
+		return NEWBOTAI_THROW_COMBO_CANCEL;
+	if (!inFlight)
+		return throwTime >= requestedAt ? NEWBOTAI_THROW_COMBO_CANCEL :
+			NEWBOTAI_THROW_COMBO_WAIT;
+	if (throwTime < requestedAt || !saberValid)
+		return NEWBOTAI_THROW_COMBO_WAIT;
+	if (!isfinite(enemyDistance) || !isfinite(saberDistance) ||
+		enemyDistance < 0.0f || saberDistance < 0.0f)
+		return NEWBOTAI_THROW_COMBO_CANCEL;
+	if (enemyDistance <= 220.0f || saberDistance <= 220.0f)
+		return NEWBOTAI_THROW_COMBO_FIRE;
+	return NEWBOTAI_THROW_COMBO_WAIT;
 }
 
 static inline float NewBotAI_PTKStunKickRange(float baseRange, int ptkWeight,
@@ -403,6 +447,18 @@ static inline float NewBotAI_PTKStunKickRange(float baseRange, int ptkWeight,
 	if (closingSpeed < 0.0f)
 		closingSpeed = 0.0f;
 	return fminf(range, kickRange + closingSpeed * 0.4f);
+}
+
+static inline int NewBotAI_StunKickScheduleAllowed(int now, int kickTime, int stunUntil)
+{
+	return kickTime >= now && stunUntil >= kickTime;
+}
+
+static inline int NewBotAI_DarkDrainLightRecovery(int darkSide, int lightEnemy,
+	int enemyAbsorbing, int ourForce, int enemyForce)
+{
+	return darkSide && lightEnemy && !enemyAbsorbing && ourForce >= 35 &&
+		enemyForce >= 20 && ourForce >= enemyForce;
 }
 
 static inline int NewBotAI_ConserveThrowForce(int ourForce, int enemyForce,

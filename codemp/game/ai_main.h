@@ -378,6 +378,15 @@ typedef struct bot_state_s
 	int					saberSTime;
 	int					saberThrowTime;
 	int					saberThrowStartTime;
+	int					saberThrowComboTarget;
+	int					saberThrowComboPower;
+	int					saberThrowComboRequestedAt;
+	int					saberThrowComboUntil;
+	int					saberThrowComboCastAt;
+	int					saberThrowComboCooldown;
+	qboolean			saberThrowComboStunOnly;
+	int					saberThrowComboChainTarget;
+	int					saberThrowComboChainAt;
 	int					saberThrowCompletionKey;
 	int					saberThrowCompletionMs;
 	qboolean			saberThrowPassedTarget; // current throw has flown past the target once
