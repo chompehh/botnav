@@ -117,11 +117,13 @@ BOOST_AUTO_TEST_CASE(absorb_recovery_starts_before_depletion_and_waits_for_reent
 	BOOST_CHECK(NewBotAI_ForceRecoveryReady(50, 10, 180, 1, 100, 200, 0, 10000));
 	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(49, 10, 100, 1, 100, 100, 1, 10000));
 	BOOST_CHECK(!NewBotAI_ForceRecoveryReady(100, -1, 100, 1, 100, 100, 1, 1000));
-	BOOST_CHECK(NewBotAI_DenyRecoveryEscape(74, 100, 300.0f, 101.0f));
-	BOOST_CHECK(NewBotAI_DenyRecoveryEscape(100, 39, 300.0f, 101.0f));
-	BOOST_CHECK(!NewBotAI_DenyRecoveryEscape(100, 40, 300.0f, 101.0f));
-	BOOST_CHECK(!NewBotAI_DenyRecoveryEscape(30, 10, 300.0f, -101.0f));
-	BOOST_CHECK(!NewBotAI_DenyRecoveryEscape(30, 10, 900.0f, 101.0f));
+	BOOST_CHECK(NewBotAI_DenyRecoveryEscape(74, 100, 0, 300.0f, 101.0f));
+	BOOST_CHECK(NewBotAI_DenyRecoveryEscape(100, 39, 0, 300.0f, 101.0f));
+	BOOST_CHECK(!NewBotAI_DenyRecoveryEscape(100, 40, 0, 300.0f, 101.0f));
+	BOOST_CHECK(NewBotAI_DenyRecoveryEscape(100, 100, 1, 321.0f, 101.0f));
+	BOOST_CHECK(!NewBotAI_DenyRecoveryEscape(100, 100, 1, 320.0f, 101.0f));
+	BOOST_CHECK(!NewBotAI_DenyRecoveryEscape(30, 10, 0, 300.0f, -101.0f));
+	BOOST_CHECK(!NewBotAI_DenyRecoveryEscape(30, 10, 0, 900.0f, 101.0f));
 }
 
 BOOST_AUTO_TEST_CASE(absorb_releases_for_health_or_force_only_when_threat_has_passed)

@@ -26871,14 +26871,14 @@ static qboolean NewBotAI_DarkDenyEscape(bot_state_t *bs)
 	if (bs->cur_ps.fd.forceSide != FORCE_DARKSIDE ||
 		enemy->fd.forceSide != FORCE_LIGHTSIDE || !bs->frame_Enemy_Vis ||
 		bs->frame_Enemy_Len <= 160.0f || bs->frame_Enemy_Len >= 900.0f ||
-		enemy->saberInFlight ||
-		(bs->currentEnemy->health >= 75 && enemy->fd.forcePower >= 40))
+		enemy->saberInFlight)
 		return qfalse;
 	VectorSubtract(enemy->origin, bs->cur_ps.origin, away);
 	away[2] = 0;
 	if (!VectorNormalize(away))
 		return qfalse;
 	return NewBotAI_DenyRecoveryEscape(bs->currentEnemy->health, enemy->fd.forcePower,
+		(enemy->fd.forcePowersActive & (1 << FP_ABSORB)) != 0,
 		bs->frame_Enemy_Len, DotProduct(enemy->velocity, away)) ? qtrue : qfalse;
 }
 
@@ -27698,7 +27698,9 @@ void NewBotAI_GetMovement(bot_state_t *bs)
 		{
 			NewBotAI_CombatDecision(bs, "CHASE: deny recovery", 1000,
 				"enemy %s at %.0fu", denyHeal ? "healing" : "escaping", bs->frame_Enemy_Len);
-			trap->EA_MoveForward(bs->client);
+			if (NewBotAI_SaberSafeFootwork(bs, bs->cur_ps.origin, bs->viewangles[YAW],
+				1, 0, qfalse))
+				trap->EA_MoveForward(bs->client);
 		}
 		else if (holdRange && !horizontalSwingStart)
 		{

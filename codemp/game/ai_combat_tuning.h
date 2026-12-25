@@ -213,10 +213,11 @@ static inline int NewBotAI_LightRecoveryFinished(int ready, int imminentThreat,
 		(absorbRemainingMs <= 0 || absorbRemainingMs > 1000);
 }
 
-static inline int NewBotAI_DenyRecoveryEscape(int health, int force,
+static inline int NewBotAI_DenyRecoveryEscape(int health, int force, int absorbActive,
 	float distance, float fleeingSpeed)
 {
-	return (health < 75 || force < 40) && distance > 160.0f &&
+	return (health < 75 || force < 40 || (absorbActive && distance > 320.0f)) &&
+		distance > 160.0f &&
 		distance < 900.0f && fleeingSpeed > 100.0f;
 }
 
