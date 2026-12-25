@@ -147,6 +147,66 @@ static inline int NewBotAI_ProtectCanPair(int darkEnemy, int comboEnabled, int a
 		(absorbAvailable && force >= protectCost + absorbCost)));
 }
 
+static inline int NewBotAI_LightKnockdownProtect(int lightSide, int darkEnemy,
+	int knockedDown, int imminentThreat)
+{
+	return lightSide && darkEnemy && (knockedDown || imminentThreat);
+}
+
+static inline int NewBotAI_LightHealWhileTrapped(int lightSide, int health,
+	int maxHealth, int force, int canHeal, int healthAdvantage,
+	int forceAdvantage, int immediateThreat)
+{
+	(void)force;
+	if (!lightSide || !canHeal || maxHealth <= 0 || health <= 0)
+		return 0;
+	if (health * 100 > maxHealth * 80)
+		return 0;
+	if (immediateThreat || healthAdvantage > 15 || forceAdvantage > 20)
+		return 0;
+	return 1;
+}
+
+static inline int NewBotAI_DarkVsLightBide(int darkSide, int lightEnemy,
+	float distance, int enemyForce, int enemyPullAvailable, int enemyAbsorbActive,
+	int ownForce, int ownHealth, int enemyHealth)
+{
+	(void)enemyAbsorbActive;
+	if (!darkSide || !lightEnemy || !isfinite(distance) ||
+		distance < 90.0f || distance > 220.0f)
+		return 0;
+	if (!enemyPullAvailable || enemyForce < 20)
+		return 0;
+	if (ownForce > enemyForce + 35)
+		return 0;
+	if (ownHealth >= enemyHealth + 20)
+		return 0;
+	return 1;
+}
+
+/* First intersection of the relative horizontal trajectory and the kick setup radius. */
+static inline float NewBotAI_KickArrivalMs(float dx, float dy, float vx, float vy,
+	float pullSpeed, float radius)
+{
+	float distance, a, b, c, discriminant, seconds;
+	if (!isfinite(dx) || !isfinite(dy) || !isfinite(vx) || !isfinite(vy) ||
+		!isfinite(pullSpeed) || !isfinite(radius) || pullSpeed < 0.0f || radius <= 0.0f)
+		return -1.0f;
+	distance = sqrtf(dx * dx + dy * dy);
+	if (distance <= radius)
+		return 0.0f;
+	vx -= pullSpeed * dx / distance;
+	vy -= pullSpeed * dy / distance;
+	a = vx * vx + vy * vy;
+	b = 2.0f * (dx * vx + dy * vy);
+	c = distance * distance - radius * radius;
+	discriminant = b * b - 4.0f * a * c;
+	if (a < 0.001f || b >= 0.0f || discriminant < 0.0f)
+		return -1.0f;
+	seconds = (-b - sqrtf(discriminant)) / (2.0f * a);
+	return seconds >= 0.0f && seconds <= 2.0f ? seconds * 1000.0f : -1.0f;
+}
+
 static inline int NewBotAI_AbsorbRetreatForce(int setting, float aggression)
 {
 	if (setting < 0) setting = 0;
