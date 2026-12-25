@@ -1590,6 +1590,8 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	bot_input_t bi;
 	int j;
 	qboolean elevatorEscape;
+	qboolean deferThrowWalk;
+	int deferredThrowAlt;
 	const qboolean duelAccept = NewBotAI_DuelAcceptInputActive(bs, time);
 	const qboolean holdCombat = BotNav_ShouldHoldCombat(bs);
 
@@ -1636,6 +1638,15 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	}
 	//retrieve the bot input
 	trap->EA_GetInput(bs->client, (float) time / 1000, &bi);
+	deferThrowWalk = g_newBotAI.integer && !duelAccept &&
+		NewBotAI_ThrowWalkSteering(bs->sfjWalking || bs->sfjRouteApproach,
+			bs->cur_ps.groundEntityNum != ENTITYNUM_NONE,
+			BotSFJ_PhaseInProgress(bs->sfjPhase), holdCombat, bs->frame_Enemy_Vis) &&
+		bs->cur_ps.weapon == WP_SABER &&
+		(bs->cur_ps.saberInFlight || (bi.actionflags & ACTION_ALT_ATTACK));
+	deferredThrowAlt = deferThrowWalk ? (bi.actionflags & ACTION_ALT_ATTACK) : 0;
+	if (deferThrowWalk)
+		bi.actionflags &= ~ACTION_ALT_ATTACK;
 	bs->saberThrowIsolationEmitted = qfalse;
 	if (g_newBotAI.integer)
 		NewBotAI_ObserveThrowIsolation(bs);
@@ -1668,7 +1679,8 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 		NewBotAI_ApplySaberHandover(bs, &bi, time);
 		NewBotAI_ApplySaberAdvance(bs, &bi);
 		NewBotAI_ApplyLateJumpFlipkick(bs, &bi, time);
-		NewBotAI_ApplySaberThrowInput(bs, &bi);
+		if (!deferThrowWalk)
+			NewBotAI_ApplySaberThrowInput(bs, &bi);
 	}
 	else
 	{
@@ -1719,6 +1731,21 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 			VectorNormalize(bi.dir);
 			bi.speed = 400;
 		}
+	}
+	if (deferThrowWalk && !bs->saberDefenseActive &&
+		!NewBotAI_IsSaberOnlyDuel(bs) &&
+		!NewBotAI_DuelPrepareInputActive(bs, time) &&
+		!BotSFJ_PostKickRetreat(bs) &&
+		NewBotAI_ThrowWalkSteering(bs->sfjWalking || bs->sfjRouteApproach,
+			bs->cur_ps.groundEntityNum != ENTITYNUM_NONE,
+			BotSFJ_PhaseInProgress(bs->sfjPhase), BotNav_ShouldHoldCombat(bs),
+			bs->frame_Enemy_Vis) &&
+		!(bi.actionflags & (ACTION_JUMP | ACTION_DELAYEDJUMP)) &&
+		!bs->sfjWallRunStage && !bs->sfjRouteWallStage &&
+		bs->escapeYawOverrideUntil <= time)
+	{
+		bi.actionflags |= deferredThrowAlt;
+		NewBotAI_ApplySaberThrowInput(bs, &bi);
 	}
 	BotNav_FilterFlagInput(bs, &bi);
 	if (!duelAccept)
@@ -21486,6 +21513,15 @@ static qboolean NewBotAI_ImmediateDarkForceThreat(bot_state_t *bs)
 		if (distance <= MAX_DRAIN_DISTANCE &&
 			(enemy->fd.forcePowersActive & ((1 << FP_DRAIN) | (1 << FP_GRIP) | (1 << FP_LIGHTNING))))
 			return qtrue;
+		if (NewBotAI_AbsorbDrainThreat(distance, MAX_DRAIN_DISTANCE,
+			enemy->fd.forceSide == FORCE_DARKSIDE,
+			(enemy->fd.forcePowersKnown & (1 << FP_DRAIN)) &&
+			!(g_forcePowerDisable.integer & (1 << FP_DRAIN)) &&
+			(enemy->duelInProgress || !(g_forcePowerDisableFFA.integer & (1 << FP_DRAIN))) &&
+			enemy->fd.forcePowerLevel[FP_DRAIN] > FORCE_LEVEL_0 &&
+			enemy->fd.forcePowerLevel[FP_DRAIN] <= FORCE_LEVEL_3 &&
+			enemy->fd.forcePower >= forcePowerNeeded[enemy->fd.forcePowerLevel[FP_DRAIN]][FP_DRAIN]))
+			return qtrue;
 		if (distance <= 256.0f && enemy->fd.forceSide == FORCE_DARKSIDE &&
 			enemy->fd.forcePower >= 20 &&
 			(enemy->fd.forcePowersKnown & ~g_forcePowerDisable.integer &
@@ -24061,6 +24097,11 @@ void NewBotAI_Draining(bot_state_t *bs)
 	const qboolean flipkickDrainEscape = (safeDrainVsThrow && NewBotAI_ShouldPreferFlipkickOverThrow(bs)) ? qtrue : qfalse;
 	const qboolean stabilizeVsSaberThrow = NewBotAI_ShouldStabilizeAgainstEnemySaberThrow(bs);
 	const qboolean maintainDrainlockTaps = (NewBotAI_IsPullkickDrainWindow(bs) || NewBotAI_IsDrainlockAdvantage(bs)) ? qtrue : qfalse;
+	const qboolean denyLightRecovery = NewBotAI_DarkDrainLightRecovery(
+		bs->cur_ps.fd.forceSide == FORCE_DARKSIDE,
+		bs->currentEnemy->client->ps.fd.forceSide == FORCE_LIGHTSIDE,
+		(bs->currentEnemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB)) != 0,
+		bs->cur_ps.fd.forcePower, hisForce) ? qtrue : qfalse;
 	qboolean shouldHold = qfalse;
 	int holdMs = 0;
 
@@ -24088,7 +24129,7 @@ void NewBotAI_Draining(bot_state_t *bs)
 		return;
 	}
 
-	if ((ourHealth < 100 || maintainDrainlockTaps) && hisForce && enemyVisible)
+	if ((ourHealth < 100 || maintainDrainlockTaps || denyLightRecovery) && hisForce && enemyVisible)
 	{
 		//Ordinary health-biased bots just want minimal drain taps to top their own health off,
 		//so they release the drain key almost immediately (one think) instead of holding it
@@ -25624,9 +25665,33 @@ enum
 	NEWBOTAI_PULL_TIMING_PULL_CLOSE
 };
 
+static int NewBotAI_ThrowComboForceCost(bot_state_t *bs, forcePowers_t power)
+{
+	int powerLevel = bs->cur_ps.fd.forcePowerLevel[power];
+
+	if (powerLevel <= FORCE_LEVEL_0 || powerLevel > FORCE_LEVEL_3)
+		return 1000;
+	if (power == FP_PULL && (g_tweakForce.integer & FT_WEAKPULL))
+		return 60;
+	if (power == FP_PUSH && (g_tweakWeapons.integer & WT_TRIBES))
+		return 95;
+	return forcePowerNeeded[powerLevel][power];
+}
+
+static int NewBotAI_PTKForceBudget(bot_state_t *bs)
+{
+	return NewBotAI_ThrowComboForceCost(bs, FP_SABERTHROW) +
+		NewBotAI_ThrowComboForceCost(bs, FP_PULL);
+}
+
 static qboolean NewBotAI_IsEnemyPullableForPTK(bot_state_t *bs)
 {
 	if (NewBotAI_IsEnemyPullable(bs))
+		return qtrue;
+	if (bs->frame_Enemy_Vis && bs->cur_ps.fd.forcePower >= NEWBOTAI_PTK_FORCE_BUDGET &&
+		!(bs->currentEnemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB)) &&
+		NewBotAI_PTKAllowsGuardedOpportunity(bs->frame_Enemy_Len,
+			CanCounterThrow(bs->currentEnemy, &g_entities[bs->client], qtrue) > 0))
 		return qtrue;
 	return bs->cur_ps.fd.forcePower >= 20 &&
 		!(bs->currentEnemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB)) &&
@@ -25649,6 +25714,10 @@ static int NewBotAI_GetPullkickTimingMode(bot_state_t *bs, qboolean pullActingOn
 	{
 		return NEWBOTAI_PULL_TIMING_STUN_ONLY;
 	}
+
+	if (!pullActingOnBot &&
+		CanCounterThrow(bs->currentEnemy, &g_entities[bs->client], qtrue) > 0)
+		return NEWBOTAI_PULL_TIMING_STUN_ONLY;
 
 	if (pullActingOnBot || NewBotAI_IsEnemyPullableForPTK(bs))
 	{
@@ -25752,7 +25821,7 @@ static qboolean NewBotAI_CanInitiateFlipkickUnderFanPressure(bot_state_t *bs)
 // Reuse the same post-attempt cooldown NewBotAI_Flipkick uses (lastFlipkickAttemptTime)
 // so once a scheduled jump fires it does not instantly re-arm on the next think.
 #define NEWBOTAI_PULLKICK_RANGED_EXTRA_DELAY_MS 120
-static void NewBotAI_SchedulePullkickJump(bot_state_t *bs)
+static void NewBotAI_SchedulePullkickJumpWithMode(bot_state_t *bs, qboolean stunOnly)
 {
 	float timeToRange;
 	int timingMode;
@@ -25785,7 +25854,18 @@ static void NewBotAI_SchedulePullkickJump(bot_state_t *bs)
 		return;
 	}
 
-	timeToRange = NewBotAI_GetPullkickTimeToKickRange(bs, qfalse, &timingMode);
+	if (stunOnly)
+	{
+		const float closing = NewBotAI_GetProjectedPullkickClosingSpeed(bs,
+			NEWBOTAI_PULL_TIMING_STUN_ONLY);
+		timingMode = bs->frame_Enemy_Len <= NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE ?
+			NEWBOTAI_PULL_TIMING_IMMEDIATE : NEWBOTAI_PULL_TIMING_STUN_ONLY;
+		timeToRange = timingMode == NEWBOTAI_PULL_TIMING_IMMEDIATE ? 0.0f :
+			(closing > 0.0f ?
+			 (bs->frame_Enemy_Len - NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE) * 1000.0f / closing : -1.0f);
+	}
+	else
+		timeToRange = NewBotAI_GetPullkickTimeToKickRange(bs, qfalse, &timingMode);
 	if (timingMode == NEWBOTAI_PULL_TIMING_IMMEDIATE)
 	{
 		bs->pullKickJumpTime = 0;
@@ -25808,6 +25888,15 @@ static void NewBotAI_SchedulePullkickJump(bot_state_t *bs)
 			NewBotAI_GetPullkickExtraDelayMs() + extraDelay +
 			NewBotAI_GetComboGapMs(NEWBOTAI_COMBO_PULL_KICK, bs->settings.skill, 0,
 				NewBotAI_GetDecisionMistakeChance(bs));
+		if (stunOnly &&
+			(bs->currentEnemy->client->ps.forceHandExtend != HANDEXTEND_FORCEPULL ||
+			 bs->currentEnemy->client->ps.forceHandExtendTime < bs->saberThrowComboCastAt + 400 ||
+			 !NewBotAI_StunKickScheduleAllowed(level.time, bs->pullKickJumpTime,
+				bs->currentEnemy->client->ps.forceHandExtendTime)))
+		{
+			bs->pullKickJumpTime = 0;
+			return;
+		}
 		NewBotAI_CombatDecision(bs, "PTK: kick scheduled", 0, "jump in %dms (arrival %.0fms + extra %d), range %.0f, timing %d",
 			bs->pullKickJumpTime - level.time, timeToRange, extraDelay, bs->frame_Enemy_Len, timingMode);
 	}
@@ -25817,11 +25906,15 @@ static void NewBotAI_SchedulePullkickJump(bot_state_t *bs)
 	}
 }
 
+static void NewBotAI_SchedulePullkickJump(bot_state_t *bs)
+{
+	NewBotAI_SchedulePullkickJumpWithMode(bs, qfalse);
+}
+
 static qboolean NewBotAI_IsPullkickOpportunity(bot_state_t *bs)
 {
 	const playerState_t *enemy;
 	int recentlyHit, canCounter;
-	const int ptkBias = (int)BotGetChanceBiasPercent(bot_ptk_aggressionbias.value);
 
 	if (!bs || !bs->currentEnemy || !bs->currentEnemy->client)
 	{
@@ -25848,15 +25941,14 @@ static qboolean NewBotAI_IsPullkickOpportunity(bot_state_t *bs)
 		level.time - bs->saberTacticLastHitTime <= NEWBOTAI_SABER_LANDED_HIT_WINDOW_MS;
 	canCounter = CanCounterThrow(bs->currentEnemy, &g_entities[bs->client], qtrue);
 	if ((bs->frame_Enemy_Len <= 384.0f &&
-		(canCounter <= 0 || NewBotAI_PTKAllowsGuardedOpportunity(
-			bs->frame_Enemy_Len, canCounter > 0, ptkBias)) &&
+		(NewBotAI_PTKAllowsGuardedOpportunity(bs->frame_Enemy_Len, canCounter > 0) ||
 		NewBotAI_PTKExposedOpportunity(bs->currentEnemy->health, recentlyHit,
 			BG_InKnockDown(enemy->legsAnim),
 			enemy->saberBlocked == BLOCKED_PARRY_BROKEN || PM_SaberInBrokenParry(enemy->saberMove),
 			BG_SaberInAttack(enemy->saberMove) || PM_SaberInStart(enemy->saberMove) ||
 				PM_SaberInTransition(enemy->saberMove),
 			NewBotAI_GetAntiDrainWeight(bs) > 0,
-			BotGetChanceBiasPercent(bot_ptk_aggressionbias.value))) ||
+			BotGetChanceBiasPercent(bot_ptk_aggressionbias.value)))) ||
 		NewBotAI_UrgentPullkick(bs))
 		return qtrue;
 
@@ -26825,14 +26917,14 @@ static qboolean NewBotAI_DarkDenyEscape(bot_state_t *bs)
 	if (bs->cur_ps.fd.forceSide != FORCE_DARKSIDE ||
 		enemy->fd.forceSide != FORCE_LIGHTSIDE || !bs->frame_Enemy_Vis ||
 		bs->frame_Enemy_Len <= 160.0f || bs->frame_Enemy_Len >= 900.0f ||
-		enemy->saberInFlight ||
-		(bs->currentEnemy->health >= 75 && enemy->fd.forcePower >= 40))
+		enemy->saberInFlight)
 		return qfalse;
 	VectorSubtract(enemy->origin, bs->cur_ps.origin, away);
 	away[2] = 0;
 	if (!VectorNormalize(away))
 		return qfalse;
 	return NewBotAI_DenyRecoveryEscape(bs->currentEnemy->health, enemy->fd.forcePower,
+		(enemy->fd.forcePowersActive & (1 << FP_ABSORB)) != 0,
 		bs->frame_Enemy_Len, DotProduct(enemy->velocity, away)) ? qtrue : qfalse;
 }
 
@@ -26904,6 +26996,16 @@ void NewBotAI_GetMovement(bot_state_t *bs)
 		(bs->currentEnemy->client->ps.fd.forcePowersActive & (1 << FP_HEAL)) &&
 		!bs->currentEnemy->client->ps.saberInFlight) ? qtrue : qfalse;
 	const qboolean denyEscape = NewBotAI_DarkDenyEscape(bs);
+	const qboolean ptkThrowPressure = bs->cur_ps.saberInFlight &&
+		((bs->saberThrowComboTarget == bs->currentEnemy->s.number + 1 &&
+		  bs->saberThrowComboPower == FP_PULL &&
+		  bs->saberThrowComboUntil >= level.time &&
+		  bs->cur_ps.fd.forcePower >= NewBotAI_ThrowComboForceCost(bs, FP_PULL)) ||
+		 (bs->saberThrowComboChainTarget == bs->currentEnemy->s.number + 1 &&
+		  bs->saberThrowComboChainAt > 0 &&
+		  level.time - bs->saberThrowComboChainAt >= 0 &&
+		  level.time - bs->saberThrowComboChainAt <= 1000 &&
+		  bs->pullKickJumpTime != 0));
 
 	bs->combatAction = BOT_COMBAT_ACTION_AGGRESSION;
 
@@ -27065,13 +27167,14 @@ void NewBotAI_GetMovement(bot_state_t *bs)
 	}
 
 	if (bs->cur_ps.saberInFlight && bs->saberThrowPhase != NEWBOTAI_THROW_RECALL &&
-		bs->frame_Enemy_Vis && bs->frame_Enemy_Len <= 200.0f &&
+		bs->frame_Enemy_Vis && bs->frame_Enemy_Len <=
+			(ptkThrowPressure ? NEWBOTAI_PULL_STUN_ONLY_RANGE : 200.0f) &&
 		NewBotAI_GetTotalHealthDelta(bs) >= 0 && NewBotAI_CanAttemptFlipkick(bs) &&
 		!NewBotAI_ShouldAvoidFlipkickForSafety(bs) &&
 		!NewBotAI_IsEnemySaberThreatImminent(bs) &&
 		!NewBotAI_IsLethalEnemySwingImminent(bs) &&
 		!(bs->currentEnemy->client->ps.fd.forcePowersActive & (1 << FP_DRAIN)) &&
-		(NewBotAI_IsSaberOnlyDuel(bs) || (g_forcePowerDisable.integer & (1 << FP_DRAIN)) ||
+		(ptkThrowPressure || NewBotAI_IsSaberOnlyDuel(bs) || (g_forcePowerDisable.integer & (1 << FP_DRAIN)) ||
 		 !(bs->currentEnemy->client->ps.fd.forcePowersKnown & (1 << FP_DRAIN)) ||
 		 bs->currentEnemy->client->ps.fd.forcePower < 20))
 	{
@@ -27652,7 +27755,9 @@ void NewBotAI_GetMovement(bot_state_t *bs)
 		{
 			NewBotAI_CombatDecision(bs, "CHASE: deny recovery", 1000,
 				"enemy %s at %.0fu", denyHeal ? "healing" : "escaping", bs->frame_Enemy_Len);
-			trap->EA_MoveForward(bs->client);
+			if (NewBotAI_SaberSafeFootwork(bs, bs->cur_ps.origin, bs->viewangles[YAW],
+				1, 0, qfalse))
+				trap->EA_MoveForward(bs->client);
 		}
 		else if (holdRange && !horizontalSwingStart)
 		{
@@ -29542,7 +29647,7 @@ static int NewBotAI_GetPTKWeight(bot_state_t *bs)
 	if (g_flipKickDamageScale.value > 0.0f && NewBotAI_CanAttemptFlipkick(bs))
 	{
 		const int throwLevel = bs->cur_ps.fd.forcePowerLevel[FP_SABERTHROW];
-		const qboolean canComboThrow = ourForce >= NEWBOTAI_PTK_FORCE_BUDGET &&
+		const qboolean canComboThrow = ourForce >= NewBotAI_PTKForceBudget(bs) &&
 			g_useWhileThrowing.integer && bs->cur_ps.weapon == WP_SABER &&
 			!bs->cur_ps.saberInFlight && !bs->cur_ps.saberHolstered &&
 			bs->cur_ps.saberCanThrow && bs->cur_ps.fd.saberAnimLevel != SS_STAFF &&
@@ -30618,7 +30723,6 @@ static qboolean NewBotAI_TryHiddenSaberThrow(bot_state_t *bs)
 {
 	playerState_t *ps = &g_entities[bs->client].client->ps;
 	vec3_t origin, mins, maxs, preferred, corridor, angles;
-	const qboolean routeOwnedMovement = (bs->sfjRoute || bs->sfjWalking) ? qtrue : qfalse;
 	int throwLevel = ps->fd.forcePowerLevel[FP_SABERTHROW];
 	int riseMs, dump;
 	float distance;
@@ -30633,7 +30737,7 @@ static qboolean NewBotAI_TryHiddenSaberThrow(bot_state_t *bs)
 			BotGetChanceBiasPercent(bot_saberthrowbias.value)) ||
 		bs->saberThrowObservationProtected || !bot_forcepowers.integer ||
 		NewBotAI_IsSaberOnlyDuel(bs) || NewBotAI_HasDroppedOwnSaber(bs) ||
-		(BotNav_ShouldHoldCombat(bs) && !routeOwnedMovement) ||
+		BotNav_ShouldHoldCombat(bs) ||
 		BotSFJ_PhaseInProgress(bs->sfjPhase) || bs->gripkickActive ||
 		ps->groundEntityNum == ENTITYNUM_NONE || ps->weapon != WP_SABER ||
 		ps->saberInFlight || ps->saberHolstered || !ps->saberCanThrow ||
@@ -31321,20 +31425,18 @@ static void NewBotAI_FilterThrowPush(bot_state_t *bs, bot_input_t *bi)
 
 static void NewBotAI_PreserveThrowMovement(bot_input_t *bi)
 {
-	vec3_t forward, right, angles;
-	int forwardMove = ((bi->actionflags & ACTION_MOVEFORWARD) ? 1 : 0) -
-		((bi->actionflags & ACTION_MOVEBACK) ? 1 : 0);
-	int rightMove = ((bi->actionflags & ACTION_MOVERIGHT) ? 1 : 0) -
-		((bi->actionflags & ACTION_MOVELEFT) ? 1 : 0);
+	float x, y, speed;
+	int forwardMove = (bi->actionflags & ACTION_MOVEBACK) ? -1 :
+		((bi->actionflags & ACTION_MOVEFORWARD) ? 1 : 0);
+	int rightMove = (bi->actionflags & ACTION_MOVERIGHT) ? 1 :
+		((bi->actionflags & ACTION_MOVELEFT) ? -1 : 0);
 
-	if (!forwardMove && !rightMove)
+	if ((!forwardMove && !rightMove) || bi->dir[2])
 		return;
-	VectorSet(angles, 0, bi->viewangles[YAW], 0);
-	AngleVectors(angles, forward, right, NULL);
-	VectorScale(forward, (float)forwardMove, bi->dir);
-	VectorMA(bi->dir, (float)rightMove, right, bi->dir);
-	VectorNormalize(bi->dir);
-	bi->speed = 400.0f;
+	NewBotAI_ThrowMovementWorld(bi->dir[0], bi->dir[1], bi->speed,
+		bi->viewangles[YAW], forwardMove, rightMove, &x, &y, &speed);
+	VectorSet(bi->dir, x, y, 0.0f);
+	bi->speed = speed;
 	bi->actionflags &= ~(ACTION_MOVEFORWARD | ACTION_MOVEBACK | ACTION_MOVELEFT | ACTION_MOVERIGHT);
 }
 
@@ -32580,6 +32682,7 @@ static void NewBotAI_TrySaberThrowDefenseBreak(bot_state_t *bs, bot_input_t *bi,
 		!bot_forcepowers.integer || !g_useWhileThrowing.integer || NewBotAI_IsSaberOnlyDuel(bs) ||
 		bs->saberThrowPhase == NEWBOTAI_THROW_RECALL || bs->saberThrowStartTime <= 0 ||
 		bs->saberThrowBreakKey == bs->saberThrowStartTime || ps->isJediMaster ||
+		(bs->saberThrowComboTarget && bs->saberThrowComboUntil >= level.time) ||
 		ps->saberEntityNum <= 0 || ps->saberEntityNum >= ENTITYNUM_WORLD ||
 		!g_entities[ps->saberEntityNum].inuse || !bs->frame_Enemy_Vis ||
 		ps->groundEntityNum == ENTITYNUM_NONE || ps->forceHandExtend != HANDEXTEND_NONE ||
@@ -32650,8 +32753,8 @@ static void NewBotAI_TrySaberThrowDefenseBreak(bot_state_t *bs, bot_input_t *bi,
 	VectorNormalize(toEnemy);
 	VectorSubtract(enemy->velocity, ps->velocity, relativeMovement);
 	outwardSpeed = DotProduct(relativeMovement, toEnemy);
-	preferPull = outwardSpeed > 40.0f ||
-		(outwardSpeed >= -40.0f && (bs->settings.skill >= 7.0f || BotGetAggressionBias(bs) > 0.0f));
+	preferPull = NewBotAI_ThrowBreakPreferPull(bs->currentEnemy->health, outwardSpeed,
+		bs->settings.skill, BotGetAggressionBias(bs)) ? qtrue : qfalse;
 	power = canPull && (preferPull || !canPush) ? FP_PULL : FP_PUSH;
 	ps->fd.forcePowerSelected = power;
 	if (power == FP_PULL)
@@ -33120,7 +33223,7 @@ qboolean NewBotAI_IsEnemyPullable(bot_state_t *bs) {
 
 	if (BG_InKnockDown(bs->currentEnemy->client->ps.legsAnim)) 
 		return qtrue;
-	if (bs->currentEnemy->client->ps.groundEntityNum != ENTITYNUM_NONE - 1)
+	if (bs->currentEnemy->client->ps.groundEntityNum == ENTITYNUM_NONE)
 		return qtrue;
 	if (bs->currentEnemy->client->ps.fd.forcePower < 20)
 		return qtrue;
@@ -33145,6 +33248,11 @@ int NewBotAI_GetPull(bot_state_t *bs) {
 		bs->currentEnemy->client->ps.saberInFlight,
 		NewBotAI_IsEnemySaberThreatImminent(bs), NewBotAI_IsIncomingSaberThrowLethal(bs),
 		ourForce, ourHealth) ? qtrue : qfalse;
+	const qboolean pendingThrowPull = bs->cur_ps.saberInFlight &&
+		bs->saberThrowComboTarget == bs->currentEnemy->s.number + 1 &&
+		bs->saberThrowComboPower == FP_PULL &&
+		bs->saberThrowComboUntil >= level.time &&
+		bs->cur_ps.saberDidThrowTime >= bs->saberThrowComboRequestedAt;
 	int healthDiff = ourHealth - hisHealth;
 	float weight = (float)healthDiff;
 	int ptkWeight = 0;
@@ -33177,13 +33285,14 @@ int NewBotAI_GetPull(bot_state_t *bs) {
 		return 0; //pull-kicks must be initiated from the ground
 	if (NewBotAI_ShouldPreDefenseAgainstCollapse(bs) && ourForce < 55)
 		return 0;
-	if (g_flipKick.integer && NewBotAI_CanAttemptFlipkick(bs) && bs->frame_Enemy_Len <= NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE)
+	if (!pendingThrowPull && g_flipKick.integer && NewBotAI_CanAttemptFlipkick(bs) &&
+		bs->frame_Enemy_Len <= NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE)
 		return 0; //already in immediate flipkick range: don't overshoot by pulling
 	if (!bs->frame_Enemy_Vis)
 		return 0;
 	if (bs->currentEnemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB))
 		return 0;
-	if (ourForce < 21)
+	if (ourForce < 20 || (ourForce == 20 && !pendingThrowPull))
 		return 0;
 	if (stabilizeVsSaberThrow &&
 		!(safeThrowPull && NewBotAI_HasStableSaberThrowDefenseAlignment(bs)))
@@ -33211,13 +33320,14 @@ int NewBotAI_GetPull(bot_state_t *bs) {
 		weight = 1;
 
 	ptkWeight = NewBotAI_GetPTKWeight(bs);
-	if (ptkWeight > 0 && NewBotAI_ShouldSkipPullForNaturalFlipkickPTK(bs))
+	if (!pendingThrowPull && ptkWeight > 0 && NewBotAI_ShouldSkipPullForNaturalFlipkickPTK(bs))
 	{
 		//PTK is already likely to land from current proximity/momentum, so keep the
 		//20 FP pull for follow-up pressure and let kick/throw paths handle the damage.
 		return 0;
 	}
-	if (!safeThrowPull && ptkWeight > 0 && ourForce > 25 && ourForce < NEWBOTAI_PTK_FORCE_BUDGET &&
+	if (!safeThrowPull && !pendingThrowPull && ptkWeight > 0 &&
+		ourForce > 25 && ourForce < NEWBOTAI_PTK_FORCE_BUDGET &&
 		!NewBotAI_UrgentPullkick(bs))
 	{
 		//PTK-weighted window but not enough bank for the full pull+throw budget yet:
@@ -33229,6 +33339,9 @@ int NewBotAI_GetPull(bot_state_t *bs) {
 		/* Commit-quality gate: only force PTK when range/timing lane is stable. */
 		return 0;
 	}
+	if (pendingThrowPull && NewBotAI_IsPullkickOpportunity(bs) &&
+		(NewBotAI_IsStablePTKCommitWindow(bs) || hisHealth <= 25))
+		return (int)weight + ptkWeight;
 	if (ptkWeight <= 0 && ourForce <= 30 && hisForce >= ourForce)
 	{
 		//No strong PTK conversion window and reserve is low: keep FP for exits/recovery.
@@ -33797,6 +33910,11 @@ int NewBotAI_GetDrain(bot_state_t *bs) {
 		return weight;
 	}
 
+	if (NewBotAI_DarkDrainLightRecovery(bs->cur_ps.fd.forceSide == FORCE_DARKSIDE,
+		bs->currentEnemy->client->ps.fd.forceSide == FORCE_LIGHTSIDE, 0,
+		ourForce, hisForce))
+		return 120;
+
 	if (NewBotAI_GetAntiDarkDrainBonus(
 		bs->currentEnemy->client->ps.fd.forceSide == FORCE_DARKSIDE,
 		(bs->currentEnemy->client->ps.fd.forcePowersKnown & (1 << FP_HEAL)) ? 1 : 0,
@@ -34077,6 +34195,10 @@ int NewBotAI_GetSaberthrow(bot_state_t* bs) {
 	const float maxThrowRange = NewBotAI_SaberThrowMaxRange(saberthrowBias,
 		bs->cur_ps.fd.forcePowerLevel[FP_SABERTHROW]);
 	int weight = 0;
+	int ptkWeight;
+	int ptkPullWeight;
+	qboolean ptkAvailable;
+	qboolean recentPTK;
 	qboolean counterThrow = qfalse;
 	qboolean gripThrowCombo = qfalse;
 	qboolean antiDrainDump;
@@ -34151,9 +34273,28 @@ int NewBotAI_GetSaberthrow(bot_state_t* bs) {
 	{
 		return 0;
 	}
+	ptkWeight = NewBotAI_GetPTKWeight(bs);
+	ptkPullWeight = ptkWeight > 0 ? NewBotAI_GetPull(bs) : 0;
+	ptkAvailable = ptkWeight > 0 && g_useWhileThrowing.integer &&
+		ourForce >= NewBotAI_PTKForceBudget(bs) &&
+		bs->frame_Enemy_Len >= 96.0f && bs->frame_Enemy_Len <= 640.0f &&
+		bs->cur_ps.saberCanThrow && !bs->cur_ps.saberHolstered &&
+		bs->cur_ps.fd.saberAnimLevel != SS_STAFF &&
+		!bs->cur_ps.fd.forceButtonNeedRelease &&
+		bs->cur_ps.forceHandExtend == HANDEXTEND_NONE &&
+		bs->cur_ps.powerups[PW_DISINT_4] <= level.time &&
+		bs->cur_ps.weaponTime <= level.clients[bs->client].saberDelay &&
+		WP_ForcePowerUsable(&g_entities[bs->client], FP_PULL) &&
+		ForcePowerUsableOn(&g_entities[bs->client], bs->currentEnemy, FP_PULL) &&
+		ptkPullWeight > 0;
+	recentPTK = bs->saberThrowComboChainTarget == bs->currentEnemy->s.number + 1 &&
+		bs->saberThrowComboChainAt > 0 &&
+		bs->lastFlipkickAttemptTime - 300 >= bs->saberThrowComboChainAt &&
+		level.time >= bs->lastFlipkickAttemptTime - 300 &&
+		level.time - (bs->lastFlipkickAttemptTime - 300) <= 3500;
 	if (NewBotAI_ConserveThrowForce(ourForce, hisForce, totalHealthLead,
 		(bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB)) != 0,
-		enemyKnockedDown, NewBotAI_GetPTKWeight(bs), antiDrainDump))
+		enemyKnockedDown, ptkWeight, ptkAvailable, antiDrainDump))
 	{
 		return 0;
 	}
@@ -34290,7 +34431,7 @@ int NewBotAI_GetSaberthrow(bot_state_t* bs) {
 				armorForceBonus += armorForceBonusStep;
 			}
 		}
-		if (enemyStableDefense && !aggressiveFinishWindow && !antiDrainDump)
+		if (enemyStableDefense && !aggressiveFinishWindow && !antiDrainDump && !ptkAvailable)
 		{
 			return 0;
 		}
@@ -34305,6 +34446,9 @@ int NewBotAI_GetSaberthrow(bot_state_t* bs) {
 		}
 	}
 
+	if (!NewBotAI_ShouldPreferFlipkickOverThrow(bs))
+		weight = NewBotAI_PTKThrowPriority(weight, ptkPullWeight, ptkWeight,
+			ptkAvailable, recentPTK);
 	if (counterThrow && weight < 40)
 		weight = 40;
 	if (gripThrowCombo && weight < 50)
@@ -34433,8 +34577,8 @@ static int NewBotAI_GetForceDecisionBonus(bot_state_t *bs, int response)
 	learnedBonus = G_BotLearnBonus(&g_entities[bs->client], bs->currentEnemy, stimulus, response,
 		(response == BOTLEARN_TOK_PULL && NewBotAI_IsPullkickOpportunity(bs)) ?
 			BOTLEARN_TOK_KICK : BOTLEARN_TOK_NONE, bs->settings.skill);
-	//Human PTKs are recorded as pull -> jump (the kick is the jump into the target):
-	//1426 human samples vs 18 for pull -> kick. Score the PTK by the better of the two.
+	//Pull -> jump can also represent a pullkick; it does not prove a preceding throw.
+	//Score the pull preference by the better of the two recorded follow-ups.
 	if (response == BOTLEARN_TOK_PULL && NewBotAI_IsPullkickOpportunity(bs))
 	{
 		const int jumpBonus = G_BotLearnBonus(&g_entities[bs->client], bs->currentEnemy, stimulus,
@@ -34671,7 +34815,7 @@ static void NewBotAI_DebugForceChoice(bot_state_t *bs, const int *scores, int ch
 	if (!bot_combatdebug.integer)
 		return;
 	if (choice == 1 && NewBotAI_IsPullkickOpportunity(bs))
-		Q_strncpyz(decision, "PTK (pull->kick)", sizeof(decision));
+		Q_strncpyz(decision, "PK (pull->kick)", sizeof(decision));
 	else if (choice == 2 && !side)
 		Q_strncpyz(decision, "GRIP (gripkick setup)", sizeof(decision));
 	else if (choice == 3 && !side && bs->currentEnemy && bs->currentEnemy->client)
@@ -34700,7 +34844,7 @@ static void NewBotAI_DebugThrowCombo(bot_state_t *bs, qboolean useTheForce, int 
 	if (!bot_combatdebug.integer)
 		return;
 	NewBotAI_CombatDecision(bs, !useTheForce ? "SABERTHROW" :
-		selected == FP_PULL ? "SABERTHROW + PULL (PTK)" :
+		selected == FP_PULL ? "PTK SETUP (throw -> pull -> kick)" :
 		selected == FP_PUSH ? "SABERTHROW + PUSH" : "SABERTHROW + FORCE", 1000,
 		"throw weight %d, range %.0f, force %d, aggression %.1f, throw bias %.1f",
 		throwWeight, bs->frame_Enemy_Len, bs->cur_ps.fd.forcePower,
@@ -34785,14 +34929,16 @@ static qboolean NewBotAI_RunPPK(bot_state_t *bs)
 	{
 		const int pushLevel = (g_tweakWeapons.integer & WT_TRIBES) ?
 			FORCE_LEVEL_2 : ps->fd.forcePowerLevel[FP_PUSH];
+		const float closing = NewBotAI_GetProjectedPullkickClosingSpeed(bs,
+			NEWBOTAI_PULL_TIMING_STUN_ONLY);
 		int defenseLevel = enemy->client->ps.fd.forcePowerLevel[FP_PUSH];
 		qboolean finalPush;
 
 		if (NewBotAI_PPKFinishForKick(bs->ppkPulls, bs->frame_Enemy_Len,
-			NewBotAI_GetProjectedPullkickClosingSpeed(bs, NEWBOTAI_PULL_TIMING_STUN_ONLY),
+			closing,
 			NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE,
 			NewBotAI_PTKStunKickRange(NEWBOTAI_PULL_STUN_ONLY_RANGE,
-				NewBotAI_GetPTKWeight(bs))))
+				NewBotAI_GetPTKWeight(bs), NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE, closing)))
 		{
 			NewBotAI_SchedulePullkickJump(bs);
 			if (bs->frame_Enemy_Len <= NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE &&
@@ -34961,12 +35107,110 @@ static qboolean NewBotAI_RunSevereForceRecovery(bot_state_t *bs)
 	return qtrue;
 }
 
+static void NewBotAI_QueueThrowCombo(bot_state_t *bs, int power)
+{
+	bs->saberThrowComboTarget = bs->currentEnemy->s.number + 1;
+	bs->saberThrowComboPower = power;
+	bs->saberThrowComboRequestedAt = level.time;
+	bs->saberThrowComboUntil = level.time + 1400;
+	bs->saberThrowComboCastAt = 0;
+}
+
+static qboolean NewBotAI_RunThrowCombo(bot_state_t *bs)
+{
+	playerState_t *ps = &g_entities[bs->client].client->ps;
+	gentity_t *enemy = bs->currentEnemy;
+	int power = bs->saberThrowComboPower;
+	int saberNum = ps->saberEntityNum;
+	int saberValid = saberNum > 0 && saberNum < ENTITYNUM_WORLD &&
+		g_entities[saberNum].inuse;
+	int timing;
+	float saberDistance = saberValid && enemy && enemy->client ?
+		Distance(g_entities[saberNum].r.currentOrigin, enemy->client->ps.origin) : 0.0f;
+
+	if (!bs->saberThrowComboTarget)
+		return qfalse;
+	if (ps->saberInFlight)
+		NewBotAI_SyncSaberThrowStart(bs);
+	if (!enemy || !enemy->client || !enemy->inuse || enemy->health <= 0 ||
+		bs->saberThrowComboTarget != enemy->s.number + 1 ||
+		(power != FP_PULL && power != FP_PUSH) || !bot_forcepowers.integer ||
+		!g_useWhileThrowing.integer || NewBotAI_IsSaberOnlyDuel(bs) ||
+		BotNav_ShouldHoldCombat(bs) || bs->saberDefenseActive ||
+		NewBotAI_GetThrowSurvivalDefense(bs) != NEWBOTAI_THROW_DEFENSE_NONE ||
+		NewBotAI_IsIncomingSaberThrowLethal(bs) || NewBotAI_IsLethalEnemySwingImminent(bs) ||
+		!bs->frame_Enemy_Vis || enemy->client->invulnerableTimer > level.time ||
+		(enemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB)) ||
+		(g_forcePowerDisable.integer & (1 << power)) ||
+		!(ps->fd.forcePowersKnown & (1 << power)) ||
+		ps->groundEntityNum == ENTITYNUM_NONE ||
+		(bs->frame_Enemy_Len < 96.0f && !bs->saberThrowComboCastAt) ||
+		bs->frame_Enemy_Len > 640.0f ||
+		(ps->saberInFlight && bs->saberThrowPhase == NEWBOTAI_THROW_RECALL))
+	{
+		bs->saberThrowComboTarget = 0;
+		return qfalse;
+	}
+	if (bs->saberThrowComboCastAt)
+	{
+		if (NewBotAI_PPKCastConfirmed(bs->saberThrowComboCooldown,
+			ps->powerups[PW_DISINT_4], ps->powerups[PW_PULL], power == FP_PULL))
+		{
+			bs->saberThrowComboTarget = 0;
+			if (power == FP_PULL)
+			{
+				bs->saberThrowComboChainTarget = enemy->s.number + 1;
+				bs->saberThrowComboChainAt = level.time;
+				if (bs->frame_Enemy_Len <= NEWBOTAI_IMMEDIATE_FLIPKICK_RANGE &&
+					NewBotAI_IsFlipkickSetupReadyForThrow(bs, qtrue))
+					NewBotAI_Flipkick(bs);
+				else
+					NewBotAI_SchedulePullkickJumpWithMode(bs, bs->saberThrowComboStunOnly);
+			}
+			return qtrue;
+		}
+		if (level.time - bs->saberThrowComboCastAt <= 250)
+			return qtrue;
+		bs->saberThrowComboTarget = 0;
+		return qfalse;
+	}
+	timing = NewBotAI_ThrowComboTiming(level.time, bs->saberThrowComboRequestedAt,
+		bs->saberThrowComboUntil, ps->saberInFlight, ps->saberDidThrowTime,
+		saberValid, bs->frame_Enemy_Len, saberDistance);
+	if (timing == NEWBOTAI_THROW_COMBO_CANCEL)
+	{
+		bs->saberThrowComboTarget = 0;
+		return qfalse;
+	}
+	if (timing == NEWBOTAI_THROW_COMBO_WAIT)
+		return qtrue;
+	if (!NewBotAI_CanUseForcePowerNow(bs, (forcePowers_t)power) ||
+		!WP_ForcePowerUsable(&g_entities[bs->client], (forcePowers_t)power) ||
+		ps->fd.forcePower < NewBotAI_ThrowComboForceCost(bs, (forcePowers_t)power) ||
+		!ForcePowerUsableOn(&g_entities[bs->client], enemy, (forcePowers_t)power) ||
+		(power == FP_PULL ? NewBotAI_GetPull(bs) <= 0 : NewBotAI_GetPush(bs) <= 0))
+	{
+		bs->saberThrowComboTarget = 0;
+		return qfalse;
+	}
+	if (ps->fd.forceButtonNeedRelease || ps->forceHandExtend != HANDEXTEND_NONE ||
+		ps->powerups[PW_DISINT_4] > level.time ||
+		ps->weaponTime > level.clients[bs->client].saberDelay || !(level.framenum % 2))
+		return qtrue;
+	bs->saberThrowComboCooldown = ps->powerups[PW_DISINT_4];
+	bs->saberThrowComboStunOnly = power == FP_PULL &&
+		NewBotAI_GetPullkickTimingMode(bs, qfalse) == NEWBOTAI_PULL_TIMING_STUN_ONLY;
+	bs->saberThrowComboCastAt = level.time;
+	ps->fd.forcePowerSelected = power;
+	trap->EA_ForcePower(bs->client);
+	return qtrue;
+}
+
 void NewBotAI_GetDSForcepower(bot_state_t *bs)
 {
 	vec3_t a_fo;
 	qboolean useTheForce = qfalse;
 	qboolean firedImmediatePull = qfalse;
-	qboolean ptkThrowSelected = qfalse;
 	int pushWeight, pullWeight, lightningWeight, drainWeight, gripWeight;//, doNothingWeight;
 	int scores[6], choice = -1, throwWeight = 0;
 	const float biasScale = NewBotAI_ForceChoiceBiasScale(bs->settings.skill);
@@ -34978,6 +35222,7 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 
 	if (NewBotAI_GetThrowSurvivalDefense(bs) != NEWBOTAI_THROW_DEFENSE_NONE)
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		NewBotAI_ClearLightningBurst(bs);
 		if (NewBotAI_GetThrowSurvivalDefense(bs) == NEWBOTAI_THROW_DEFENSE_DRAIN)
@@ -34989,6 +35234,7 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 	}
 	if (NewBotAI_TryReactiveForcePull(bs))
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		return;
 	}
@@ -34997,11 +35243,13 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 		!(NewBotAI_WantsLightningDrainResponse(bs) &&
 		  NewBotAI_ReadyRecoveryDrain(bs, bs->currentEnemy)))
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		return;
 	}
 	if (NewBotAI_HandleRecoveryRollForcepower(bs))
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		return;
 	}
@@ -35025,6 +35273,7 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 	if (NewBotAI_IsEnemySaberThreatImminent(bs) &&
 		NewBotAI_ShouldEmergencyDrainRollSaberThrow(bs))
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		NewBotAI_ApplySidewaysDrainRoll(bs, qtrue);
 		return;
@@ -35032,6 +35281,7 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 	if (NewBotAI_IsEnemySaberThreatImminent(bs) &&
 		NewBotAI_ShouldPlaySafeDrainVsSaberThrow(bs))
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		if (drainWeight > minWeight)
 		{
@@ -35042,19 +35292,26 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 	}
 	if (NewBotAI_IsEnemySaberThreatImminent(bs))
 	{
+		bs->saberThrowComboTarget = 0;
 		NewBotAI_ClearLightningBurst(bs);
 		bs->ppkStage = 0;
 		return;
 	}
 	if (NewBotAI_RunSevereForceRecovery(bs))
+	{
+		bs->saberThrowComboTarget = 0;
 		return;
+	}
 	if (NewBotAI_ConserveForSaberVsPullThrow(bs))
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		bs->forceChoiceUntil = 0;
 		NewBotAI_ClearLightningBurst(bs);
 		return;
 	}
+	if (NewBotAI_RunThrowCombo(bs))
+		return;
 	if (NewBotAI_RunPPK(bs))
 		return;
 	pullWeight = NewBotAI_GetPull(bs);
@@ -35221,14 +35478,8 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 		//normal force-power selection above so it can override a less useful pick.
 		if (!NewBotAI_IsRawSwingCounterThrow(bs))
 		{
-			const qboolean returnPTK = NewBotAI_ReturnSaberCounterBonus(bs->settings.skill,
-				NewBotAI_IsEnemySaberInReturnPhase(bs)) > 0 &&
-				NewBotAI_GetPTKWeight(bs) > 0 && NewBotAI_GetPull(bs) > 0;
-			const qboolean ptkWeighted = ((BotGetAggressionBias(bs) > 0.0f ||
-				bot_ptk_aggressionbias.value >= 50.0f || returnPTK || NewBotAI_UrgentPullkick(bs) ||
-				bs->currentEnemy->health <= 50 ||
-				BG_InKnockDown(bs->currentEnemy->client->ps.legsAnim)) &&
-				NewBotAI_GetPTKWeight(bs) > 0 && NewBotAI_GetPull(bs) > 0) ? qtrue : qfalse;
+			const qboolean ptkWeighted = (NewBotAI_GetPTKWeight(bs) > 0 &&
+				NewBotAI_GetPull(bs) > 0) ? qtrue : qfalse;
 			if (ptkWeighted && g_useWhileThrowing.integer &&
 				!bs->cur_ps.fd.forceButtonNeedRelease &&
 				bs->cur_ps.forceHandExtend == HANDEXTEND_NONE &&
@@ -35239,7 +35490,7 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 				!(g_forcePowerDisable.integer & (1 << FP_PULL)) &&
 				(bs->cur_ps.fd.forcePowersKnown & (1 << FP_PULL)) &&
 				bs->cur_ps.groundEntityNum != ENTITYNUM_NONE &&
-				bs->cur_ps.fd.forcePower >= NEWBOTAI_PTK_FORCE_BUDGET &&
+				bs->cur_ps.fd.forcePower >= NewBotAI_PTKForceBudget(bs) &&
 				!(bs->currentEnemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB)) &&
 				bs->frame_Enemy_Len >= 96 && bs->frame_Enemy_Len <= 640 &&
 				!NewBotAI_ShouldSkipPullForNaturalFlipkickPTK(bs))
@@ -35247,11 +35498,11 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 				level.clients[bs->client].ps.fd.forcePowerSelected = FP_PULL;
 				NewBotAI_ApplyPullMistake(bs);
 				useTheForce = qtrue;
-				ptkThrowSelected = (level.clients[bs->client].ps.fd.forcePowerSelected == FP_PULL);
 			}
 			else if (!ptkWeighted && !(g_forcePowerDisable.integer & (1 << FP_PUSH)) &&
 				(bs->cur_ps.fd.forcePowersKnown & (1 << FP_PUSH)) &&
-				bs->cur_ps.fd.forcePower >= NEWBOTAI_PTK_FORCE_BUDGET &&
+				bs->cur_ps.fd.forcePower >= NewBotAI_ThrowComboForceCost(bs, FP_SABERTHROW) +
+					NewBotAI_ThrowComboForceCost(bs, FP_PUSH) &&
 				bs->frame_Enemy_Len >= 96 && bs->frame_Enemy_Len <= 640)
 			{
 				level.clients[bs->client].ps.fd.forcePowerSelected = FP_PUSH;
@@ -35259,6 +35510,13 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 			}
 		}
 		NewBotAI_DebugThrowCombo(bs, useTheForce, throwWeight);
+		if (useTheForce &&
+			(level.clients[bs->client].ps.fd.forcePowerSelected == FP_PULL ||
+			 level.clients[bs->client].ps.fd.forcePowerSelected == FP_PUSH))
+		{
+			NewBotAI_QueueThrowCombo(bs, level.clients[bs->client].ps.fd.forcePowerSelected);
+			useTheForce = qfalse;
+		}
 	}
 
 	if (!firedImmediatePull &&
@@ -35270,8 +35528,6 @@ void NewBotAI_GetDSForcepower(bot_state_t *bs)
 		(!bs->currentEnemy->client->invulnerableTimer || (bs->currentEnemy->client->invulnerableTimer <= level.time)))
 	{
 		trap->EA_ForcePower(bs->client);
-		if (ptkThrowSelected && level.clients[bs->client].ps.fd.forcePowerSelected == FP_PULL)
-			NewBotAI_SchedulePullkickJump(bs);
 	}
 }
 
@@ -35357,7 +35613,6 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 {
 	vec3_t a_fo;
 	qboolean useTheForce = qfalse;
-	qboolean ptkThrowSelected = qfalse;
 	int pullWeight, pushWeight, absorbWeight, protectWeight, healWeight;
 	int minWeight = 0;
 	int scores[6], choice = -1, throwWeight = 0;
@@ -35366,16 +35621,19 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 
 	if (NewBotAI_TryReactiveForcePull(bs))
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		return;
 	}
 	if (NewBotAI_HandleRecoveryRollForcepower(bs))
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		return;
 	}
 	if (NewBotAI_IsEnemySaberThreatImminent(bs))
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		return;
 	}
@@ -35384,6 +35642,7 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 		const int active = bs->cur_ps.fd.forcePowersActive & (1 << FP_ABSORB);
 		const qboolean darkThreat = bs->currentEnemy->client->ps.fd.forceSide == FORCE_DARKSIDE ||
 			NewBotAI_NearbyDarkThreat(bs, MAX_DRAIN_DISTANCE + 128.0f);
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		if (!NewBotAI_LightRecoveryReady(bs) && !NewBotAI_ImmediateDarkForceThreat(bs))
 		{
@@ -35423,6 +35682,7 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 		 !(bs->cur_ps.fd.forcePowersActive & (1 << FP_PROTECT))) &&
 		(level.framenum % 2))
 	{
+		bs->saberThrowComboTarget = 0;
 		level.clients[bs->client].ps.fd.forcePowerSelected = FP_ABSORB;
 		trap->EA_ForcePower(bs->client);
 		return;
@@ -35440,6 +35700,7 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 		(bs->cur_ps.fd.forcePower < NewBotAI_DefenseActivationCost(bs, FP_ABSORB) ||
 		 WP_ForcePowerUsable(&g_entities[bs->client], FP_ABSORB)))
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		if (NewBotAI_DefenseStartLegal(bs, FP_ABSORB) && (level.framenum % 2))
 		{
@@ -35449,19 +35710,26 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 		return;
 	}
 	if (NewBotAI_RunSevereForceRecovery(bs))
+	{
+		bs->saberThrowComboTarget = 0;
 		return;
+	}
 	//Disengaged in a bot_conservation window - hold off on discretionary spending.
 	if (bs->conserveUntil > level.time)
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		return;
 	}
 	if (NewBotAI_ConserveForSaberVsPullThrow(bs))
 	{
+		bs->saberThrowComboTarget = 0;
 		bs->ppkStage = 0;
 		bs->forceChoiceUntil = 0;
 		return;
 	}
+	if (NewBotAI_RunThrowCombo(bs))
+		return;
 	if (NewBotAI_RunPPK(bs))
 		return;
 
@@ -35552,14 +35820,8 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 		//normal force-power selection above so it can override a less useful pick.
 		if (!NewBotAI_IsRawSwingCounterThrow(bs))
 		{
-			const qboolean returnPTK = NewBotAI_ReturnSaberCounterBonus(bs->settings.skill,
-				NewBotAI_IsEnemySaberInReturnPhase(bs)) > 0 &&
-				NewBotAI_GetPTKWeight(bs) > 0 && NewBotAI_GetPull(bs) > 0;
-			const qboolean ptkWeighted = ((BotGetAggressionBias(bs) > 0.0f ||
-				bot_ptk_aggressionbias.value >= 50.0f || returnPTK || NewBotAI_UrgentPullkick(bs) ||
-				bs->currentEnemy->health <= 50 ||
-				BG_InKnockDown(bs->currentEnemy->client->ps.legsAnim)) &&
-				NewBotAI_GetPTKWeight(bs) > 0 && NewBotAI_GetPull(bs) > 0) ? qtrue : qfalse;
+			const qboolean ptkWeighted = (NewBotAI_GetPTKWeight(bs) > 0 &&
+				NewBotAI_GetPull(bs) > 0) ? qtrue : qfalse;
 			if (ptkWeighted && g_useWhileThrowing.integer &&
 				!bs->cur_ps.fd.forceButtonNeedRelease &&
 				bs->cur_ps.forceHandExtend == HANDEXTEND_NONE &&
@@ -35570,7 +35832,7 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 				!(g_forcePowerDisable.integer & (1 << FP_PULL)) &&
 				(bs->cur_ps.fd.forcePowersKnown & (1 << FP_PULL)) &&
 				bs->cur_ps.groundEntityNum != ENTITYNUM_NONE &&
-				bs->cur_ps.fd.forcePower >= NEWBOTAI_PTK_FORCE_BUDGET &&
+				bs->cur_ps.fd.forcePower >= NewBotAI_PTKForceBudget(bs) &&
 				!(bs->currentEnemy->client->ps.fd.forcePowersActive & (1 << FP_ABSORB)) &&
 				bs->frame_Enemy_Len >= 96 && bs->frame_Enemy_Len <= 640 &&
 				!NewBotAI_ShouldSkipPullForNaturalFlipkickPTK(bs))
@@ -35578,11 +35840,11 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 				level.clients[bs->client].ps.fd.forcePowerSelected = FP_PULL;
 				NewBotAI_ApplyPullMistake(bs);
 				useTheForce = qtrue;
-				ptkThrowSelected = (level.clients[bs->client].ps.fd.forcePowerSelected == FP_PULL);
 			}
 			else if (!ptkWeighted && !(g_forcePowerDisable.integer & (1 << FP_PUSH)) &&
 				(bs->cur_ps.fd.forcePowersKnown & (1 << FP_PUSH)) &&
-				bs->cur_ps.fd.forcePower >= NEWBOTAI_PTK_FORCE_BUDGET &&
+				bs->cur_ps.fd.forcePower >= NewBotAI_ThrowComboForceCost(bs, FP_SABERTHROW) +
+					NewBotAI_ThrowComboForceCost(bs, FP_PUSH) &&
 				bs->frame_Enemy_Len >= 96 && bs->frame_Enemy_Len <= 640)
 			{
 				level.clients[bs->client].ps.fd.forcePowerSelected = FP_PUSH;
@@ -35590,14 +35852,19 @@ void NewBotAI_GetLSForcepower(bot_state_t *bs)
 			}
 		}
 		NewBotAI_DebugThrowCombo(bs, useTheForce, throwWeight);
+		if (useTheForce &&
+			(level.clients[bs->client].ps.fd.forcePowerSelected == FP_PULL ||
+			 level.clients[bs->client].ps.fd.forcePowerSelected == FP_PUSH))
+		{
+			NewBotAI_QueueThrowCombo(bs, level.clients[bs->client].ps.fd.forcePowerSelected);
+			useTheForce = qfalse;
+		}
 		if (useTheForce && bs->cur_ps.weaponstate != WEAPON_CHARGING_ALT &&
 			(level.framenum % 2) &&
 			NewBotAI_CanUseForcePowerNow(bs, (forcePowers_t)level.clients[bs->client].ps.fd.forcePowerSelected) &&
 			(!bs->currentEnemy->client->invulnerableTimer || (bs->currentEnemy->client->invulnerableTimer <= level.time)))
 		{
 			trap->EA_ForcePower(bs->client);
-			if (ptkThrowSelected && level.clients[bs->client].ps.fd.forcePowerSelected == FP_PULL)
-				NewBotAI_SchedulePullkickJump(bs);
 		}
 		return;
 	}
@@ -39354,11 +39621,13 @@ static qboolean NewBotAI_RunLostSightChoice(bot_state_t *bs, float thinktime, in
 			direction[2] = 0.0f;
 			VectorNormalize(direction);
 			trap->EA_Move(bs->client, direction, 200);
+			NewBotAI_TryHiddenSaberThrow(bs);
 			return qtrue;
 		}
 		bs->lostSightRoamGoalValid = qfalse;
 		bs->lostSightWaitStill = level.time + 50;
 		bs->beStill = bs->lostSightWaitStill;
+		NewBotAI_TryHiddenSaberThrow(bs);
 		return qtrue;
 	}
 	if (bs->lostSightMode == NEWBOTAI_LOST_SIGHT_WAIT)

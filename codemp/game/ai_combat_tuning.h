@@ -154,6 +154,13 @@ static inline int NewBotAI_AbsorbRetreatForce(int setting, float aggression)
 	return (setting + NewBotAI_DefenseReserve(aggression)) / 2;
 }
 
+static inline int NewBotAI_AbsorbDrainThreat(float distance, float drainRange,
+	int darkSide, int drainAvailable)
+{
+	return darkSide && drainAvailable && isfinite(distance) && distance >= 0.0f &&
+		isfinite(drainRange) && drainRange >= 0.0f && distance <= drainRange;
+}
+
 static inline int NewBotAI_AbsorbNeedsRecovery(int force, int absorbActive,
 	int absorbRemainingMs, int draining, int inDrainRange, int retreatForce)
 {
@@ -206,10 +213,11 @@ static inline int NewBotAI_LightRecoveryFinished(int ready, int imminentThreat,
 		(absorbRemainingMs <= 0 || absorbRemainingMs > 1000);
 }
 
-static inline int NewBotAI_DenyRecoveryEscape(int health, int force,
+static inline int NewBotAI_DenyRecoveryEscape(int health, int force, int absorbActive,
 	float distance, float fleeingSpeed)
 {
-	return (health < 75 || force < 40) && distance > 160.0f &&
+	return (health < 75 || force < 40 || (absorbActive && distance > 320.0f)) &&
+		distance > 160.0f &&
 		distance < 900.0f && fleeingSpeed > 100.0f;
 }
 
@@ -374,32 +382,94 @@ static inline int NewBotAI_PTKExposedOpportunity(int enemyHealth, int recentlyHi
 }
 
 static inline int NewBotAI_PTKAllowsGuardedOpportunity(float distance,
-	int enemyCanCounter, int ptkBias)
+	int enemyCanCounter)
 {
-	return enemyCanCounter && isfinite(distance) && distance >= 220.0f &&
-		distance <= 384.0f && ptkBias >= 50;
+	return enemyCanCounter && isfinite(distance) && distance >= 0.0f &&
+		distance <= 384.0f;
 }
 
-static inline float NewBotAI_PTKStunKickRange(float baseRange, int ptkWeight)
+static inline int NewBotAI_PTKThrowPriority(int throwWeight, int pullWeight,
+	int ptkWeight, int available, int recentCombo)
 {
-	if (!isfinite(baseRange) || baseRange < 0.0f)
+	int priority;
+	if (!available || pullWeight <= 0 || ptkWeight <= 0)
+		return throwWeight;
+	if (ptkWeight > 100)
+		ptkWeight = 100;
+	priority = pullWeight + ptkWeight / 2 + (recentCombo ? 25 : 0);
+	return throwWeight > priority ? throwWeight : priority;
+}
+
+static inline int NewBotAI_ThrowBreakPreferPull(int enemyHealth, float outwardSpeed,
+	int skill, float aggression)
+{
+	return (enemyHealth > 0 && enemyHealth <= 50) || outwardSpeed > 40.0f ||
+		(outwardSpeed >= -40.0f && (skill >= 7 || aggression > 0.0f));
+}
+
+enum
+{
+	NEWBOTAI_THROW_COMBO_CANCEL,
+	NEWBOTAI_THROW_COMBO_WAIT,
+	NEWBOTAI_THROW_COMBO_FIRE
+};
+
+static inline int NewBotAI_ThrowComboTiming(int now, int requestedAt, int deadline,
+	int inFlight, int throwTime, int saberValid, float enemyDistance, float saberDistance)
+{
+	if (now < requestedAt || now > deadline)
+		return NEWBOTAI_THROW_COMBO_CANCEL;
+	if (!inFlight)
+		return throwTime >= requestedAt ? NEWBOTAI_THROW_COMBO_CANCEL :
+			NEWBOTAI_THROW_COMBO_WAIT;
+	if (throwTime < requestedAt || !saberValid)
+		return NEWBOTAI_THROW_COMBO_WAIT;
+	if (!isfinite(enemyDistance) || !isfinite(saberDistance) ||
+		enemyDistance < 0.0f || saberDistance < 0.0f)
+		return NEWBOTAI_THROW_COMBO_CANCEL;
+	if (enemyDistance <= 220.0f || saberDistance <= 220.0f)
+		return NEWBOTAI_THROW_COMBO_FIRE;
+	return NEWBOTAI_THROW_COMBO_WAIT;
+}
+
+static inline float NewBotAI_PTKStunKickRange(float baseRange, int ptkWeight,
+	float kickRange, float closingSpeed)
+{
+	float range;
+	if (!isfinite(baseRange) || baseRange < 0.0f || !isfinite(kickRange) ||
+		kickRange < 0.0f || !isfinite(closingSpeed))
 		return 0.0f;
 	if (ptkWeight < 0)
 		ptkWeight = 0;
 	if (ptkWeight > 96)
 		ptkWeight = 96;
-	return baseRange + ptkWeight / 3.0f;
+	range = baseRange + ptkWeight / 3.0f;
+	if (closingSpeed < 0.0f)
+		closingSpeed = 0.0f;
+	return fminf(range, kickRange + closingSpeed * 0.4f);
+}
+
+static inline int NewBotAI_StunKickScheduleAllowed(int now, int kickTime, int stunUntil)
+{
+	return kickTime >= now && stunUntil >= kickTime;
+}
+
+static inline int NewBotAI_DarkDrainLightRecovery(int darkSide, int lightEnemy,
+	int enemyAbsorbing, int ourForce, int enemyForce)
+{
+	return darkSide && lightEnemy && !enemyAbsorbing && ourForce >= 35 &&
+		enemyForce >= 20 && ourForce >= enemyForce;
 }
 
 static inline int NewBotAI_ConserveThrowForce(int ourForce, int enemyForce,
 	int healthLead, int absorbActive, int enemyKnockedDown, int ptkWeight,
-	int antiDrainDump)
+	int ptkAvailable, int antiDrainDump)
 {
 	int forceDifference = ourForce - enemyForce;
 	if (forceDifference < 0)
 		forceDifference = -forceDifference;
 	return forceDifference <= 10 && healthLead < 20 && !absorbActive &&
-		!enemyKnockedDown && ptkWeight < 80 && !antiDrainDump;
+		!enemyKnockedDown && !(ptkAvailable && ptkWeight >= 80) && !antiDrainDump;
 }
 
 static inline int NewBotAI_PTKExposureBonus(int enemyHealth, int recentlyHit,
@@ -1713,6 +1783,33 @@ static inline void NewBotAI_ProjectWorldMovement(float x, float y, float finalYa
 	const float radians = finalYaw * 0.017453292519943295f;
 	*forward = cosf(radians) * x + sinf(radians) * y;
 	*right = sinf(radians) * x - cosf(radians) * y;
+}
+
+static inline int NewBotAI_ThrowWalkSteering(int walking, int grounded,
+	int jumping, int combatHold, int visible)
+{
+	return walking && grounded && !jumping && !combatHold && !visible;
+}
+
+static inline void NewBotAI_ThrowMovementWorld(float x, float y, float speed, float yaw,
+	int forwardKey, int rightKey, float *outX, float *outY, float *outSpeed)
+{
+	float forward, right, largest, radians;
+
+	NewBotAI_ProjectWorldMovement(x, y, yaw, &forward, &right);
+	largest = fmaxf(fabsf(forward), fabsf(right));
+	if (largest > 0.0f)
+	{
+		forward *= speed / largest;
+		right *= speed / largest;
+	}
+	if (forwardKey) forward = forwardKey * 400.0f;
+	if (rightKey) right = rightKey * 400.0f;
+	largest = fmaxf(fabsf(forward), fabsf(right));
+	radians = yaw * 0.017453292519943295f;
+	*outX = largest > 0.0f ? (cosf(radians) * forward + sinf(radians) * right) / largest : 0.0f;
+	*outY = largest > 0.0f ? (sinf(radians) * forward - cosf(radians) * right) / largest : 0.0f;
+	*outSpeed = largest;
 }
 
 static inline int NewBotAI_SaberFootingNeedsUpdate(int valid, int previousPhase, int phase,
