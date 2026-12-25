@@ -154,6 +154,13 @@ static inline int NewBotAI_AbsorbRetreatForce(int setting, float aggression)
 	return (setting + NewBotAI_DefenseReserve(aggression)) / 2;
 }
 
+static inline int NewBotAI_AbsorbDrainThreat(float distance, float drainRange,
+	int darkSide, int drainAvailable)
+{
+	return darkSide && drainAvailable && isfinite(distance) && distance >= 0.0f &&
+		isfinite(drainRange) && drainRange >= 0.0f && distance <= drainRange;
+}
+
 static inline int NewBotAI_AbsorbNeedsRecovery(int force, int absorbActive,
 	int absorbRemainingMs, int draining, int inDrainRange, int retreatForce)
 {
@@ -376,30 +383,36 @@ static inline int NewBotAI_PTKExposedOpportunity(int enemyHealth, int recentlyHi
 static inline int NewBotAI_PTKAllowsGuardedOpportunity(float distance,
 	int enemyCanCounter, int ptkBias)
 {
-	return enemyCanCounter && isfinite(distance) && distance >= 220.0f &&
+	return enemyCanCounter && isfinite(distance) && distance >= 0.0f &&
 		distance <= 384.0f && ptkBias >= 50;
 }
 
-static inline float NewBotAI_PTKStunKickRange(float baseRange, int ptkWeight)
+static inline float NewBotAI_PTKStunKickRange(float baseRange, int ptkWeight,
+	float kickRange, float closingSpeed)
 {
-	if (!isfinite(baseRange) || baseRange < 0.0f)
+	float range;
+	if (!isfinite(baseRange) || baseRange < 0.0f || !isfinite(kickRange) ||
+		kickRange < 0.0f || !isfinite(closingSpeed))
 		return 0.0f;
 	if (ptkWeight < 0)
 		ptkWeight = 0;
 	if (ptkWeight > 96)
 		ptkWeight = 96;
-	return baseRange + ptkWeight / 3.0f;
+	range = baseRange + ptkWeight / 3.0f;
+	if (closingSpeed < 0.0f)
+		closingSpeed = 0.0f;
+	return fminf(range, kickRange + closingSpeed * 0.4f);
 }
 
 static inline int NewBotAI_ConserveThrowForce(int ourForce, int enemyForce,
 	int healthLead, int absorbActive, int enemyKnockedDown, int ptkWeight,
-	int antiDrainDump)
+	int ptkAvailable, int antiDrainDump)
 {
 	int forceDifference = ourForce - enemyForce;
 	if (forceDifference < 0)
 		forceDifference = -forceDifference;
 	return forceDifference <= 10 && healthLead < 20 && !absorbActive &&
-		!enemyKnockedDown && ptkWeight < 80 && !antiDrainDump;
+		!enemyKnockedDown && !(ptkAvailable && ptkWeight >= 80) && !antiDrainDump;
 }
 
 static inline int NewBotAI_PTKExposureBonus(int enemyHealth, int recentlyHit,
@@ -1713,6 +1726,33 @@ static inline void NewBotAI_ProjectWorldMovement(float x, float y, float finalYa
 	const float radians = finalYaw * 0.017453292519943295f;
 	*forward = cosf(radians) * x + sinf(radians) * y;
 	*right = sinf(radians) * x - cosf(radians) * y;
+}
+
+static inline int NewBotAI_ThrowWalkSteering(int walking, int grounded,
+	int jumping, int combatHold, int visible)
+{
+	return walking && grounded && !jumping && !combatHold && !visible;
+}
+
+static inline void NewBotAI_ThrowMovementWorld(float x, float y, float speed, float yaw,
+	int forwardKey, int rightKey, float *outX, float *outY, float *outSpeed)
+{
+	float forward, right, largest, radians;
+
+	NewBotAI_ProjectWorldMovement(x, y, yaw, &forward, &right);
+	largest = fmaxf(fabsf(forward), fabsf(right));
+	if (largest > 0.0f)
+	{
+		forward *= speed / largest;
+		right *= speed / largest;
+	}
+	if (forwardKey) forward = forwardKey * 400.0f;
+	if (rightKey) right = rightKey * 400.0f;
+	largest = fmaxf(fabsf(forward), fabsf(right));
+	radians = yaw * 0.017453292519943295f;
+	*outX = largest > 0.0f ? (cosf(radians) * forward + sinf(radians) * right) / largest : 0.0f;
+	*outY = largest > 0.0f ? (sinf(radians) * forward - cosf(radians) * right) / largest : 0.0f;
+	*outSpeed = largest;
 }
 
 static inline int NewBotAI_SaberFootingNeedsUpdate(int valid, int previousPhase, int phase,
