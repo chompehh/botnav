@@ -551,6 +551,9 @@ XCVAR_DEF( bot_drainlockbias,			"0",			NULL,				CVAR_ARCHIVE,									qtrue )
 // 0-100: extra weight for lightside absorb bait windows after flipkick takeoff/landing and
 // while airborne at pullkick spacing, encouraging re-absorb timing instead of immediate re-entry.
 XCVAR_DEF( bot_absorbbias,				"0",			NULL,				CVAR_ARCHIVE,									qtrue )
+// -1..1: extra aggression for lightside bots fighting darkside opponents, added to the
+// absorb-FP burst tiers (40/60/80/90 FP). See docs/bot-cvar-outline.md.
+XCVAR_DEF( bot_ls_aggressionbias,		"0",			NULL,				CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( bot_absorbFP,				"20",			NULL,				CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( bot_lightningbias,			"0",			NULL,				CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( bot_lightningdistance,		"400",		NULL,				CVAR_ARCHIVE,									qtrue )

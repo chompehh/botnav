@@ -5626,4 +5626,129 @@ static inline int NewBotAI_EscapeHealthFor(int ourTotalHealth, int saberOnly)
 	return saberOnly ? 100 : ourTotalHealth;
 }
 
+/* Light-side vs dark-side burst economy. While Absorb is up, aggression rises with FP
+ * (40/60/80/90 tiers). A burst is spent once FP is short and the health or force edge is
+ * gone (or FP can no longer sustain Absorb), and the bot withdraws to regenerate. */
+static inline float NewBotAI_LightBurstAggression(int absorbActive, int force)
+{
+	if (!absorbActive || force < 40)
+		return 0.0f;
+	if (force >= 90) return 0.6f;
+	if (force >= 80) return 0.45f;
+	if (force >= 60) return 0.3f;
+	return 0.15f;
+}
+
+static inline int NewBotAI_LightBurstSpent(int force, int healthLead, int forceLead)
+{
+	return force < 25 || (force < 40 && (healthLead < 0 || forceLead < 0));
+}
+
+/* Health alone only ends a burst when it is critical or the burst edge is gone. */
+static inline int NewBotAI_LightHealthRetreat(int needsRecovery, int health, int maxHealth,
+	int burstSpent)
+{
+	if (!needsRecovery)
+		return 0;
+	if (maxHealth <= 0)
+		maxHealth = 100;
+	return burstSpent || health * 100 <= maxHealth * 40;
+}
+
+/* Absorb running out: with FP to spare, push-stun the opponent, drop Absorb and regenerate. */
+static inline int NewBotAI_AbsorbResetWanted(int absorbActive, int remainingMs, int force)
+{
+	if (!absorbActive || force < 20)
+		return 0;
+	return (remainingMs > 0 && remainingMs <= 2500) || force <= 25;
+}
+
+/* Reset recovery re-enters Absorb with a 10 FP reserve; ordinary recovery keeps 40. */
+static inline int NewBotAI_LightRecoveryReserve(int resetHold)
+{
+	return resetHold ? 10 : 40;
+}
+
+static inline int NewBotAI_AbsorbResetReenterReady(int force, int absorbCost)
+{
+	return absorbCost >= 0 && force >= absorbCost + 10;
+}
+
+/* Retreating light-side bots keep shoving a following opponent off every 600 ms. */
+static inline int NewBotAI_RetreatPushSpam(int lightSide, int recovering, int now,
+	int lastPush, int force, int absorbActive)
+{
+	return lightSide && recovering && now - lastPush >= 600 &&
+		force >= (absorbActive ? 30 : 25);
+}
+
+/* A retreat can break the line of sight to the opponent for a few frames (sideways
+ * footwork, a thin ray clipping the geometry). Keep treating the opponent as seen for a
+ * short time while retreating inside the target distance; real cover outlasts it. */
+#define NEWBOTAI_RETREAT_SIGHT_GRACE_MS 600
+static inline int NewBotAI_RetreatSightGrace(int retreating, int sinceSeenMs, float distance,
+	float targetDistance)
+{
+	return retreating && sinceSeenMs >= 0 && sinceSeenMs <= NEWBOTAI_RETREAT_SIGHT_GRACE_MS &&
+		isfinite(distance) && (targetDistance <= 0.0f || distance <= targetDistance);
+}
+
+/* Known opponents inside the target distance stay reactive without line of sight. */
+static inline int NewBotAI_EnemyAwareRange(int visible, int seenRecently, int engaged,
+	float distance, float targetDistance)
+{
+	if (visible)
+		return 1;
+	return (seenRecently || engaged) && isfinite(distance) &&
+		(targetDistance <= 0.0f || distance <= targetDistance);
+}
+
+/* A vertical wallrun needs a tall flat wall in front of a bot that is moving into it, and a
+ * cooldown after a failed attempt so a bad wall is not retried every think. */
+#define NEWBOTAI_WALLRUN_MIN_SPEED 120.0f
+#define NEWBOTAI_WALLRUN_FAIL_COOLDOWN_MS 4000
+static inline int NewBotAI_WallrunFeasible(int grounded, int levitation, float speed,
+	int wallTallEnough, int sinceFailMs)
+{
+	return grounded && levitation >= 1 && speed >= NEWBOTAI_WALLRUN_MIN_SPEED &&
+		wallTallEnough && (sinceFailMs < 0 || sinceFailMs >= NEWBOTAI_WALLRUN_FAIL_COOLDOWN_MS);
+}
+
+/* PTK is a commitment: the opponent may open up before the pull or throw lands, so a lane
+ * that is merely "workable" (aware, in range, roughly facing) stays open. */
+static inline int NewBotAI_PTKLaneOpen(int stable, int aware, float range, float facingError)
+{
+	return stable || (aware && isfinite(range) && range <= 512.0f &&
+		isfinite(facingError) && facingError <= 70.0f);
+}
+
+/* Weight that keeps PTK in the mix whenever it is legal, scaled up with a full budget. */
+static inline int NewBotAI_PTKBaselineBonus(int force, int budget, int aggressionWeight)
+{
+	if (aggressionWeight < 0) aggressionWeight = 0;
+	if (aggressionWeight > 100) aggressionWeight = 100;
+	return force >= budget ? 25 + aggressionWeight / 4 : 10;
+}
+
+/* Lanes that are not stable are discounted instead of vetoed. */
+static inline int NewBotAI_PTKUnstableScale(int weight, int stable)
+{
+	return stable ? weight : (weight * 70) / 100;
+}
+
+/* A planned PTK below its budget keeps its FP: no plain throw spends the reserve. */
+static inline int NewBotAI_PTKReserveBlocksThrow(int ptkWeight, int force, int budget,
+	int holdingForPTK, int antiDrainDump)
+{
+	return ptkWeight > 0 && holdingForPTK && force < budget && !antiDrainDump;
+}
+
+/* A throw that follows a pull/push stun, a displacement or a PTK combo goes straight at the
+ * opponent. Only a standalone flying throw plans a route around their defense. */
+static inline int NewBotAI_SaberThrowDirectIntent(int ptkChain, int forceStunned,
+	float enemySpeed)
+{
+	return ptkChain || forceStunned || (isfinite(enemySpeed) && enemySpeed >= 280.0f);
+}
+
 #endif

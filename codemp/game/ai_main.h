@@ -649,6 +649,9 @@ typedef struct bot_state_s
 	int					lightRecoveryTarget; // enemy entity number + 1 while escaping to regenerate
 	int					lightRecoveryStart;
 	qboolean			lightRecoveryReentry;
+	qboolean			absorbResetHold;
+	int					absorbResetPushTime;
+	int					lastRetreatPushTime;
 	int					gripkickAttemptTime; // level.time of the most recent gripkick flipkick attempt (success window is measured from this)
 	int					gripkickDwellUntil; // while > level.time, gripkick holds the target with aim-down/forward-only movement before the next kick approach
 	int					gripkickLookDownUntil; // while > level.time, gripkick holds aim-down and waits for grip drag before attempting flipkick
@@ -684,6 +687,7 @@ typedef struct bot_state_s
 	int					wallEscapeOption; // retreat wall escape currently committed to (NEWBOTAI_WALLESC_*)
 	int					wallEscapeStart; // level.time the wall escape was chosen
 	int					wallEscapeWallStart;
+	int					wallrunFailTime;
 	qboolean			wallEscapeJumpOff;
 	int					wallEscapeUntil; // commit timer: no switching options before this
 	int					wallEscapeNextTime; // earliest time a new wall escape may be chosen
