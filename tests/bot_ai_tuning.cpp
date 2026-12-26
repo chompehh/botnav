@@ -8459,3 +8459,60 @@ BOOST_AUTO_TEST_CASE( solo_flag_defenders_attack_without_overriding_recovery_or_
 		BOT_SFJ_GOAL_FLAG_SCORE, BOT_SFJ_GOAL_FLAG_WAIT, BOT_SFJ_GOAL_NONE})
 		BOOST_CHECK_EQUAL( BotSFJ_FlagTeamGoal(goal, 0), goal );
 }
+
+BOOST_AUTO_TEST_CASE( light_burst_economy_tiers_and_absorb_reset )
+{
+	BOOST_CHECK_EQUAL( NewBotAI_LightBurstAggression(0, 95), 0.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_LightBurstAggression(1, 39), 0.0f );
+	BOOST_CHECK_EQUAL( NewBotAI_LightBurstAggression(1, 40), 0.15f );
+	BOOST_CHECK_EQUAL( NewBotAI_LightBurstAggression(1, 60), 0.3f );
+	BOOST_CHECK_EQUAL( NewBotAI_LightBurstAggression(1, 80), 0.45f );
+	BOOST_CHECK_EQUAL( NewBotAI_LightBurstAggression(1, 90), 0.6f );
+	BOOST_CHECK( NewBotAI_LightBurstSpent(24, 50, 50) );
+	BOOST_CHECK( NewBotAI_LightBurstSpent(35, -1, 10) );
+	BOOST_CHECK( !NewBotAI_LightBurstSpent(35, 10, 10) );
+	BOOST_CHECK( !NewBotAI_LightHealthRetreat(1, 70, 100, 0) );
+	BOOST_CHECK( NewBotAI_LightHealthRetreat(1, 70, 100, 1) );
+	BOOST_CHECK( NewBotAI_LightHealthRetreat(1, 40, 100, 0) );
+	BOOST_CHECK( NewBotAI_AbsorbResetWanted(1, 2000, 30) );
+	BOOST_CHECK( !NewBotAI_AbsorbResetWanted(1, 2000, 19) );
+	BOOST_CHECK( !NewBotAI_AbsorbResetWanted(1, 9000, 60) );
+	BOOST_CHECK_EQUAL( NewBotAI_LightRecoveryReserve(1), 10 );
+	BOOST_CHECK( NewBotAI_RetreatPushSpam(1, 1, 1000, 300, 30, 1) );
+	BOOST_CHECK( !NewBotAI_RetreatPushSpam(1, 1, 1000, 500, 30, 1) );
+}
+
+BOOST_AUTO_TEST_CASE( retreat_sight_grace_and_awareness )
+{
+	BOOST_CHECK( NewBotAI_RetreatSightGrace(1, 300, 500.0f, 1000.0f) );
+	BOOST_CHECK( !NewBotAI_RetreatSightGrace(1, 900, 500.0f, 1000.0f) );
+	BOOST_CHECK( !NewBotAI_RetreatSightGrace(0, 100, 500.0f, 1000.0f) );
+	BOOST_CHECK( !NewBotAI_RetreatSightGrace(1, 100, 1500.0f, 1000.0f) );
+	BOOST_CHECK( NewBotAI_EnemyAwareRange(0, 1, 0, 800.0f, 1000.0f) );
+	BOOST_CHECK( !NewBotAI_EnemyAwareRange(0, 0, 0, 800.0f, 1000.0f) );
+	BOOST_CHECK( !NewBotAI_EnemyAwareRange(0, 1, 0, 1200.0f, 1000.0f) );
+}
+
+BOOST_AUTO_TEST_CASE( wallrun_feasibility_and_ptk_lane_and_throw_intent )
+{
+	BOOST_CHECK( NewBotAI_WallrunFeasible(1, 1, 200.0f, 1, -1) );
+	BOOST_CHECK( !NewBotAI_WallrunFeasible(1, 1, 200.0f, 0, -1) );
+	BOOST_CHECK( !NewBotAI_WallrunFeasible(1, 1, 50.0f, 1, -1) );
+	BOOST_CHECK( !NewBotAI_WallrunFeasible(1, 1, 200.0f, 1, 1000) );
+	BOOST_CHECK( NewBotAI_WallrunFeasible(1, 1, 200.0f, 1, 5000) );
+
+	BOOST_CHECK( NewBotAI_PTKLaneOpen(0, 1, 400.0f, 50.0f) );
+	BOOST_CHECK( !NewBotAI_PTKLaneOpen(0, 1, 600.0f, 10.0f) );
+	BOOST_CHECK( !NewBotAI_PTKLaneOpen(0, 0, 100.0f, 10.0f) );
+	BOOST_CHECK( NewBotAI_PTKLaneOpen(1, 0, 900.0f, 90.0f) );
+	BOOST_CHECK( NewBotAI_PTKBaselineBonus(40, 40, 0) > NewBotAI_PTKBaselineBonus(30, 40, 0) );
+	BOOST_CHECK_EQUAL( NewBotAI_PTKUnstableScale(100, 0), 70 );
+	BOOST_CHECK( NewBotAI_PTKReserveBlocksThrow(50, 30, 40, 1, 0) );
+	BOOST_CHECK( !NewBotAI_PTKReserveBlocksThrow(50, 40, 40, 1, 0) );
+	BOOST_CHECK( !NewBotAI_PTKReserveBlocksThrow(50, 30, 40, 1, 1) );
+
+	BOOST_CHECK( NewBotAI_SaberThrowDirectIntent(1, 0, 0.0f) );
+	BOOST_CHECK( NewBotAI_SaberThrowDirectIntent(0, 1, 0.0f) );
+	BOOST_CHECK( NewBotAI_SaberThrowDirectIntent(0, 0, 400.0f) );
+	BOOST_CHECK( !NewBotAI_SaberThrowDirectIntent(0, 0, 100.0f) );
+}
