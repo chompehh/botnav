@@ -3898,6 +3898,26 @@ static inline int NewBotAI_PPKChance(float pkBias, int antiDrain, int finisher)
 	return chance;
 }
 
+static inline int NewBotAI_LightPPKChance(int chance, int lightVsDark,
+	int airborne, int absorbActive, float pkBias)
+{
+	int baseline;
+	if (!lightVsDark)
+		return chance;
+	if (pkBias < 0.0f) pkBias = 0.0f;
+	if (pkBias > 100.0f) pkBias = 100.0f;
+	baseline = 35 + (int)(pkBias * 0.2f) + (airborne ? 15 : 0) +
+		(absorbActive ? 15 : 0);
+	return chance > baseline ? chance : baseline;
+}
+
+static inline int NewBotAI_PPKAirborneAllowed(int lightVsDark, int airborne,
+	float verticalSpeed, float msToGround)
+{
+	return !airborne || lightVsDark || (verticalSpeed < 0.0f &&
+		msToGround >= 0.0f && msToGround <= 800.0f);
+}
+
 static inline int NewBotAI_PPKCastConfirmed(int oldCooldown, int cooldown,
 	int pullCooldown, int pull)
 {
@@ -5626,9 +5646,8 @@ static inline int NewBotAI_EscapeHealthFor(int ourTotalHealth, int saberOnly)
 	return saberOnly ? 100 : ourTotalHealth;
 }
 
-/* Light-side vs dark-side burst economy. While Absorb is up, aggression rises with FP
- * (40/60/80/90 tiers). A burst is spent once FP is short and the health or force edge is
- * gone (or FP can no longer sustain Absorb), and the bot withdraws to regenerate. */
+/* Light-side vs dark-side burst economy. Bank FP between bursts instead of spending
+ * the escape reserve just because the bot still holds a health or Force lead. */
 static inline float NewBotAI_LightBurstAggression(int absorbActive, int force)
 {
 	if (!absorbActive || force < 40)
@@ -5641,7 +5660,41 @@ static inline float NewBotAI_LightBurstAggression(int absorbActive, int force)
 
 static inline int NewBotAI_LightBurstSpent(int force, int healthLead, int forceLead)
 {
-	return force < 25 || (force < 40 && (healthLead < 0 || forceLead < 0));
+	(void)healthLead;
+	(void)forceLead;
+	return force < 40;
+}
+
+static inline int NewBotAI_LightBurstCommitted(int force, int ppkStage,
+	int throwCombo, int kickScheduled)
+{
+	return force >= 10 && (ppkStage || throwCombo || kickScheduled);
+}
+
+static inline int NewBotAI_FinishingPressure(int enemyHealth, int enemyArmor,
+	float range, int visible, int kickDamage, int kickReady, int throwDamage,
+	int throwReady, int swingReady, int defenseRequired)
+{
+	if (defenseRequired || !visible || enemyHealth <= 0 ||
+		!isfinite(range) || range < 0.0f)
+		return 0;
+	if (enemyArmor < 0) enemyArmor = 0;
+	return (kickReady && kickDamage > 0 && enemyHealth <= kickDamage && range <= 384.0f) ||
+		(throwReady && throwDamage > 0 && enemyHealth + enemyArmor <= throwDamage && range <= 640.0f) ||
+		(swingReady && enemyHealth + enemyArmor <= 20 && range <= 120.0f);
+}
+
+static inline int NewBotAI_LightBurstRecoveryReady(int force, int maxForce,
+	int absorbCost, int health, int maxHealth, int canHeal, int absorbActive,
+	int reentry)
+{
+	if (maxForce <= 0) maxForce = 100;
+	if (absorbCost < 0) return 0;
+	if (!NewBotAI_LightRecoveryHealthReady(health, maxHealth, canHeal))
+		return 0;
+	if (absorbActive && reentry)
+		return force >= maxForce * 9 / 10 - absorbCost;
+	return force >= maxForce * 9 / 10;
 }
 
 /* Health alone only ends a burst when it is critical or the burst edge is gone. */
@@ -5663,15 +5716,16 @@ static inline int NewBotAI_AbsorbResetWanted(int absorbActive, int remainingMs, 
 	return (remainingMs > 0 && remainingMs <= 2500) || force <= 25;
 }
 
-/* Reset recovery re-enters Absorb with a 10 FP reserve; ordinary recovery keeps 40. */
+/* Resetting Absorb must not shorten the recovery reserve. */
 static inline int NewBotAI_LightRecoveryReserve(int resetHold)
 {
-	return resetHold ? 10 : 40;
+	(void)resetHold;
+	return 40;
 }
 
 static inline int NewBotAI_AbsorbResetReenterReady(int force, int absorbCost)
 {
-	return absorbCost >= 0 && force >= absorbCost + 10;
+	return absorbCost >= 0 && force >= 90 && force >= absorbCost + 40;
 }
 
 /* Retreating light-side bots keep shoving a following opponent off every 600 ms. */

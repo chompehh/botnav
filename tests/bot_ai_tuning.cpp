@@ -8470,16 +8470,69 @@ BOOST_AUTO_TEST_CASE( light_burst_economy_tiers_and_absorb_reset )
 	BOOST_CHECK_EQUAL( NewBotAI_LightBurstAggression(1, 90), 0.6f );
 	BOOST_CHECK( NewBotAI_LightBurstSpent(24, 50, 50) );
 	BOOST_CHECK( NewBotAI_LightBurstSpent(35, -1, 10) );
-	BOOST_CHECK( !NewBotAI_LightBurstSpent(35, 10, 10) );
+	BOOST_CHECK( NewBotAI_LightBurstSpent(35, 10, 10) );
+	BOOST_CHECK( !NewBotAI_LightBurstSpent(40, -10, -10) );
+	BOOST_CHECK( NewBotAI_LightBurstCommitted(15, 3, 0, 0) );
+	BOOST_CHECK( NewBotAI_LightBurstCommitted(20, 0, 1, 0) );
+	BOOST_CHECK( NewBotAI_LightBurstCommitted(10, 0, 0, 1) );
+	BOOST_CHECK( !NewBotAI_LightBurstCommitted(9, 3, 0, 0) );
+	BOOST_CHECK( !NewBotAI_LightBurstCommitted(35, 0, 0, 0) );
 	BOOST_CHECK( !NewBotAI_LightHealthRetreat(1, 70, 100, 0) );
 	BOOST_CHECK( NewBotAI_LightHealthRetreat(1, 70, 100, 1) );
 	BOOST_CHECK( NewBotAI_LightHealthRetreat(1, 40, 100, 0) );
 	BOOST_CHECK( NewBotAI_AbsorbResetWanted(1, 2000, 30) );
 	BOOST_CHECK( !NewBotAI_AbsorbResetWanted(1, 2000, 19) );
 	BOOST_CHECK( !NewBotAI_AbsorbResetWanted(1, 9000, 60) );
-	BOOST_CHECK_EQUAL( NewBotAI_LightRecoveryReserve(1), 10 );
+	BOOST_CHECK_EQUAL( NewBotAI_LightRecoveryReserve(1), 40 );
+	BOOST_CHECK( !NewBotAI_AbsorbResetReenterReady(50, 10) );
+	BOOST_CHECK( NewBotAI_AbsorbResetReenterReady(90, 10) );
 	BOOST_CHECK( NewBotAI_RetreatPushSpam(1, 1, 1000, 300, 30, 1) );
 	BOOST_CHECK( !NewBotAI_RetreatPushSpam(1, 1, 1000, 500, 30, 1) );
+}
+
+BOOST_AUTO_TEST_CASE( finish_pressure_requires_a_reachable_legal_hit_and_keeps_defense )
+{
+	BOOST_CHECK( NewBotAI_FinishingPressure(20, 100, 250.0f, 1, 20, 1, 30, 0, 0, 0) );
+	BOOST_CHECK( !NewBotAI_FinishingPressure(21, 100, 250.0f, 1, 20, 1, 30, 0, 0, 0) );
+	BOOST_CHECK( NewBotAI_FinishingPressure(20, 10, 400.0f, 1, 20, 0, 30, 1, 0, 0) );
+	BOOST_CHECK( !NewBotAI_FinishingPressure(20, 11, 400.0f, 1, 20, 0, 30, 1, 0, 0) );
+	BOOST_CHECK( NewBotAI_FinishingPressure(20, 0, 100.0f, 1, 0, 0, 0, 0, 1, 0) );
+	BOOST_CHECK( !NewBotAI_FinishingPressure(20, 0, 121.0f, 1, 0, 0, 0, 0, 1, 0) );
+	BOOST_CHECK( !NewBotAI_FinishingPressure(10, 0, 100.0f, 1, 20, 0, 30, 0, 0, 0) );
+	BOOST_CHECK( !NewBotAI_FinishingPressure(10, 0, 100.0f, 1, 20, 1, 30, 1, 1, 1) );
+	BOOST_CHECK( !NewBotAI_FinishingPressure(10, 0, 100.0f, 0, 20, 1, 30, 1, 1, 0) );
+	BOOST_CHECK( !NewBotAI_FinishingPressure(10, 0, NAN, 1, 20, 1, 30, 1, 1, 0) );
+	BOOST_CHECK( !NewBotAI_FinishingPressure(10, 0, 641.0f, 1, 20, 1, 30, 1, 1, 0) );
+}
+
+BOOST_AUTO_TEST_CASE( light_ppk_baits_in_the_air_and_with_absorb_without_antidrain_bias )
+{
+	const int ordinary = NewBotAI_PPKChance(0, 0, 0);
+	const int ground = NewBotAI_LightPPKChance(ordinary, 1, 0, 0, 0);
+	BOOST_CHECK_GT( ground, ordinary );
+	BOOST_CHECK_GT( NewBotAI_LightPPKChance(ordinary, 1, 1, 0, 0), ground );
+	BOOST_CHECK_GT( NewBotAI_LightPPKChance(ordinary, 1, 0, 1, 0), ground );
+	BOOST_CHECK_GT( NewBotAI_LightPPKChance(ordinary, 1, 1, 1, 0),
+		NewBotAI_LightPPKChance(ordinary, 1, 1, 0, 0) );
+	BOOST_CHECK_EQUAL( NewBotAI_LightPPKChance(ordinary, 0, 1, 1, 100), ordinary );
+	BOOST_CHECK( NewBotAI_PPKAirborneAllowed(1, 1, 300.0f, 1200.0f) );
+	BOOST_CHECK( !NewBotAI_PPKAirborneAllowed(0, 1, 300.0f, 1200.0f) );
+	BOOST_CHECK( NewBotAI_PPKAirborneAllowed(0, 1, -100.0f, 400.0f) );
+	BOOST_CHECK( !NewBotAI_PPKAirborneAllowed(0, 1, -100.0f, -1.0f) );
+}
+
+BOOST_AUTO_TEST_CASE( light_burst_reentry_banks_force_and_healing_before_absorb )
+{
+	BOOST_CHECK( !NewBotAI_LightBurstRecoveryReady(50, 100, 10, 100, 100, 1, 0, 0) );
+	BOOST_CHECK( !NewBotAI_LightBurstRecoveryReady(89, 100, 10, 100, 100, 1, 0, 0) );
+	BOOST_CHECK( NewBotAI_LightBurstRecoveryReady(90, 100, 10, 90, 100, 1, 0, 0) );
+	BOOST_CHECK( !NewBotAI_LightBurstRecoveryReady(90, 100, 10, 89, 100, 1, 0, 0) );
+	BOOST_CHECK( NewBotAI_LightBurstRecoveryReady(90, 100, 10, 20, 100, 0, 0, 0) );
+	BOOST_CHECK( NewBotAI_LightBurstRecoveryReady(80, 100, 10, 90, 100, 1, 1, 1) );
+	BOOST_CHECK( !NewBotAI_LightBurstRecoveryReady(79, 100, 10, 90, 100, 1, 1, 1) );
+	BOOST_CHECK( !NewBotAI_LightBurstRecoveryReady(80, 100, 10, 90, 100, 1, 1, 0) );
+	BOOST_CHECK( NewBotAI_LightBurstRecoveryReady(180, 200, 10, 180, 200, 1, 0, 0) );
+	BOOST_CHECK( !NewBotAI_LightBurstRecoveryReady(100, 100, -1, 100, 100, 1, 0, 0) );
 }
 
 BOOST_AUTO_TEST_CASE( retreat_sight_grace_and_awareness )

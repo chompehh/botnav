@@ -515,6 +515,7 @@ XCVAR_DEF( bot_duelcountmax,			"3",			NULL,				CVAR_ARCHIVE,									qtrue )
 // post-duel FFA window begins, before it may duel again.
 XCVAR_DEF( bot_ffaexploretime,			"180000",		NULL,				CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( bot_antidrainbias,			"0",			NULL,				CVAR_ARCHIVE,									qtrue )
+XCVAR_DEF( bot_smartRetreat,			"0",			NULL,				CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( bot_speedbias,				"0",			NULL,				CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( bot_fanbias,					"0",			NULL,				CVAR_ARCHIVE,									qtrue )
 XCVAR_DEF( bot_parrylevel,				"65",			NULL,				CVAR_ARCHIVE,									qtrue )
