@@ -1629,7 +1629,7 @@ void SetTeam( gentity_t *ent, char *s, qboolean forcedToJoin ) {//JAPRO - Modifi
 	if ( !ClientUserinfoChanged( clientNum ) )
 		return;
 
-	if (client->ps.duelInProgress) {
+	if (client->ps.duelInProgress && !G_BotSoakDuel(ent->s.number)) {
 		gentity_t *duelAgainst = NULL;
 		qboolean arcadeManagedDuel = G_IsArcadeManagedBot(ent) ? qtrue : qfalse;
 
