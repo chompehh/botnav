@@ -6424,6 +6424,8 @@ typedef struct
 	int routeId;
 	int recordedAt;
 	int improvised;
+	int hopLandMisses[BOT_SFJ_TRACK_MAX_NODES];
+	int hopLandGood[BOT_SFJ_TRACK_MAX_NODES];
 	int deaths;
 	int unsafe;
 	int hopFailures[BOT_SFJ_TRACK_MAX_NODES];
@@ -7027,6 +7029,7 @@ static qboolean BotSFJ_RouteStatHasEvidence(const bot_sfj_route_stat_t *stat)
 	for (node = 0; node < BOT_SFJ_TRACK_MAX_NODES; node++)
 		if (stat->hopFailures[node] || stat->hopPasses[node] || stat->hopDeaths[node] ||
 			stat->hopRecentFailures[node] || stat->hopRecentPasses[node] ||
+			stat->hopLandMisses[node] || stat->hopLandGood[node] ||
 			stat->hopHoldHeight[node] != 0.0f || stat->hopYawOffset[node] != 0.0f)
 			return qtrue;
 	return qfalse;
@@ -7223,6 +7226,21 @@ static void BotSFJ_LoadRouteStats(const char *lowerMap)
 			if (COM_ParseInt(&text, &stat.improvised) || stat.improvised < 0 ||
 				stat.improvised > 1 || (stat.improvised &&
 				(stat.speedContext != -1 || stat.routeId != 0 || stat.recordedAt >= 16)))
+				break;
+		}
+		if (version >= 16)
+		{
+			for (node = 0; node < BOT_SFJ_TRACK_MAX_NODES; node++)
+			{
+				if (COM_ParseInt(&text, &stat.hopLandMisses[node]) ||
+					COM_ParseInt(&text, &stat.hopLandGood[node]) ||
+					stat.hopLandMisses[node] < 0 || stat.hopLandGood[node] < 0)
+				{
+					valid = qfalse;
+					break;
+				}
+			}
+			if (!valid)
 				break;
 		}
 		if (stat.attempts < 0 || stat.completions < 0 || stat.completions > stat.attempts ||
@@ -7533,6 +7551,11 @@ static void BotSFJ_WriteRouteStats(void)
 		}
 		line = va(" %i", stat->improvised);
 		trap->FS_Write(line, strlen(line), f);
+		for (node = 0; node < BOT_SFJ_TRACK_MAX_NODES; node++)
+		{
+			line = va(" %i %i", stat->hopLandMisses[node], stat->hopLandGood[node]);
+			trap->FS_Write(line, strlen(line), f);
+		}
 		trap->FS_Write("\n", 1, f);
 	}
 	trap->FS_Close(f);
@@ -8293,6 +8316,9 @@ static void BotSFJ_NoteHopPass(bot_state_t *bs)
 	const int node = bs->sfjRouteLaunchedNode;
 
 	BotSFJ_CheckInterference(bs);
+	/* Off the recorded line: the next hop starts wrong, so continue from here instead. */
+	if (bs->sfjRouteHopLaunched && bs->sfjRouteLandMissed && bs->sfjRouteEndNode > node + 1)
+		bs->sfjRouteEndNode = node + 1;
 	if (bs->sfjRouteHopLaunched &&
 		BotSFJ_RouteEvidenceAllows(bs->sfjHopInterfered || bs->sfjRouteInterfered,
 			bs->sfjRouteFailureNoted) && bs->sfjRouteStat >= 0 &&
@@ -8342,6 +8368,38 @@ static void BotSFJ_NoteHopPass(bot_state_t *bs)
 	bs->sfjRouteCollision = qfalse;
 	bs->sfjRouteCollisionTime = 0;
 	bs->sfjReplayOffSince = bs->sfjReplaySlowSince = 0;
+}
+
+/* Measure a touchdown against the recording; returns whether it missed the tolerances. */
+static qboolean BotSFJ_NoteLanding(bot_state_t *bs, const bot_sfj_track_route_t *route,
+	int node, const float *from, const playerState_t *ps)
+{
+	const bot_sfj_replay_sample_t *samples = BotSFJ_RouteSamples(bs->sfjRoute - 1);
+	const int sample = BotSFJ_ReplayLandingSample(samples, route->sampleCount, node);
+	const float refSpeed = sample >= 0 ? samples[sample].speed : 0.0f;
+	bot_sfj_landing_error_t error;
+	bot_sfj_route_stat_t *stat;
+	float values[5];
+	qboolean missed;
+
+	if (bs->sfjRouteStat < 0 || bs->sfjRouteStat >= g_botSfjRouteStatCount)
+		return qfalse;
+	stat = &g_botSfjRouteStats[bs->sfjRouteStat];
+	BotSFJ_LandingError(from, route->node[node], ps->origin, ps->velocity, refSpeed,
+		sample >= 0 ? samples[sample].velYaw : 0.0f, &error);
+	missed = BotSFJ_LandingMissed(&error, refSpeed, bot_strafe_landtolerance.value,
+		bot_strafe_landheading.value, bot_strafe_landspeed.value);
+	BotSFJ_HopEvidenceNote(&stat->hopLandMisses[node], &stat->hopLandGood[node], !missed);
+	g_botSfjRouteStatsDirty = qtrue;
+	values[0] = error.forward;
+	values[1] = error.lateral;
+	values[2] = error.vertical;
+	values[3] = error.speed;
+	values[4] = error.heading;
+	G_BotSoakLandingRecord(route->start, node, stat->speedContext, missed, values);
+	if (missed)
+		BotSFJ_RouteEffectiveEnd(route);
+	return missed;
 }
 
 void BotSFJ_ResolvedMotion(int clientNum, int previousGround, int upmove)
@@ -8426,6 +8484,7 @@ void BotSFJ_ResolvedMotion(int clientNum, int previousGround, int upmove)
 	{
 		bs->sfjRouteHopLaunched = qtrue;
 		bs->sfjRouteLaunchedNode = node;
+		bs->sfjRouteLandMeasured = bs->sfjRouteLandMissed = qfalse;
 		bs->sfjRouteLaunchTime = level.time;
 		bs->sfjRouteLaunchCmdTime = ps->commandTime;
 		bs->sfjForceJumpHoldNoted = qfalse;
@@ -8449,6 +8508,12 @@ void BotSFJ_ResolvedMotion(int clientNum, int previousGround, int upmove)
 		return;
 	loosen = bot_strafe_loosen.integer != 0;
 	from = node ? route->node[node - 1] : route->start;
+	if (bs->sfjRouteLaunchedNode == node && !bs->sfjRouteLandMeasured &&
+		!bs->sfjHopInterfered && !bs->sfjRouteInterfered)
+	{
+		bs->sfjRouteLandMeasured = qtrue;
+		bs->sfjRouteLandMissed = BotSFJ_NoteLanding(bs, route, node, from, ps);
+	}
 	if (bs->sfjRouteLaunchedNode == node && bs->sfjForceJumpHop && !bs->sfjForceJumpHoldNoted &&
 		!bs->sfjHopInterfered && !bs->sfjRouteInterfered &&
 		!bs->sfjRouteCollision && !bs->sfjRouteMomentumLost &&
@@ -8913,6 +8978,15 @@ static int BotSFJ_RouteEffectiveEnd(const bot_sfj_track_route_t *route)
 			BotSFJ_TrackStatContext(route->speedActive, route->speedLevel))
 			node = BotSFJ_LearnedEnd(route->nodeCount, 0,
 				stat->hopDeaths, stat->hopRecentFailures, stat->hopRecentPasses);
+		if (bot_strafe_landtolerance.value > 0.0f && route->speedActive >= 0 && context ==
+			BotSFJ_TrackStatContext(route->speedActive, route->speedLevel))
+		{
+			const int landed = BotSFJ_LandingEnd(route->nodeCount,
+				stat->hopLandMisses, stat->hopLandGood);
+
+			if (landed < node)
+				node = landed;
+		}
 		if (stat->terminalMarker != (node < route->nodeCount ? node + 1 : 0))
 		{
 			stat->terminalMarker = node < route->nodeCount ? node + 1 : 0;
@@ -11013,6 +11087,7 @@ static void BotSFJ_StartTrackRoute(bot_state_t *bs, const playerState_t *ps,
 		;
 	bs->sfjRouteHopLaunched = qfalse;
 	bs->sfjRouteLaunchTrusted = qfalse;
+	bs->sfjRouteLandMeasured = bs->sfjRouteLandMissed = qfalse;
 	bs->sfjRouteFailureNoted = qfalse;
 	bs->sfjRouteCollision = qfalse;
 	bs->sfjRouteCollisions = 0;

@@ -856,6 +856,8 @@ typedef struct bot_state_s
 	qboolean			sfjRouteFailureNoted;
 	int					sfjRouteLaunchedNode;
 	qboolean			sfjRouteLaunchTrusted;
+	qboolean			sfjRouteLandMeasured;	// first touchdown of this launch was scored
+	qboolean			sfjRouteLandMissed;
 	float				sfjRouteSampleSpeed;
 	vec3_t				sfjRouteSampleVelocity;
 	qboolean			sfjRouteCollision;

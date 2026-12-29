@@ -416,6 +416,9 @@ and third-party filtering may differ.
 | `bot_strafetrack_exportinterval` | `60` | Minimum seconds between automatic route-file refreshes while the server is running; values below 10 are clamped to 10 seconds. End-of-match/map/shutdown refreshes are separate. |
 | `bot_trackexport_partmb` | `2000` | Size in MB at which `exportDuelTrack` and `exportStrafeTrack` start a new `_partN` CSV. Values outside 1–2000 use 2000 (GitHub release assets must be under 2 GiB). Use `24` for repository uploads. |
 | `bot_strafe_escaperoutes` | `1` | Retreating bots try recorded wallrun escape routes before ordinary routes. |
+| `bot_strafe_landtolerance` | `64` | A hop touchdown further than this (horizontal units) from the recorded landing is a miss: the bot takes no further hops of that attempt and continues from where it is. Hops that mostly miss (per route and speed context) trim the route after that hop; good landings restore it. `0` disables misses and trimming. |
+| `bot_strafe_landheading` | `25` | Touchdown travel direction this many degrees off the recording is also a miss. `0` ignores heading. |
+| `bot_strafe_landspeed` | `0.8` | Touchdown speed below this fraction of the recorded speed is also a miss. `0` ignores speed. |
 | `bot_strafe_trusthuman` | `1` | `1` skips predictive arc, flight and ground checks on trusted recorded hops (no recorded death, failures within bounds), including circle preparation, landing-release commands and rejumps. Drift changes steering but does not end a trusted hop by itself. Collision, landing and progress checks still use actual movement. Recorded deaths make the hop untrusted. `0` restores hazard prediction. Ordinary walking approaches/connections and improvised jumps always keep their hazard checks. |
 | `bot_strafetrial` | `1` | Explore underused/untried recordings while retaining success-weighted selection. Two uninterrupted attempts resolve an ordinary trial; high-priority recordings get a bounded boost through four resolved attempts. Direct highways and highway feeders receive trial credit. `0` and flag carriers favor proven routes; carriers do not receive novelty bonuses. Player contact/combat interference earns neither success nor failure. Bonuses never override progress, legality or safety. |
 | `bot_route_combathold` | `1` | Holds incidental combat during recorded travel. In every mode, grounded non-carriers yield to a visible opponent within `bot_targetdistance` (capped at 2048 units; 512 when unlimited). During an airborne navigation hop without a higher-priority objective, bots may face and fight a visible enemy while preserving the planned movement; eligible combat takes over on landing. Deliberate chase/escape travel can continue. Nearby flag threats take priority even for carriers. Waiting carriers do not start another route. `0` permits combat without releasing airborne recorded movement. Hard engine states and required interactions retain priority. |
@@ -1452,6 +1455,11 @@ Each attempt starts on the recorded start or 48-224 u behind or beside it and he
 the first landing. Off-start attempts are left out of the route's trust statistics, attempts ended
 by a hit are dropped, and hazard checks stay on. `exportSoak` writes `botsoak_routes.csv`
 (`entry` 0 is the exact start; `ok` counts attempts that passed at least one landing).
+
+Every live hop touchdown on a recorded route is also added to `botsoak.db` (even outside soak
+mode). `exportSoak` writes `botsoak_landings.csv`: per map, route start, hop and speed context,
+the count, misses (`bot_strafe_landtolerance` and related cvars) and mean signed forward,
+lateral (right positive), vertical, speed and heading error against the recording.
 
 ### Line-of-sight lab (`bot_soakprogram 2`)
 
