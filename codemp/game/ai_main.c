@@ -371,6 +371,7 @@ static void BotSFJ_ManageRouteSpeed(bot_state_t *bs);
 static void BotSFJ_FinishTrackAttempt(bot_state_t *bs, qboolean completed, qboolean stalled);
 static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int elapsedTime);
 static void BotSFJ_ApplyWallRun(bot_state_t *bs, bot_input_t *bi, int time);
+static void BotSFJ_ActiveVariant(const bot_state_t *bs, botSoakVariant_t *variant);
 static void BotSFJ_ApplyRouteWallRun(bot_state_t *bs, bot_input_t *bi, int time);
 static int BotSFJ_RouteEntryKind(const bot_state_t *bs);
 static qboolean BotSFJ_EscapeGroundSegment(const bot_state_t *bs);
@@ -1727,7 +1728,16 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	}
 	if (!duelAccept && !NewBotAI_DuelPrepareInputActive(bs, time) &&
 		(!bs->cornerMode || time >= bs->cornerUntil))
+	{
+		botSoakVariant_t variant;
+
 		BotSFJ_ApplyInput(bs, &bi, time, elapsed_time);
+		/* Jump timing variant: hold the next takeoff back after touchdown. */
+		BotSFJ_ActiveVariant(bs, &variant);
+		if (bs->sfjOwnsInput && bs->cur_ps.groundEntityNum != ENTITYNUM_NONE &&
+			level.time - bs->sfjLandTime < variant.jumpDelayMs)
+			bi.actionflags &= ~(ACTION_JUMP | ACTION_DELAYEDJUMP);
+	}
 	else if (duelAccept)
 	{
 		bi.actionflags &= ~(ACTION_ATTACK | ACTION_ALT_ATTACK | ACTION_FORCEPOWER |
@@ -8259,6 +8269,68 @@ static void BotSFJ_SampleTrackAttempt(bot_state_t *bs)
 	VectorCopy(ps->velocity, bs->sfjRouteSampleVelocity);
 }
 
+/*
+ * Variant for hop `node` of a route, chosen once per hop: the soak tries untested
+ * ones on seeded hops, live play applies only ones proven better than the recording.
+ */
+static void BotSFJ_SelectVariant(bot_state_t *bs, int routeIndex, int node)
+{
+	const bot_sfj_track_route_t *route;
+	const bot_sfj_route_stat_t *stat = bs->sfjRouteStat >= 0 && bs->sfjRouteStat < g_botSfjRouteStatCount ?
+		&g_botSfjRouteStats[bs->sfjRouteStat] : NULL;
+	const int key = routeIndex * BOT_SFJ_TRACK_MAX_NODES + node + 1;
+	const float *from;
+
+	if (bs->sfjVariantKey == key)
+		return;
+	bs->sfjVariantKey = key;
+	bs->sfjVariant = 0;
+	bs->sfjVariantSeeded = qfalse;
+	if (!bot_strafe_subroutes.integer || routeIndex < 0 || routeIndex >= g_botSfjTrackRouteCount)
+		return;
+	route = &g_botSfjTrackRoutes[routeIndex];
+	if (node < 0 || node >= route->nodeCount || (!node && route->entryKind != STRAFE_ROUTE_ENTRY_NORMAL))
+		return;
+	from = node ? route->node[node - 1] : route->start;
+	bs->sfjVariantSeeded = BotSoak_HopSeeded(stat ? stat->hopLandMisses[node] : 0,
+		Distance(from, route->node[node]), route->nodeGroundMs[node]) ? qtrue : qfalse;
+	bs->sfjVariantContext = stat ? stat->speedContext : -1;
+	/* State 1 is a soak attempt about to start: its first hop is a trial too. */
+	if (bs->sfjVariantSeeded)
+		bs->sfjVariant = G_BotSoakVariantPick(route->start, node, bs->sfjVariantContext,
+			bs->sfjSoakState != 0);
+	if (bs->sfjSoakState && bs->sfjVariant > 0)
+		bs->sfjVariantTried = qtrue;
+}
+
+/* The current hop's one-factor change (all zero when following the recording). */
+static void BotSFJ_ActiveVariant(const bot_state_t *bs, botSoakVariant_t *variant)
+{
+	const int node = bs->sfjRouteHopLaunched ? bs->sfjRouteLaunchedNode : bs->sfjRouteNode;
+
+	BotSoak_Variant(bs->sfjRoute > 0 &&
+		bs->sfjVariantKey == (bs->sfjRoute - 1) * BOT_SFJ_TRACK_MAX_NODES + node + 1 ?
+		bs->sfjVariant : 0, variant);
+}
+
+/* Soak trials of a changed hop must not count for or against the recording. */
+static qboolean BotSFJ_VariantTrial(const bot_state_t *bs)
+{
+	const int node = bs->sfjRouteHopLaunched ? bs->sfjRouteLaunchedNode : bs->sfjRouteNode;
+
+	return (bs->sfjSoakState && bs->sfjVariant > 0 && bs->sfjRoute > 0 &&
+		bs->sfjVariantKey == (bs->sfjRoute - 1) * BOT_SFJ_TRACK_MAX_NODES + node + 1) ? qtrue : qfalse;
+}
+
+static void BotSFJ_RecordVariant(bot_state_t *bs, int node, int ok)
+{
+	if (!bs->sfjVariantSeeded || bs->sfjRoute <= 0 || bs->sfjRoute > g_botSfjTrackRouteCount ||
+		bs->sfjVariantKey != (bs->sfjRoute - 1) * BOT_SFJ_TRACK_MAX_NODES + node + 1)
+		return;
+	G_BotSoakVariantRecord(g_botSfjTrackRoutes[bs->sfjRoute - 1].start, node,
+		bs->sfjVariantContext, bs->sfjVariant, ok);
+}
+
 static void BotSFJ_NoteHopFailure(bot_state_t *bs, qboolean lethal, qboolean unsafe)
 {
 	bot_sfj_route_stat_t *stat;
@@ -8276,6 +8348,15 @@ static void BotSFJ_NoteHopFailure(bot_state_t *bs, qboolean lethal, qboolean uns
 	node = bs->sfjRouteHopLaunched ? bs->sfjRouteLaunchedNode : bs->sfjRouteNode;
 	if (node < 0 || node >= g_botSfjTrackRoutes[bs->sfjRoute - 1].nodeCount)
 		return;
+	if (BotSFJ_VariantTrial(bs))
+	{
+		if (!bs->sfjRouteLandMeasured && !(unsafe && !lethal))
+		{
+			BotSFJ_RecordVariant(bs, node, qfalse);
+			bs->sfjRouteLandMeasured = qtrue;
+		}
+		return;
+	}
 	stat = &g_botSfjRouteStats[bs->sfjRouteStat];
 	if (unsafe && !lethal)
 	{
@@ -8319,7 +8400,7 @@ static void BotSFJ_NoteHopPass(bot_state_t *bs)
 	/* Off the recorded line: the next hop starts wrong, so continue from here instead. */
 	if (bs->sfjRouteHopLaunched && bs->sfjRouteLandMissed && bs->sfjRouteEndNode > node + 1)
 		bs->sfjRouteEndNode = node + 1;
-	if (bs->sfjRouteHopLaunched &&
+	if (bs->sfjRouteHopLaunched && !BotSFJ_VariantTrial(bs) &&
 		BotSFJ_RouteEvidenceAllows(bs->sfjHopInterfered || bs->sfjRouteInterfered,
 			bs->sfjRouteFailureNoted) && bs->sfjRouteStat >= 0 &&
 		node >= 0 && node < BOT_SFJ_TRACK_MAX_NODES)
@@ -8389,6 +8470,9 @@ static qboolean BotSFJ_NoteLanding(bot_state_t *bs, const bot_sfj_track_route_t 
 		sample >= 0 ? samples[sample].velYaw : 0.0f, &error);
 	missed = BotSFJ_LandingMissed(&error, refSpeed, bot_strafe_landtolerance.value,
 		bot_strafe_landheading.value, bot_strafe_landspeed.value);
+	BotSFJ_RecordVariant(bs, node, !missed);
+	if (BotSFJ_VariantTrial(bs))
+		return missed;
 	BotSFJ_HopEvidenceNote(&stat->hopLandMisses[node], &stat->hopLandGood[node], !missed);
 	g_botSfjRouteStatsDirty = qtrue;
 	values[0] = error.forward;
@@ -8416,6 +8500,8 @@ void BotSFJ_ResolvedMotion(int clientNum, int previousGround, int upmove)
 	bs = botstates[clientNum];
 	BotSFJ_CheckInterference(bs);
 	ps = &g_entities[clientNum].client->ps;
+	if (previousGround == ENTITYNUM_NONE && ps->groundEntityNum != ENTITYNUM_NONE)
+		bs->sfjLandTime = level.time;
 	if (bs->inuse && !bs->sfjRoute && bs->sfjImprovisedForceTrial &&
 		!bs->sfjImprovisedForceActive && previousGround != ENTITYNUM_NONE &&
 		ps->groundEntityNum == ENTITYNUM_NONE && upmove >= 10)
@@ -8492,6 +8578,15 @@ void BotSFJ_ResolvedMotion(int clientNum, int previousGround, int upmove)
 			g_botSfjRouteStats[bs->sfjRouteStat].hopHoldTrial[node] : 0;
 		bs->sfjRouteJumpReleaseMs = BotSFJ_ReplayJumpReleaseMs(
 			BotSFJ_RouteSamples(bs->sfjRoute - 1), route->sampleCount, node);
+		{
+			botSoakVariant_t variant;
+
+			BotSFJ_SelectVariant(bs, bs->sfjRoute - 1, node);
+			BotSoak_Variant(bs->sfjVariant, &variant);
+			if (bs->sfjRouteJumpReleaseMs >= 0 && variant.holdMs)
+				bs->sfjRouteJumpReleaseMs = Com_Clampi(0, 3000,
+					bs->sfjRouteJumpReleaseMs + variant.holdMs);
+		}
 		if (bs->sfjForceJumpHop && bs->sfjRouteJumpReleaseMs >= 0)
 			bs->sfjRouteJumpReleaseMs = Com_Clampi(0, 3000,
 				bs->sfjRouteJumpReleaseMs + bs->sfjForceJumpHoldTrial);
@@ -8655,6 +8750,12 @@ static void BotSFJ_FinishTrackAttempt(bot_state_t *bs, qboolean completed, qbool
 	/* a hit says nothing about the route lab's entry point */
 	if (bs->sfjRouteInterfered && bs->sfjRoute == bs->sfjSoakRoute)
 		bs->sfjSoakEntry = 0;
+	/* Like an off-start lab entry, a changed-hop trial says nothing about the recording. */
+	if (bs->sfjVariantTried)
+	{
+		bs->sfjRouteStat = -1;
+		bs->sfjChainFrom = 0;
+	}
 	if (bs->sfjRouteInterfered)
 		completed = stalled = qfalse;
 	interrupted = !completed && !stalled;
@@ -10885,6 +10986,28 @@ static void BotSFJ_NodeApproachRoute(const bot_sfj_track_route_t *route, int nod
 	else if (node > 0)
 		VectorCopy(route->node[node - 1], approach->start);
 	VectorCopy(route->node[node], approach->node[0]);
+	{
+		const int index = (int)(route - g_botSfjTrackRoutes);
+		botSoakVariant_t variant;
+		vec3_t heading, shifted;
+
+		/* Takeoff offset variant, only along a safe walk. */
+		if (index >= 0 && index < g_botSfjTrackRouteCount)
+		{
+			BotSFJ_SelectVariant(bs, index, node);
+			BotSoak_Variant(bs->sfjVariant, &variant);
+			VectorSubtract(approach->node[0], approach->start, heading);
+			heading[2] = 0.0f;
+			if (variant.lateral && VectorNormalize(heading) > 0.0f)
+			{
+				VectorCopy(approach->start, shifted);
+				shifted[0] += heading[1] * variant.lateral;
+				shifted[1] -= heading[0] * variant.lateral;
+				if (BotSFJ_WalkConnectionSafe(bs, approach->start, shifted, 48.0f))
+					VectorCopy(shifted, approach->start);
+			}
+		}
+	}
 	if (bs->sfjRouteStat >= 0 && bs->sfjRouteStat < g_botSfjRouteStatCount)
 	{
 		const int failures = g_botSfjRouteStats[bs->sfjRouteStat].hopRecentFailures[node];
@@ -11071,6 +11194,8 @@ static void BotSFJ_StartTrackRoute(bot_state_t *bs, const playerState_t *ps,
 		bs->sfjProgressTime[bs->sfjProgressHead] = level.time;
 		bs->sfjProgressHead = (bs->sfjProgressHead + 1) % BOT_SFJ_PROGRESS_MEMORY;
 	}
+	bs->sfjVariantKey = 0;
+	bs->sfjVariantTried = qfalse;
 	BotSFJ_NodeApproachRoute(route, entry, &approach, bs);
 
 	bs->sfjRoute = routeIndex + 1;
@@ -12138,9 +12263,13 @@ static qboolean BotSFJ_GetTrackRouteCorridor(bot_state_t *bs, const playerState_
 	{
 		/* Follow the human's own travel direction a little ahead, not a fixed corner blend. */
 		const bot_sfj_replay_sample_t *samples = BotSFJ_RouteSamples(bs->sfjRoute - 1);
-		const int ahead = BotSFJ_ReplayLookAhead(samples, route->sampleCount,
-			bs->sfjReplaySample, BOT_SFJ_REPLAY_LOOKAHEAD_MS);
+		botSoakVariant_t variant;
 		const bot_sfj_replay_sample_t *target;
+		int ahead;
+
+		BotSFJ_ActiveVariant(bs, &variant);
+		ahead = BotSFJ_ReplayLookAhead(samples, route->sampleCount,
+			bs->sfjReplaySample, BOT_SFJ_REPLAY_LOOKAHEAD_MS + variant.timingMs);
 
 		if (ahead < 0)
 		{
@@ -12475,7 +12604,12 @@ static qboolean BotSFJ_ArcIsSafe(bot_state_t *bs, const playerState_t *ps,
 		velocity[2] = BOT_SFJ_JUMP_VELOCITY;
 	}
 	gravity = (float)ps->gravity;
-	routeYaw = vectoyaw(routeDirection) + bs->sfjHopYawOffset;
+	{
+		botSoakVariant_t variant;
+
+		BotSFJ_ActiveVariant(bs, &variant);
+		routeYaw = vectoyaw(routeDirection) + bs->sfjHopYawOffset + variant.yaw;
+	}
 	side = bs->sfjStrafeSide ? bs->sfjStrafeSide : 1;
 	if (launched && forceEligible && !bs->sfjBackward &&
 		ps->fd.forcePowerLevel[FP_LEVITATION] > FORCE_LEVEL_1)
@@ -15020,7 +15154,12 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 		return;
 	}
 
-	routeYaw = vectoyaw(bs->sfjIntentDirection) + bs->sfjHopYawOffset;
+	{
+		botSoakVariant_t variant;
+
+		BotSFJ_ActiveVariant(bs, &variant);
+		routeYaw = vectoyaw(bs->sfjIntentDirection) + bs->sfjHopYawOffset + variant.yaw;
+	}
 	BotSFJ_TrackRouteStyle(bs, &hopStyle);
 	if (grounded)
 		bs->sfjAirSince = 0;

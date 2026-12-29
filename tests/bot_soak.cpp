@@ -166,4 +166,33 @@ BOOST_AUTO_TEST_CASE(saber_defender_evades_then_counters_without_vertical_or_jum
 	BOOST_CHECK(!in.attack);
 }
 
+BOOST_AUTO_TEST_CASE(route_variants_explore_then_need_proof_over_the_recording)
+{
+	int n[BOTSOAK_VARIANTS] = { 0 };
+	int ok[BOTSOAK_VARIANTS] = { 0 };
+	int i;
+
+	BOOST_CHECK(!BotSoak_HopSeeded(0, 300.0f, 0));
+	BOOST_CHECK(BotSoak_HopSeeded(1, 300.0f, 0));
+	BOOST_CHECK(BotSoak_HopSeeded(0, 100.0f, 0));
+	BOOST_CHECK(BotSoak_HopSeeded(0, 300.0f, 100));
+
+	n[0] = 1;
+	BOOST_CHECK_EQUAL(BotSoak_PickVariant(n, ok, 1), 1);
+
+	/* A perfect variant is ignored until the recording itself has enough tries. */
+	n[0] = BOTSOAK_VARIANT_MIN_TRIALS - 1;
+	n[3] = ok[3] = 10;
+	BOOST_CHECK_EQUAL(BotSoak_PickVariant(n, ok, 0), 0);
+
+	n[0] = 10;
+	ok[0] = 5;
+	BOOST_CHECK_EQUAL(BotSoak_PickVariant(n, ok, 0), 3);
+
+	for (i = 0; i < BOTSOAK_VARIANTS; i++)
+		ok[i] = 0;
+	ok[0] = 10;
+	BOOST_CHECK_EQUAL(BotSoak_PickVariant(n, ok, 0), 0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

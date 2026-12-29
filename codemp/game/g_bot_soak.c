@@ -227,6 +227,9 @@ static qboolean G_BotSoakOpen(void)
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS route_landing(map TEXT, sx INTEGER, sy INTEGER, sz INTEGER, "
 		"hop INTEGER, ctx INTEGER, n INTEGER, misses INTEGER, forward REAL, lateral REAL, vertical REAL, "
 		"speed REAL, heading REAL, PRIMARY KEY(map, sx, sy, sz, hop, ctx))");
+	G_BotSoakExec("CREATE TABLE IF NOT EXISTS route_variant(map TEXT, sx INTEGER, sy INTEGER, sz INTEGER, "
+		"hop INTEGER, ctx INTEGER, option INTEGER, n INTEGER, ok INTEGER, "
+		"PRIMARY KEY(map, sx, sy, sz, hop, ctx, option))");
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS los(map TEXT, cx INTEGER, cy INTEGER, cz INTEGER, "
 		"octant INTEGER, n INTEGER, regained INTEGER, regain_ms INTEGER, PRIMARY KEY(map, cx, cy, cz, octant))");
 	G_BotSoakExec(va("PRAGMA user_version=%d", BOTSOAK_SCHEMA));
@@ -1336,6 +1339,74 @@ void G_BotSoakLandingRecord(const vec3_t start, int hop, int speedContext, int m
 	}
 }
 
+static void G_BotSoakBindHop(sqlite3_stmt *stmt, const char *map, const vec3_t start,
+	int hop, int speedContext)
+{
+	sqlite3_bind_text(stmt, 1, map, -1, SQLITE_TRANSIENT);
+	sqlite3_bind_int(stmt, 2, (int)start[0]);
+	sqlite3_bind_int(stmt, 3, (int)start[1]);
+	sqlite3_bind_int(stmt, 4, (int)start[2]);
+	sqlite3_bind_int(stmt, 5, hop);
+	sqlite3_bind_int(stmt, 6, speedContext);
+}
+
+/* One attempt of a hop variant; keyed by the parent route start, hop and speed context. */
+void G_BotSoakVariantRecord(const vec3_t start, int hop, int speedContext, int option, int ok)
+{
+	sqlite3_stmt *stmt = NULL;
+	char map[MAX_QPATH];
+	const char *sql[2] = {
+		"INSERT OR IGNORE INTO route_variant VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0)",
+		"UPDATE route_variant SET n = n + 1, ok = ok + ?8 "
+			"WHERE map = ?1 AND sx = ?2 AND sy = ?3 AND sz = ?4 AND hop = ?5 AND ctx = ?6 AND option = ?7"
+	};
+	int i;
+
+	G_BotSoakLoad();
+	if (!soak.db)
+		return;
+	trap->Cvar_VariableStringBuffer("mapname", map, sizeof(map));
+	for (i = 0; i < 2; i++)
+	{
+		if (sqlite3_prepare_v2(soak.db, sql[i], -1, &stmt, NULL) != SQLITE_OK)
+			return;
+		G_BotSoakBindHop(stmt, map, start, hop, speedContext);
+		sqlite3_bind_int(stmt, 7, option);
+		if (i)
+			sqlite3_bind_int(stmt, 8, ok != 0);
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+		stmt = NULL;
+	}
+}
+
+int G_BotSoakVariantPick(const vec3_t start, int hop, int speedContext, int trial)
+{
+	sqlite3_stmt *stmt = NULL;
+	char map[MAX_QPATH];
+	int n[BOTSOAK_VARIANTS] = { 0 }, ok[BOTSOAK_VARIANTS] = { 0 };
+
+	G_BotSoakLoad();
+	if (!soak.db || sqlite3_prepare_v2(soak.db, "SELECT option, n, ok FROM route_variant "
+		"WHERE map = ?1 AND sx = ?2 AND sy = ?3 AND sz = ?4 AND hop = ?5 AND ctx = ?6",
+		-1, &stmt, NULL) != SQLITE_OK)
+		return 0;
+	trap->Cvar_VariableStringBuffer("mapname", map, sizeof(map));
+	G_BotSoakBindHop(stmt, map, start, hop, speedContext);
+	while (sqlite3_step(stmt) == SQLITE_ROW)
+	{
+		const int option = sqlite3_column_int(stmt, 0);
+
+		if (option >= 0 && option < BOTSOAK_VARIANTS)
+		{
+			n[option] = sqlite3_column_int(stmt, 1);
+			ok[option] = sqlite3_column_int(stmt, 2);
+		}
+	}
+	sqlite3_finalize(stmt);
+	return BotSoak_PickVariant(n, ok, trial);
+}
+
 static void G_BotSoakSightRecord(const botSoakSight_t *sight, qboolean regained, int ms)
 {
 	sqlite3_stmt *stmt = NULL;
@@ -1790,6 +1861,10 @@ void Svcmd_ExportSoak_f(void)
 		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d,%.1f,%.1f,%.1f,%.1f,%.1f', map, sx, sy, sz, hop, ctx, n, misses, "
 		"forward / n, lateral / n, vertical / n, speed / n, heading / n) FROM route_landing WHERE n > 0 "
 		"ORDER BY map, sx, sy, sz, hop, ctx");
+	G_BotSoakExportQuery("botsoak_variants.csv",
+		"map,start_x,start_y,start_z,hop,speed_ctx,option,n,ok\n",
+		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d,%d', map, sx, sy, sz, hop, ctx, option, n, ok) "
+		"FROM route_variant WHERE n > 0 ORDER BY map, sx, sy, sz, hop, ctx, option");
 	G_BotSoakExportQuery("botsoak_los.csv",
 		"map,x,y,z,exit_octant,lost,regained,mean_regain_ms\n",
 		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d', map, cx * 128 + 64, cy * 128 + 64, cz * 128 + 64, "
