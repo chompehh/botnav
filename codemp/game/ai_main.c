@@ -14760,7 +14760,7 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 	}
 	if (BotSFJ_RouteEntryKind(bs) == STRAFE_ROUTE_ENTRY_ROLL ||
 		(BotSFJ_RouteEntryKind(bs) == STRAFE_ROUTE_ENTRY_WALLRUN && grounded &&
-		 !bs->sfjRouteHopLaunched) || BotSFJ_EscapeGroundReplay(bs, grounded))
+		 !bs->sfjRouteHopLaunched) || BotSFJ_EscapeGroundSample(bs, grounded))
 	{
 		const bot_sfj_track_route_t *route = &g_botSfjTrackRoutes[bs->sfjRoute - 1];
 		const bot_sfj_replay_sample_t *samples = BotSFJ_RouteSamples(bs->sfjRoute - 1);
