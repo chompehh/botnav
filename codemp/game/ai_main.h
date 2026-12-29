@@ -858,6 +858,12 @@ typedef struct bot_state_s
 	qboolean			sfjRouteLaunchTrusted;
 	qboolean			sfjRouteLandMeasured;	// first touchdown of this launch was scored
 	qboolean			sfjRouteLandMissed;
+	int					sfjVariantKey;		// route hop the variant below belongs to
+	int					sfjVariant;			// hop variation option, 0 is the recording
+	qboolean			sfjVariantSeeded;	// this hop's attempts are scored
+	int					sfjVariantContext;	// speed context the variant was picked from
+	qboolean			sfjVariantTried;	// soak attempt changed a hop: no route evidence
+	int					sfjLandTime;
 	float				sfjRouteSampleSpeed;
 	vec3_t				sfjRouteSampleVelocity;
 	qboolean			sfjRouteCollision;

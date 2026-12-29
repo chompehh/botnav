@@ -502,4 +502,66 @@ static inline float BotSoak_WilsonLower(int wins, int n)
 	return (centre - spread) / denom;
 }
 
+/*
+ * Recorded-route hop variations. Option 0 is the recording; every other option
+ * changes one factor: takeoff offset (right positive), yaw, jump timing, Force
+ * Jump hold or strafe timing.
+ */
+#define BOTSOAK_VARIANTS			15
+#define BOTSOAK_VARIANT_MIN_TRIALS	5
+
+typedef struct
+{
+	int lateral, yaw, jumpDelayMs, holdMs, timingMs;
+} botSoakVariant_t;
+
+static inline void BotSoak_Variant(int option, botSoakVariant_t *variant)
+{
+	static const botSoakVariant_t table[BOTSOAK_VARIANTS] = {
+		{ 0, 0, 0, 0, 0 },
+		{ -12, 0, 0, 0, 0 }, { 12, 0, 0, 0, 0 },
+		{ -36, 0, 0, 0, 0 }, { 36, 0, 0, 0, 0 },
+		{ -72, 0, 0, 0, 0 }, { 72, 0, 0, 0, 0 },
+		{ 0, -6, 0, 0, 0 }, { 0, 6, 0, 0, 0 },
+		{ 0, 0, 50, 0, 0 }, { 0, 0, 100, 0, 0 },
+		{ 0, 0, 0, -80, 0 }, { 0, 0, 0, 80, 0 },
+		{ 0, 0, 0, 0, -50 }, { 0, 0, 0, 0, 50 }
+	};
+
+	*variant = table[option > 0 && option < BOTSOAK_VARIANTS ? option : 0];
+}
+
+/* Hops worth varying: off their recording, very short, or with a tight ground restart. */
+static inline int BotSoak_HopSeeded(int misses, float distance, int groundMs)
+{
+	return misses > 0 || distance < 150.0f || (groundMs >= 51 && groundMs <= 150);
+}
+
+/* Trials try the least tried option; otherwise the best one proven better than the recording. */
+static inline int BotSoak_PickVariant(const int *n, const int *ok, int trial)
+{
+	int option, best = 0;
+	float bound;
+
+	if (trial)
+	{
+		for (option = 1; option < BOTSOAK_VARIANTS; option++)
+			if (n[option] < n[best])
+				best = option;
+		return best;
+	}
+	if (n[0] < BOTSOAK_VARIANT_MIN_TRIALS)
+		return 0;
+	bound = BotSoak_WilsonLower(ok[0], n[0]);
+	for (option = 1; option < BOTSOAK_VARIANTS; option++)
+	{
+		if (n[option] >= BOTSOAK_VARIANT_MIN_TRIALS && BotSoak_WilsonLower(ok[option], n[option]) > bound)
+		{
+			best = option;
+			bound = BotSoak_WilsonLower(ok[option], n[option]);
+		}
+	}
+	return best;
+}
+
 #endif
