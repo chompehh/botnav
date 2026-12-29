@@ -66,7 +66,7 @@ BOOST_AUTO_TEST_CASE(actual_schema_preserves_unknown_legacy_and_links_only_obser
 	const char *columns[] = {
 		"bot", "pmove_fixed", "pmove_msec", "move_style", "per_command", "speed_active", "speed_level",
 		"session_id", "journey_id", "objective_success", "start_ms", "end_ms", "editor_session_id", "route_priority",
-		"recording_session_id", "start_kind"
+		"recording_session_id", "start_kind", "escape_route"
 	};
 	for (const char *column : columns)
 	{
@@ -80,7 +80,7 @@ BOOST_AUTO_TEST_CASE(actual_schema_preserves_unknown_legacy_and_links_only_obser
 	sqlite3_stmt *insert = NULL;
 	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db, AccountSQL("INSERT INTO LocalStrafeRoute(created,").c_str(),
 		-1, &insert, NULL), SQLITE_OK);
-	BOOST_CHECK_EQUAL(sqlite3_bind_parameter_count(insert), 28);
+	BOOST_CHECK_EQUAL(sqlite3_bind_parameter_count(insert), 29);
 	for (int journey = 7; journey <= 10; ++journey)
 	{
 		sqlite3_reset(insert);
@@ -92,6 +92,7 @@ BOOST_AUTO_TEST_CASE(actual_schema_preserves_unknown_legacy_and_links_only_obser
 		sqlite3_bind_int(insert, 26, journey == 8 ? 1 : 0);
 		sqlite3_bind_int64(insert, 27, 456);
 		sqlite3_bind_int(insert, 28, journey == 8 ? 2 : (journey == 9 ? 1 : 0));
+		sqlite3_bind_int(insert, 29, 0);
 		BOOST_REQUIRE_EQUAL(sqlite3_step(insert), SQLITE_DONE);
 	}
 	sqlite3_finalize(insert);

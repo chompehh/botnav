@@ -403,6 +403,26 @@ BOOST_AUTO_TEST_CASE(roll_and_vertical_wallrun_start_without_a_circle_jump_but_n
 	BOOST_CHECK_EQUAL(G_StrafeRouteEntryKind(0, 0, 0, 1, 1), STRAFE_ROUTE_ENTRY_NORMAL);
 }
 
+BOOST_AUTO_TEST_CASE(escape_recording_starts_on_any_wallrun_and_ends_when_the_player_stops)
+{
+	const int left = G_StrafeRouteWallRunKind(0, 1, 0);
+
+	BOOST_CHECK(G_StrafeRouteWallRunStarted(STRAFE_ROUTE_WALLRUN_NONE, left));
+	BOOST_CHECK(G_StrafeRouteWallRunStarted(STRAFE_ROUTE_WALLRUN_NONE, G_StrafeRouteWallRunKind(0, 0, 1)));
+	BOOST_CHECK(!G_StrafeRouteWallRunStarted(left, left));
+	BOOST_CHECK(G_StrafeRouteEscapeIdle(1, 0, 0, 0, 200.0f));
+	BOOST_CHECK(G_StrafeRouteEscapeIdle(1, 127, 0, 0, 10.0f));
+	BOOST_CHECK(!G_StrafeRouteEscapeIdle(1, 127, 0, 0, 250.0f));
+	BOOST_CHECK(!G_StrafeRouteEscapeIdle(0, 0, 0, 0, 0.0f));
+	BOOST_CHECK(!G_StrafeRouteEscapeIdle(1, 0, 0, 127, 0.0f));
+	BOOST_CHECK(!G_StrafeRouteEscapeIdleDone(0, 10000));
+	BOOST_CHECK(!G_StrafeRouteEscapeIdleDone(1000, 1499));
+	BOOST_CHECK(G_StrafeRouteEscapeIdleDone(1000, 1500));
+	BOOST_CHECK(G_StrafeRouteEscapeNeedsFinalNode(0, 8, 0.0f));
+	BOOST_CHECK(!G_StrafeRouteEscapeNeedsFinalNode(2, 8, 32.0f));
+	BOOST_CHECK(!G_StrafeRouteEscapeNeedsFinalNode(8, 8, 500.0f));
+}
+
 BOOST_AUTO_TEST_CASE(entry_anchors_keep_grounded_roll_runup_and_wallrun_takeoff_not_airborne_contact)
 {
 	const int ages[] = {8, 24, 120, 240, 280, 1008};
