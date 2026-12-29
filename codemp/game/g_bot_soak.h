@@ -8,8 +8,24 @@ unit tested; the runner lives in g_bot_soak.c.
 
 #include <math.h>
 
+#define BOTSOAK_PROGRAM_ROUTE		1
+#define BOTSOAK_PROGRAM_LOS			2
 #define BOTSOAK_PROGRAM_THROW		4
 #define BOTSOAK_PROGRAM_FLIPKICK	8
+#define BOTSOAK_PROGRAM_SABER		16
+
+#define BOTSOAK_ENTRY_OFFSETS		13	/* the exact start, then 4 distances x 3 sides */
+#define BOTSOAK_LOS_CELL			128.0f
+
+#define BOTSOAK_SABER_SWINGS		4
+#define BOTSOAK_SABER_DELAYS		4
+#define BOTSOAK_SABER_OPTIONS		((3 * BOTSOAK_SABER_SWINGS + 2) * BOTSOAK_SABER_DELAYS)
+#define BOTSOAK_SABER_STYLES		4
+#define BOTSOAK_SABER_CTX			(BOTSOAK_DIST_BINS * BOTSOAK_SABER_SWINGS * BOTSOAK_SABER_STYLES)
+#define BOTSOAK_SABER_ATTACK_MS		100	/* when the attacker swings */
+#define BOTSOAK_SABER_PRESS_MS		100
+#define BOTSOAK_SABER_EVADE_MS		300
+#define BOTSOAK_SABER_TRIAL_MS		1600
 
 #define BOTSOAK_THROW_PATTERNS		5
 #define BOTSOAK_THROW_HOLDS			4
@@ -334,6 +350,141 @@ static inline int BotSoak_PickThrow(const botSoakThrowStat_t *stats, float unit)
 		}
 	}
 	return best;
+}
+
+/* Entry point for a near-start trial: behind, left or right of the recorded start. */
+static inline void BotSoak_EntryOffset(int option, float headingYaw, float *x, float *y)
+{
+	static const float dist[4] = { 48.0f, 96.0f, 160.0f, 224.0f };
+	static const float turn[3] = { 180.0f, 90.0f, -90.0f };
+	float yaw, d;
+
+	*x = *y = 0.0f;
+	if (option <= 0 || option >= BOTSOAK_ENTRY_OFFSETS)
+		return;
+	d = dist[(option - 1) / 3];
+	yaw = (headingYaw + turn[(option - 1) % 3]) * (3.14159265f / 180.0f);
+	*x = cosf(yaw) * d;
+	*y = sinf(yaw) * d;
+}
+
+static inline int BotSoak_Cell(float value)
+{
+	return (int)floorf(value / BOTSOAK_LOS_CELL);
+}
+
+/* Which of eight compass directions someone left by. */
+static inline int BotSoak_Octant(float yaw)
+{
+	int octant = (int)floorf((yaw + 22.5f) / 45.0f) % 8;
+
+	return octant < 0 ? octant + 8 : octant;
+}
+
+typedef enum {
+	BOTSOAK_SABER_COUNTER,
+	BOTSOAK_SABER_BACK,
+	BOTSOAK_SABER_SIDE,
+	BOTSOAK_SABER_BACK_COUNTER,
+	BOTSOAK_SABER_SIDE_COUNTER,
+	BOTSOAK_SABER_RESPONSES
+} botSoakResponse_t;
+
+typedef struct {
+	int response;
+	int delayMs;
+	int swing;
+} botSoakSaber_t;
+
+typedef struct {
+	int forward;
+	int right;
+	int attack;
+} botSoakSaberInput_t;
+
+/* Dense: plain evades have no counter swing, so they take one slot per delay. */
+static inline void BotSoak_SaberOption(int option, botSoakSaber_t *out)
+{
+	static const int delays[BOTSOAK_SABER_DELAYS] = { 0, 100, 200, 350 };
+	int response;
+
+	for (response = 0; response < BOTSOAK_SABER_RESPONSES; response++)
+	{
+		const int swings = response == BOTSOAK_SABER_BACK || response == BOTSOAK_SABER_SIDE ?
+			1 : BOTSOAK_SABER_SWINGS;
+
+		if (option < swings * BOTSOAK_SABER_DELAYS)
+		{
+			out->response = response;
+			out->delayMs = delays[option / swings];
+			out->swing = option % swings;
+			return;
+		}
+		option -= swings * BOTSOAK_SABER_DELAYS;
+	}
+	out->response = BOTSOAK_SABER_COUNTER;
+	out->delayMs = out->swing = 0;
+}
+
+/* Right, left, forward-right, forward-left: never a vertical and never a jump attack. */
+static inline void BotSoak_SwingKeys(int swing, botSoakSaberInput_t *out)
+{
+	out->right = (swing & 1) ? -127 : 127;
+	out->forward = (swing & 2) ? 127 : 0;
+}
+
+static inline void BotSoak_AttackerInput(int swing, int elapsed, botSoakSaberInput_t *out)
+{
+	out->forward = out->right = out->attack = 0;
+	if (elapsed < BOTSOAK_SABER_ATTACK_MS)
+		out->forward = 127;
+	else if (elapsed < BOTSOAK_SABER_ATTACK_MS + BOTSOAK_SABER_PRESS_MS)
+	{
+		BotSoak_SwingKeys(swing, out);
+		out->attack = 1;
+	}
+}
+
+static inline void BotSoak_DefenderInput(const botSoakSaber_t *s, int side, int elapsed,
+	botSoakSaberInput_t *out)
+{
+	const int since = elapsed - BOTSOAK_SABER_ATTACK_MS - s->delayMs;
+	const int evades = s->response != BOTSOAK_SABER_COUNTER;
+	const int counters = s->response != BOTSOAK_SABER_BACK && s->response != BOTSOAK_SABER_SIDE;
+	const int counterAt = evades ? BOTSOAK_SABER_EVADE_MS : 0;
+
+	out->forward = out->right = out->attack = 0;
+	if (since < 0)
+		return;
+	if (evades && since < BOTSOAK_SABER_EVADE_MS)
+	{
+		if (s->response == BOTSOAK_SABER_BACK || s->response == BOTSOAK_SABER_BACK_COUNTER)
+			out->forward = -127;
+		else
+			out->right = side * 127;
+	}
+	else if (counters && since >= counterAt && since < counterAt + BOTSOAK_SABER_PRESS_MS)
+	{
+		BotSoak_SwingKeys(s->swing, out);
+		out->attack = 1;
+	}
+}
+
+static inline int BotSoak_SaberDistanceBin(float distance)
+{
+	if (distance < 80.0f)
+		return 0;
+	return distance < 120.0f ? 1 : 2;
+}
+
+static inline float BotSoak_SaberBinDistance(int bin, float unit)
+{
+	static const float lo[BOTSOAK_DIST_BINS] = { 48.0f, 80.0f, 120.0f };
+	static const float hi[BOTSOAK_DIST_BINS] = { 79.0f, 119.0f, 180.0f };
+
+	if (bin < 0 || bin >= BOTSOAK_DIST_BINS)
+		bin = 0;
+	return lo[bin] + (hi[bin] - lo[bin]) * unit;
 }
 
 /* 95% Wilson lower bound of the win rate. */

@@ -1438,9 +1438,31 @@ dueltrack data are not touched. **Results are recorded only; live bot combat doe
 
 | Cvar | Default | Effect |
 |------|---------|--------|
-| `bot_soakprogram` | `0` | Bitmask. `4` runs the throw isolation lab, `8` the flipkick lab (`8` wins if both are set). `1`, `2` and `16` are reserved for route, line-of-sight and saber-only labs that do not exist yet. |
+| `bot_soakprogram` | `0` | Bitmask: `1` route entry, `2` line of sight, `4` throw isolation, `8` flipkick, `16` saber counter. `1` and `2` run alongside the others. Of the rest only one runs: `8`, then `16`, then `4`. |
 | `bot_soak_observe` | `0` | `0` runs only with no humans connected. `1` keeps running with humans, announces progress every 10 s, and pauses if a non-spectator human is within 768 u of the arena (1536 u of the throwing bot). |
 | `bot_soak_trials` | `0` | Trials per map load; `0` is unlimited. |
+
+### Route entry lab (`bot_soakprogram 1`)
+
+Runs the recorded-route soak (needs `bot_strafejumps` and `bot_strafejumpfrequency`), even with
+`bot_soakmode 0`. It stays off while a human is playing; `bot_soak_observe 1` allows spectators.
+Each attempt starts on the recorded start or 48-224 u behind or beside it and heads straight for
+the first landing. Off-start attempts are left out of the route's trust statistics, attempts ended
+by a hit are dropped, and hazard checks stay on. `exportSoak` writes `botsoak_routes.csv`
+(`entry` 0 is the exact start; `ok` counts attempts that passed at least one landing).
+
+### Line-of-sight lab (`bot_soakprogram 2`)
+
+Passive, so it runs during real play. For duel partners and bots' current enemies it records the
+128 u cell and compass direction where the opponent dropped out of sight, and whether sight came
+back within 5 s. `exportSoak` writes `botsoak_los.csv`. Results are recorded only.
+
+### Saber counter lab (`bot_soakprogram 16`)
+
+Uses the `soakMark` arena and two bots, with padded health so nobody dies. One swings (left, right
+or a forward diagonal; no vertical or jump attack) from 48-180 u in a blue, yellow or red stance.
+The other counters, evades back or sideways, or evades then counters, after 0-350 ms. `exportSoak`
+writes `botsoak_saber.csv`. Results are recorded only.
 
 ### Throw isolation lab (`bot_soakprogram 4`)
 

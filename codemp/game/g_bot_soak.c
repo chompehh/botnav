@@ -1,13 +1,17 @@
 /*
 Unattended soak labs (bot_soakprogram).
 
-8, flipkick: two bots are reset on a marked flat arena, each runs one scripted footing/kick option
-and the damage result is learned.
+1, route entry: the route soak in ai_main.c also tries recorded routes from around their start.
+2, line of sight: passively records where duellers and bot targets drop out of sight.
 4, throw isolation: one bot walks or runs a recorded route or waypoint chain while sustaining a
 saber throw, varying how it moves its view; saber survival and travel are learned. Runs when the
-flipkick lab is off.
+arena labs are off.
+8, flipkick: two bots are reset on a marked flat arena, each runs one scripted footing/kick option
+and the damage result is learned.
+16, saber counter: on the same arena one bot swings and the other tries a learned reply. Runs when
+the flipkick lab is off.
 
-Both learn into botsoak.db. No private duel is started, so Elo and dueltrack data are not touched.
+All learn into botsoak.db. No private duel is started, so Elo and dueltrack data are not touched.
 */
 
 #include "g_local.h"
@@ -33,8 +37,15 @@ Both learn into botsoak.db. No private duel is started, so Elo and dueltrack dat
 #define BOTSOAK_STUCK_MS			1000
 #define BOTSOAK_RECOVER_MS			4000
 #define BOTSOAK_FAR_MS				400
+#define BOTSOAK_SABER_HEALTH		500		/* a trial never kills */
+#define BOTSOAK_LOS_SAMPLE_MS		100
+#define BOTSOAK_LOS_SEEN_MS			500		/* sight shorter than this is noise */
+#define BOTSOAK_LOS_REGAIN_MS		5000	/* hidden longer than this is an escape */
+#define BOTSOAK_LOS_RANGE			2048.0f
+#define BOTSOAK_ARENA_LABS			(BOTSOAK_PROGRAM_FLIPKICK | BOTSOAK_PROGRAM_SABER)
 
 extern void saberBackToOwner(gentity_t *saberent);
+extern bot_state_t *botstates[MAX_CLIENTS];
 
 typedef enum {
 	BOTSOAK_IDLE,
@@ -68,6 +79,14 @@ typedef struct {
 	int trials;
 } botSoakThrowRun_t;
 
+typedef struct {
+	int target;			/* opponent number + 1 */
+	int seenSince;
+	int hiddenSince;
+	vec3_t seenOrigin;	/* the opponent's last visible position */
+	float seenYaw;		/* and the way they were heading */
+} botSoakSight_t;
+
 static struct {
 	sqlite3 *db;
 	qboolean loaded;
@@ -93,6 +112,17 @@ static struct {
 	botSoakThrowStat_t throwStats[BOTSOAK_THROW_WIDTHS][BOTSOAK_THROW_OPTIONS];
 	qboolean throwDirty[BOTSOAK_THROW_WIDTHS][BOTSOAK_THROW_OPTIONS];
 	botSoakThrowRun_t thr;
+	botSoakStat_t saberStats[BOTSOAK_SABER_CTX][BOTSOAK_SABER_OPTIONS];
+	qboolean saberDirty[BOTSOAK_SABER_CTX][BOTSOAK_SABER_OPTIONS];
+	qboolean saberMode;		/* the running arena trial is a saber trial */
+	int attacker;			/* slot */
+	int swing;
+	int side;
+	int saberCtx;
+	int saberOption;
+	botSoakSaber_t reply;
+	botSoakSight_t sight[MAX_CLIENTS];
+	int sightTime;
 } soak;
 
 static void G_BotSoakPath(char *path, int size, const char *name)
@@ -189,6 +219,13 @@ static qboolean G_BotSoakOpen(void)
 		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(dist_bin, option))");
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS throwiso(width_bin INTEGER, option INTEGER, n INTEGER, "
 		"score REAL, alive_ms INTEGER, progress INTEGER, early INTEGER, PRIMARY KEY(width_bin, option))");
+	G_BotSoakExec("CREATE TABLE IF NOT EXISTS saber(ctx INTEGER, option INTEGER, n INTEGER, "
+		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(ctx, option))");
+	G_BotSoakExec("CREATE TABLE IF NOT EXISTS route_entry(map TEXT, sx INTEGER, sy INTEGER, sz INTEGER, "
+		"nx INTEGER, ny INTEGER, option INTEGER, n INTEGER, ok INTEGER, ms INTEGER, nodes INTEGER, "
+		"PRIMARY KEY(map, sx, sy, sz, nx, ny, option))");
+	G_BotSoakExec("CREATE TABLE IF NOT EXISTS los(map TEXT, cx INTEGER, cy INTEGER, cz INTEGER, "
+		"octant INTEGER, n INTEGER, regained INTEGER, regain_ms INTEGER, PRIMARY KEY(map, cx, cy, cz, octant))");
 	G_BotSoakExec(va("PRAGMA user_version=%d", BOTSOAK_SCHEMA));
 	return qtrue;
 }
@@ -241,6 +278,27 @@ static void G_BotSoakLoad(void)
 			stat->aliveMs = sqlite3_column_int(stmt, 4);
 			stat->progress = sqlite3_column_int(stmt, 5);
 			stat->early = sqlite3_column_int(stmt, 6);
+		}
+	}
+	sqlite3_finalize(stmt);
+	stmt = NULL;
+	if (sqlite3_prepare_v2(soak.db, "SELECT ctx, option, n, wins, losses, dealt, taken FROM saber",
+		-1, &stmt, NULL) == SQLITE_OK)
+	{
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			const int ctx = sqlite3_column_int(stmt, 0);
+			const int option = sqlite3_column_int(stmt, 1);
+			botSoakStat_t *stat;
+
+			if (ctx < 0 || ctx >= BOTSOAK_SABER_CTX || option < 0 || option >= BOTSOAK_SABER_OPTIONS)
+				continue;
+			stat = &soak.saberStats[ctx][option];
+			stat->n = sqlite3_column_int(stmt, 2);
+			stat->wins = sqlite3_column_int(stmt, 3);
+			stat->losses = sqlite3_column_int(stmt, 4);
+			stat->dealt = sqlite3_column_int(stmt, 5);
+			stat->taken = sqlite3_column_int(stmt, 6);
 		}
 	}
 	sqlite3_finalize(stmt);
@@ -321,9 +379,37 @@ static void G_BotSoakFlush(void)
 		}
 	}
 	sqlite3_finalize(stmt);
+	stmt = NULL;
+	if (sqlite3_prepare_v2(soak.db, "INSERT OR REPLACE INTO saber VALUES (?, ?, ?, ?, ?, ?, ?)",
+		-1, &stmt, NULL) != SQLITE_OK)
+	{
+		G_BotSoakExec("ROLLBACK");
+		return;
+	}
+	for (bin = 0; bin < BOTSOAK_SABER_CTX; bin++)
+	{
+		for (option = 0; option < BOTSOAK_SABER_OPTIONS; option++)
+		{
+			const botSoakStat_t *stat = &soak.saberStats[bin][option];
+
+			if (!soak.saberDirty[bin][option])
+				continue;
+			sqlite3_bind_int(stmt, 1, bin);
+			sqlite3_bind_int(stmt, 2, option);
+			sqlite3_bind_int(stmt, 3, stat->n);
+			sqlite3_bind_int(stmt, 4, stat->wins);
+			sqlite3_bind_int(stmt, 5, stat->losses);
+			sqlite3_bind_int(stmt, 6, stat->dealt);
+			sqlite3_bind_int(stmt, 7, stat->taken);
+			sqlite3_step(stmt);
+			sqlite3_reset(stmt);
+		}
+	}
+	sqlite3_finalize(stmt);
 	if (G_BotSoakExec("COMMIT"))
 	{
 		memset(soak.dirty, 0, sizeof(soak.dirty));
+		memset(soak.saberDirty, 0, sizeof(soak.saberDirty));
 		memset(soak.throwDirty, 0, sizeof(soak.throwDirty));
 		soak.unflushed = 0;
 	}
@@ -438,8 +524,14 @@ static qboolean G_BotSoakFit(int clientNum)
 	return (ent->inuse && ent->client && ent->client->pers.connected == CON_CONNECTED &&
 		G_BotSoakIsBot(ent) && ent->health > 0 && ent->client->ps.stats[STAT_HEALTH] > 0 &&
 		ent->client->sess.sessionTeam != TEAM_SPECTATOR && !ent->client->ps.duelInProgress &&
-		ent->client->ps.fd.forcePowerLevel[FP_LEVITATION] > FORCE_LEVEL_1 &&	/* front flipkick */
 		ent->client->ps.stats[STAT_WEAPONS] & (1 << WP_SABER)) ? qtrue : qfalse;
+}
+
+/* Arena trials; only kicks need the Force Jump level for a front flipkick. */
+static qboolean G_BotSoakKickFit(int clientNum)
+{
+	return (G_BotSoakFit(clientNum) && (soak.saberMode ||
+		g_entities[clientNum].client->ps.fd.forcePowerLevel[FP_LEVITATION] > FORCE_LEVEL_1)) ? qtrue : qfalse;
 }
 
 static qboolean G_BotSoakOwnsKick(int clientNum)
@@ -486,7 +578,8 @@ static void G_BotSoakReset(void)
 	vec3_t offset, origin;
 
 	soak.bin = Q_irand(0, BOTSOAK_DIST_BINS - 1);
-	soak.distance = BotSoak_BinDistance(soak.bin, Q_flrand(0.0f, 1.0f));
+	soak.distance = soak.saberMode ? BotSoak_SaberBinDistance(soak.bin, Q_flrand(0.0f, 1.0f)) :
+		BotSoak_BinDistance(soak.bin, Q_flrand(0.0f, 1.0f));
 	VectorSet(offset, cosf(angle) * soak.distance * 0.5f, sinf(angle) * soak.distance * 0.5f, 0.0f);
 	VectorSubtract(soak.arena, offset, origin);
 	G_BotSoakPlace(soak.bot[0], origin, AngleNormalize180(yaw));
@@ -501,11 +594,11 @@ static qboolean G_BotSoakPair(void)
 {
 	int i, found = 0;
 
-	if (soak.state != BOTSOAK_IDLE && G_BotSoakFit(soak.bot[0]) && G_BotSoakFit(soak.bot[1]))
+	if (soak.state != BOTSOAK_IDLE && G_BotSoakKickFit(soak.bot[0]) && G_BotSoakKickFit(soak.bot[1]))
 		return qtrue;
 	soak.state = BOTSOAK_IDLE;
 	for (i = 0; i < level.maxclients && found < 2; i++)
-		if (G_BotSoakFit(i))
+		if (G_BotSoakKickFit(i))
 			soak.bot[found++] = i;
 	return found == 2 ? qtrue : qfalse;
 }
@@ -515,8 +608,8 @@ static void G_BotSoakStatus(void)
 	if (!bot_soak_observe.integer || level.time < soak.statusTime)
 		return;
 	soak.statusTime = level.time + BOTSOAK_STATUS_MS;
-	trap->SendServerCommand(-1, va("print \"^5[soak]^7 flipkick lab: %d trials this map, range %.0f\n\"",
-		soak.trials, soak.distance));
+	trap->SendServerCommand(-1, va("print \"^5[soak]^7 %s lab: %d trials this map, range %.0f\n\"",
+		soak.saberMode ? "saber counter" : "flipkick", soak.trials, soak.distance));
 }
 
 /* A third player in the arena could have caused the damage. */
@@ -563,16 +656,108 @@ static void G_BotSoakFinish(void)
 		G_BotSoakFlush();
 }
 
-static void G_BotSoakKickFrame(void)
+/* Drop back to idle, taking away a saber trial's padded health. */
+static void G_BotSoakStopArena(void)
 {
 	int slot;
 
-	if (!(bot_soakprogram.integer & BOTSOAK_PROGRAM_FLIPKICK))
+	if (soak.state != BOTSOAK_IDLE && soak.saberMode)
+		for (slot = 0; slot < 2; slot++)
+		{
+			gentity_t *ent = &g_entities[soak.bot[slot]];
+
+			if (ent->inuse && ent->client && ent->health > 100)
+				ent->health = ent->client->ps.stats[STAT_HEALTH] = 100;
+		}
+	soak.state = BOTSOAK_IDLE;
+}
+
+/* Give the attacker one of the single-saber styles it is allowed to use. */
+static int G_BotSoakStyle(int clientNum)
+{
+	playerState_t *ps = &g_entities[clientNum].client->ps;
+	int style = ps->fd.saberAnimLevel;
+
+	if (style >= SS_FAST && style <= SS_STRONG)
 	{
-		soak.state = BOTSOAK_IDLE;
+		int top = ps->fd.forcePowerLevel[FP_SABER_OFFENSE];
+
+		if (top > SS_STRONG)
+			top = SS_STRONG;
+		if (top > SS_FAST)
+		{
+			style = Q_irand(SS_FAST, top);
+			ps->fd.saberAnimLevel = ps->fd.saberDrawAnimLevel = style;
+		}
+		return style - SS_FAST;
+	}
+	return BOTSOAK_SABER_STYLES - 1;
+}
+
+static void G_BotSoakSaberStart(void)
+{
+	int slot, style;
+
+	soak.attacker = Q_irand(0, 1);
+	soak.swing = Q_irand(0, BOTSOAK_SABER_SWINGS - 1);
+	soak.side = Q_irand(0, 1) ? 1 : -1;
+	style = G_BotSoakStyle(soak.bot[soak.attacker]);
+	soak.saberCtx = (BotSoak_SaberDistanceBin(soak.distance) * BOTSOAK_SABER_SWINGS + soak.swing) *
+		BOTSOAK_SABER_STYLES + style;
+	soak.saberOption = Q_irand(0, 4) ? BotSoak_PickOption(soak.saberStats[soak.saberCtx],
+		BOTSOAK_SABER_OPTIONS, Q_flrand(0.0f, 1.0f)) : Q_irand(0, BOTSOAK_SABER_OPTIONS - 1);
+	BotSoak_SaberOption(soak.saberOption, &soak.reply);
+	for (slot = 0; slot < 2; slot++)
+	{
+		gentity_t *ent = &g_entities[soak.bot[slot]];
+
+		ent->client->ps.saberHolstered = 0;
+		ent->health = ent->client->ps.stats[STAT_HEALTH] = BOTSOAK_SABER_HEALTH;
+	}
+}
+
+static void G_BotSoakSaberFinish(void)
+{
+	int slot, damage[2];
+	botSoakStat_t *stat = &soak.saberStats[soak.saberCtx][soak.saberOption];
+
+	if (G_BotSoakIntruder())
+		return;
+	for (slot = 0; slot < 2; slot++)
+	{
+		const gentity_t *ent = &g_entities[soak.bot[slot]];
+
+		damage[slot] = BOTSOAK_SABER_HEALTH - ent->health;
+		if (damage[slot] <= 2)	/* overheal ticks down by itself */
+			damage[slot] = 0;
+		if (damage[slot] && (ent->client->lasthurt_client != soak.bot[!slot] ||
+			ent->client->lasthurt_mod != MOD_SABER))
+			return;
+	}
+	BotSoak_Record(stat, damage[soak.attacker], damage[!soak.attacker]);
+	soak.saberDirty[soak.saberCtx][soak.saberOption] = qtrue;
+	soak.trials++;
+	if (++soak.unflushed >= BOTSOAK_FLUSH_TRIALS)
+		G_BotSoakFlush();
+}
+
+static void G_BotSoakArenaFrame(void)
+{
+	const int program = bot_soakprogram.integer;
+	const qboolean kick = (program & BOTSOAK_PROGRAM_FLIPKICK) ? qtrue : qfalse;
+	int slot;
+
+	if (!(program & BOTSOAK_ARENA_LABS))
+	{
+		G_BotSoakStopArena();
 		return;
 	}
-	if (g_flipKick.integer <= 0)
+	if (soak.saberMode == kick)
+	{
+		G_BotSoakStopArena();
+		soak.saberMode = kick ? qfalse : qtrue;
+	}
+	if (kick && g_flipKick.integer <= 0)
 	{
 		if (!soak.warnedFlipkick)
 			trap->Print("botsoak: flipkick lab paused, g_flipKick is 0\n");
@@ -585,7 +770,7 @@ static void G_BotSoakKickFrame(void)
 		(bot_soak_trials.integer > 0 && soak.trials >= bot_soak_trials.integer) ||
 		!G_BotSoakHumansAllow(soak.arena, BOTSOAK_HUMAN_CLEARANCE) || !G_BotSoakPair())
 	{
-		soak.state = BOTSOAK_IDLE;
+		G_BotSoakStopArena();
 		return;
 	}
 	G_BotSoakStatus();
@@ -620,6 +805,8 @@ static void G_BotSoakKickFrame(void)
 					g_entities[soak.bot[slot]].client->ps.stats[STAT_HEALTH] = 100;
 				g_entities[soak.bot[slot]].client->lasthurt_client = -1;
 			}
+			if (soak.saberMode)
+				G_BotSoakSaberStart();
 			soak.state = BOTSOAK_RUN;
 			soak.stateTime = level.time;
 			break;
@@ -628,7 +815,12 @@ static void G_BotSoakKickFrame(void)
 			G_BotSoakReset();
 		break;
 	case BOTSOAK_RUN:
-		if (level.time - soak.stateTime >= BOTSOAK_TRIAL_MS)
+		if (soak.saberMode && level.time - soak.stateTime >= BOTSOAK_SABER_TRIAL_MS)
+		{
+			G_BotSoakSaberFinish();
+			G_BotSoakReset();
+		}
+		else if (!soak.saberMode && level.time - soak.stateTime >= BOTSOAK_TRIAL_MS)
 		{
 			G_BotSoakFinish();
 			G_BotSoakReset();
@@ -945,7 +1137,7 @@ static void G_BotSoakThrowFrame(void)
 	int elapsed;
 
 	if (!(bot_soakprogram.integer & BOTSOAK_PROGRAM_THROW) ||
-		(bot_soakprogram.integer & BOTSOAK_PROGRAM_FLIPKICK) || level.intermissiontime)
+		(bot_soakprogram.integer & BOTSOAK_ARENA_LABS) || level.intermissiontime)
 	{
 		soak.thr.state = BOTSOAK_IDLE;
 		return;
@@ -1064,10 +1256,173 @@ static void G_BotSoakThrowFrame(void)
 	}
 }
 
+/* Result of one route entry trial. */
+void G_BotSoakEntryRecord(const vec3_t start, const vec3_t node, int option, int nodes, int ms)
+{
+	sqlite3_stmt *stmt = NULL;
+	char map[MAX_QPATH];
+	const char *sql[2] = {
+		"INSERT OR IGNORE INTO route_entry VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 0, 0)",
+		"UPDATE route_entry SET n = n + 1, ok = ok + (?8 > 0), ms = ms + ?9, nodes = nodes + ?8 "
+			"WHERE map = ?1 AND sx = ?2 AND sy = ?3 AND sz = ?4 AND nx = ?5 AND ny = ?6 AND option = ?7"
+	};
+	int i;
+
+	G_BotSoakLoad();
+	if (!soak.db)
+		return;
+	trap->Cvar_VariableStringBuffer("mapname", map, sizeof(map));
+	for (i = 0; i < 2; i++)
+	{
+		if (sqlite3_prepare_v2(soak.db, sql[i], -1, &stmt, NULL) != SQLITE_OK)
+			return;
+		sqlite3_bind_text(stmt, 1, map, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int(stmt, 2, (int)start[0]);
+		sqlite3_bind_int(stmt, 3, (int)start[1]);
+		sqlite3_bind_int(stmt, 4, (int)start[2]);
+		sqlite3_bind_int(stmt, 5, (int)node[0]);
+		sqlite3_bind_int(stmt, 6, (int)node[1]);
+		sqlite3_bind_int(stmt, 7, option);
+		if (i)
+		{
+			sqlite3_bind_int(stmt, 8, nodes);
+			sqlite3_bind_int(stmt, 9, ms);
+		}
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+		stmt = NULL;
+	}
+}
+
+static void G_BotSoakSightRecord(const botSoakSight_t *sight, qboolean regained, int ms)
+{
+	sqlite3_stmt *stmt = NULL;
+	char map[MAX_QPATH];
+	const char *sql[2] = {
+		"INSERT OR IGNORE INTO los VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 0)",
+		"UPDATE los SET n = n + 1, regained = regained + ?6, regain_ms = regain_ms + ?7 "
+			"WHERE map = ?1 AND cx = ?2 AND cy = ?3 AND cz = ?4 AND octant = ?5"
+	};
+	int i;
+
+	trap->Cvar_VariableStringBuffer("mapname", map, sizeof(map));
+	for (i = 0; i < 2; i++)
+	{
+		if (sqlite3_prepare_v2(soak.db, sql[i], -1, &stmt, NULL) != SQLITE_OK)
+			return;
+		sqlite3_bind_text(stmt, 1, map, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int(stmt, 2, BotSoak_Cell(sight->seenOrigin[0]));
+		sqlite3_bind_int(stmt, 3, BotSoak_Cell(sight->seenOrigin[1]));
+		sqlite3_bind_int(stmt, 4, BotSoak_Cell(sight->seenOrigin[2]));
+		sqlite3_bind_int(stmt, 5, BotSoak_Octant(sight->seenYaw));
+		if (i)
+		{
+			sqlite3_bind_int(stmt, 6, regained);
+			sqlite3_bind_int(stmt, 7, regained ? ms : 0);
+		}
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+		stmt = NULL;
+	}
+}
+
+static qboolean G_BotSoakSightAlive(int clientNum)
+{
+	const gentity_t *ent = &g_entities[clientNum];
+
+	return (ent->inuse && ent->client && ent->client->pers.connected == CON_CONNECTED &&
+		ent->client->sess.sessionTeam != TEAM_SPECTATOR && ent->health > 0 &&
+		!G_BotSoakOwns(clientNum)) ? qtrue : qfalse;
+}
+
+/* The duel partner, or a bot's current enemy. */
+static int G_BotSoakOpponent(int clientNum)
+{
+	const gentity_t *ent = &g_entities[clientNum];
+
+	if (ent->client->ps.duelInProgress)
+		return ent->client->ps.duelIndex;
+	if (G_BotSoakIsBot(ent) && botstates[clientNum] && botstates[clientNum]->currentEnemy)
+		return botstates[clientNum]->currentEnemy->s.number;
+	return -1;
+}
+
+/* Passive: watches real play, so it runs whether or not humans are on. */
+static void G_BotSoakSightFrame(void)
+{
+	int i;
+
+	if (!(bot_soakprogram.integer & BOTSOAK_PROGRAM_LOS) || level.intermissiontime)
+	{
+		memset(soak.sight, 0, sizeof(soak.sight));
+		return;
+	}
+	if (level.time < soak.sightTime)
+		return;
+	soak.sightTime = level.time + BOTSOAK_LOS_SAMPLE_MS;
+	G_BotSoakLoad();
+	if (!soak.db)
+		return;
+	for (i = 0; i < level.maxclients; i++)
+	{
+		botSoakSight_t *sight = &soak.sight[i];
+		const gentity_t *other;
+		int target;
+		vec3_t eye;
+		trace_t tr;
+
+		target = G_BotSoakSightAlive(i) ? G_BotSoakOpponent(i) : -1;
+		/* giving up on a hidden, living opponent is an escape too */
+		if (sight->hiddenSince && sight->target != target + 1 && G_BotSoakSightAlive(i) &&
+			G_BotSoakSightAlive(sight->target - 1))
+			G_BotSoakSightRecord(sight, qfalse, 0);
+		if (target < 0 || target >= level.maxclients || target == i || !G_BotSoakSightAlive(target))
+		{
+			memset(sight, 0, sizeof(*sight));
+			continue;
+		}
+		if (sight->target != target + 1)
+		{
+			memset(sight, 0, sizeof(*sight));
+			sight->target = target + 1;
+		}
+		other = &g_entities[target];
+		VectorCopy(g_entities[i].client->ps.origin, eye);
+		eye[2] += g_entities[i].client->ps.viewheight;
+		trap->Trace(&tr, eye, NULL, NULL, other->client->ps.origin, i, MASK_SOLID, qfalse, 0, 0);
+		if (tr.fraction >= 1.0f && Distance(eye, other->client->ps.origin) < BOTSOAK_LOS_RANGE)
+		{
+			if (sight->hiddenSince)
+			{
+				G_BotSoakSightRecord(sight, qtrue, level.time - sight->hiddenSince);
+				sight->hiddenSince = 0;
+				sight->seenSince = 0;
+			}
+			if (!sight->seenSince)
+				sight->seenSince = level.time;
+			VectorCopy(other->client->ps.origin, sight->seenOrigin);
+			sight->seenYaw = vectoyaw(other->client->ps.velocity);
+		}
+		else if (sight->hiddenSince)
+		{
+			if (level.time - sight->hiddenSince >= BOTSOAK_LOS_REGAIN_MS)
+			{
+				G_BotSoakSightRecord(sight, qfalse, 0);
+				sight->hiddenSince = sight->seenSince = 0;
+			}
+		}
+		else if (sight->seenSince && level.time - sight->seenSince >= BOTSOAK_LOS_SEEN_MS)
+			sight->hiddenSince = level.time;
+		else
+			sight->seenSince = 0;
+	}
+}
+
 void G_BotSoakFrame(void)
 {
-	G_BotSoakKickFrame();
+	G_BotSoakArenaFrame();
 	G_BotSoakThrowFrame();
+	G_BotSoakSightFrame();
 	if (soak.unflushed && soak.state == BOTSOAK_IDLE && soak.thr.state == BOTSOAK_IDLE &&
 		level.time >= soak.flushRetryTime)
 		G_BotSoakFlush();
@@ -1136,6 +1491,22 @@ qboolean G_BotSoakCommand(int clientNum, usercmd_t *cmd, int time)
 	other = &g_entities[soak.bot[!slot]].client->ps;
 	VectorSubtract(other->origin, self->origin, toOther);
 	cmd->angles[YAW] = ANGLE2SHORT(vectoyaw(toOther)) - self->delta_angles[YAW];
+	if (soak.saberMode)
+	{
+		botSoakSaberInput_t saber;
+
+		if (soak.state != BOTSOAK_RUN)
+			return qtrue;
+		if (slot == soak.attacker)
+			BotSoak_AttackerInput(soak.swing, time - soak.stateTime, &saber);
+		else
+			BotSoak_DefenderInput(&soak.reply, soak.side, time - soak.stateTime, &saber);
+		cmd->forwardmove = saber.forward;
+		cmd->rightmove = saber.right;
+		if (saber.attack)
+			cmd->buttons |= BUTTON_ATTACK;
+		return qtrue;
+	}
 	if (soak.state == BOTSOAK_RUN)
 	{
 		BotSoak_OptionInput(soak.option[slot], time - soak.stateTime, &input);
@@ -1154,6 +1525,79 @@ qboolean G_BotSoakCommand(int clientNum, usercmd_t *cmd, int time)
 		}
 	}
 	return qtrue;
+}
+
+static void G_BotSoakExportSaber(void)
+{
+	static const char *response[BOTSOAK_SABER_RESPONSES] = { "counter", "back", "side", "back+counter", "side+counter" };
+	static const char *swing[BOTSOAK_SABER_SWINGS] = { "D", "A", "W+D", "W+A" };
+	static const char *style[BOTSOAK_SABER_STYLES] = { "blue", "yellow", "red", "other" };
+	fileHandle_t file = 0;
+	const char *line;
+	int ctx, option, rows = 0;
+
+	trap->FS_Open("botsoak_saber.csv", &file, FS_WRITE);
+	if (!file)
+	{
+		trap->Print("exportSoak: could not write botsoak_saber.csv\n");
+		return;
+	}
+	line = "dist_bin,attack,attacker_style,response,delay_ms,counter_swing,n,wins,losses,dealt,taken,wilson_win_lb\n";
+	trap->FS_Write(line, strlen(line), file);
+	for (ctx = 0; ctx < BOTSOAK_SABER_CTX; ctx++)
+	{
+		for (option = 0; option < BOTSOAK_SABER_OPTIONS; option++)
+		{
+			const botSoakStat_t *stat = &soak.saberStats[ctx][option];
+			botSoakSaber_t s;
+
+			if (!stat->n)
+				continue;
+			BotSoak_SaberOption(option, &s);
+			line = va("%d,%s,%s,%s,%d,%s,%d,%d,%d,%d,%d,%.4f\n",
+				ctx / (BOTSOAK_SABER_SWINGS * BOTSOAK_SABER_STYLES),
+				swing[(ctx / BOTSOAK_SABER_STYLES) % BOTSOAK_SABER_SWINGS], style[ctx % BOTSOAK_SABER_STYLES],
+				response[s.response], s.delayMs,
+				s.response == BOTSOAK_SABER_BACK || s.response == BOTSOAK_SABER_SIDE ? "-" : swing[s.swing],
+				stat->n, stat->wins, stat->losses, stat->dealt, stat->taken,
+				BotSoak_WilsonLower(stat->wins, stat->n));
+			trap->FS_Write(line, strlen(line), file);
+			rows++;
+		}
+	}
+	trap->FS_Close(file);
+	trap->Print("exportSoak: %d rows written to botsoak_saber.csv\n", rows);
+}
+
+/* Write a query that returns one preformatted line per row. */
+static void G_BotSoakExportQuery(const char *name, const char *header, const char *sql)
+{
+	sqlite3_stmt *stmt = NULL;
+	fileHandle_t file = 0;
+	int rows = 0;
+
+	if (!soak.db)
+		return;
+	trap->FS_Open(name, &file, FS_WRITE);
+	if (!file)
+	{
+		trap->Print("exportSoak: could not write %s\n", name);
+		return;
+	}
+	trap->FS_Write(header, strlen(header), file);
+	if (sqlite3_prepare_v2(soak.db, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			const char *line = va("%s\n", (const char *)sqlite3_column_text(stmt, 0));
+
+			trap->FS_Write(line, strlen(line), file);
+			rows++;
+		}
+	}
+	sqlite3_finalize(stmt);
+	trap->FS_Close(file);
+	trap->Print("exportSoak: %d rows written to %s\n", rows, name);
 }
 
 /* soakMark [clientNum | x y z | clear] */
@@ -1229,7 +1673,7 @@ void Svcmd_SoakMark_f(void)
 		floorOrigin[0], floorOrigin[1], floorOrigin[2]);
 }
 
-/* exportSoak: aggregate results only, one row per tried distance bin and option. */
+/* exportSoak: aggregate results only. */
 void Svcmd_ExportSoak_f(void)
 {
 	static const char *approach[BOTSOAK_APPROACHES] = { "W", "S>W", "W>S", "still" };
@@ -1294,4 +1738,14 @@ void Svcmd_ExportSoak_f(void)
 	}
 	trap->FS_Close(file);
 	trap->Print("exportSoak: %d rows written to botsoak_throw.csv\n", rows);
+	G_BotSoakExportSaber();
+	G_BotSoakExportQuery("botsoak_routes.csv",
+		"map,start_x,start_y,start_z,node_x,node_y,entry,n,ok,mean_ms,mean_nodes\n",
+		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.2f', map, sx, sy, sz, nx, ny, option, n, ok, "
+		"CASE WHEN ok THEN ms / ok ELSE 0 END, nodes * 1.0 / n) FROM route_entry WHERE n > 0 ORDER BY map, sx, sy, sz, option");
+	G_BotSoakExportQuery("botsoak_los.csv",
+		"map,x,y,z,exit_octant,lost,regained,mean_regain_ms\n",
+		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d', map, cx * 128 + 64, cy * 128 + 64, cz * 128 + 64, "
+		"octant, n, regained, CASE WHEN regained THEN regain_ms / regained ELSE 0 END) FROM los "
+		"ORDER BY map, n DESC");
 }
