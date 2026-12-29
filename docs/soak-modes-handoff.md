@@ -140,29 +140,55 @@ action in duel chain tiers 3 and above.
 - **Reaction latency** is a learned parameter with a floor cvar (can go to 0).
 - Bots run at level 10 with mistake cvars off.
 
-### 5.2 Evidence from the Dueltracks release (partial sample, redo on the full data)
-Sample: event parts 10-49 and geometry parts 6-8, mostly `mp/ffa3`, mostly against the hard bot.
-Heuristic "bot jump-in": bot `upmove` onset, horizontal distance < 200 u, > 700 ms apart. A hit is
-a `damage_dealt` row with `damage_source = 2` (melee) within 900 ms. Group events by
-`(session_id, participant_key)`, join geometry on `(parent_id, participant_key, event_index)`, and
-classify the human's `forwardmove` sign from -400 to +100 ms.
+### 5.2 Evidence from the complete Dueltracks release
+The full data has 177 event CSVs (5.82M rows), 802k geometry rows and 11 maps. It is mostly
+`mp/ffa3`. The partial handoff sample therefore must not be used as the basis for the soak.
+Record `sv_fps` and kick cvars in the soak, but they are not present in the current CSVs.
 
-| Human footing | n | bot lands clean | human lands clean | trade | neither |
-|---|---|---|---|---|---|
-| S then W | 76 | 10 | 17 | 39 | 10 |
-| W only | 152 | 16 | 58 | 43 | 35 |
-| other | 48 | 12 | 14 | 12 | 10 |
+**Kick impact correction.** `decision/note=flipkick` is logged at kick impact, not at jump onset.
+2,915/2,914 bot rows have melee `damage_source=2` 0-99 ms later. It must not detect attempts or
+failed kicks. Use `upmove` onset instead: previous sample <=0, >=700 ms since the previous onset,
+horizontal distance <200 u, and geometry age <=150 ms. Classify for 900 ms; count melee hits from
+`damage_source=2`.
 
-Human counter examples (ms from bot jump, `WJ` = forward + jump):
+Across 9,343 reconstructed attempts (bot 4,023; named user 2,207; iphash human 3,113), bots
+kicking humans had:
 
-| session time | distance | human timeline |
-|---|---|---|
-| 65241 | 46 u | W(-363) S(-99) W(-33) WJ(0) |
-| 90255 | 71 u | W(-396) S(-330) WJ(-297) |
-| 65307 | 116 u | W(-363) S(-165) W(-99) WJ(-66) |
+| Defender state | n | defender hit rate |
+|---|---:|---:|
+| Grounded advancing | 832 | 31.5% |
+| Grounded other/airborne | 2,733 | 15.8-16.2% |
+| Jumped -400..+100 ms | 1,925 | 26.0% |
+| No matching jump | 2,098 | 13.7% |
+| Closing >=250 u/s | 514 | 32.5% |
 
-Caveats: some detected jumps may not be kicks; this is correlation, not proof that footing caused
-the counter; W-only is countered often too.
+The result is evidence that an advancing defender or a counter-jump can increase the chance of
+denial. The prior S/W-fake sample is underpowered: full data has 47 S→W attempts and 50 W→S
+attempts, with defender-hit rates around 34% and 26%. Treat those timing patterns as hypotheses,
+not proven causes. A W-only context is broader (n=2,899), but is not evidence for a single fake.
+
+**Countering incoming swings.** Across 13,758 incoming `swing_start` events, a bot defender
+successfully counters in 27.7% of 0-150 ms responses and 31.7% of 150-300 ms responses, versus
+16.0% at 300-800 ms and 8.6% with no swing. Bot defenders below 100 u have 16.7% counter success
+and 34.3% attacker damage; at 100-150 u success falls to 6.1%. Grounded advancing gives 14.0%
+counter success versus 8.2% while retreating. Holding S at swing start gives 8.5% counter success
+and 25% hit-failure rate. These are the first S1/S2 context bins.
+
+**Human chains.** The complete chain analysis has 102,450 overlapping token rows. Rank distinct
+duel segments, not chain rows. Preserve the first 1.5 s chain gap and the 1 s post-last-token
+outcome window.
+
+| Priority | Sequence | Human segments | Wilson lower bound | Human net |
+|---|---|---:|---:|---:|
+| 1 | THROW>PULL | 280 | 64% | +16.4 |
+| 2 | PULL>THROW>PULL | 113 | 65% | +16.8 |
+| 3 | SW>THROW>PULL | 99 | 69% | +20.2 |
+| 4 | PULL>KICK>PULL>THROW | 209 | 56% | +14.9 |
+| 5 | PULL>KICK>PULL>THROW>PULL | 82 | 65% | +17.6 |
+| 6 | THROW>PULL>KICK>PULL>THROW | 115 | 61% | +16.9 |
+
+Bots are weaker on THROW>PULL (36% positive vs 68% for humans). De-prioritize PULL>PULL,
+DRAIN>PULL and SW>SW. These figures are evidence of observed outcomes, not proof of mechanics.
 
 ### 5.3 Trial, reset and arena
 - Private force duel. Before every trial teleport both bots and reset position, velocity, view,
@@ -202,10 +228,10 @@ PK = pullkick, PPK = pull-pull-kick, PTK = pull-throw-kick.
 |---|---|
 | T0 | Harness and reset reproducibility, measure trials per hour |
 | T1 | Approach + flipkick vs flipkick: distance, W/S fakes, jump frame, strafe, latency |
-| T2 | Every counter to one kick: counter-kick, backstep, sidestep, push, swing, drain, roll, throw |
-| T3 | Other single openers and all counters: pull, push, drain (tap/hold), saber attacks by style and direction, saber throw (incl. isolation holds) |
-| T4 | 2-move: PK, swing -> kick, kick -> kick, throw -> pull, knockdown follow-ups |
-| T5 | 3-move: PTK variants and counters, PPK, PK -> escape -> re-pull |
+| T2 | Every counter to one kick: counter-kick, backstep, sidestep, push, swing, drain, roll, throw. Test jump-counters and 100-160 u distance first |
+| T3 | THROW>PULL, PULL>THROW>PULL and other pull/throw variants; then pull, push, drain (tap/hold), saber attacks by style and direction, and throw isolation |
+| T4 | 2-move: KICK>PULL>THROW, SW>THROW>PULL, PK, swing -> kick, kick -> kick, throw -> pull, knockdown follow-ups |
+| T5 | 3-move: PTK variants and counters, PULL>KICK>PULL>THROW, PPK, PK -> escape -> re-pull |
 | T6 | 4-5 move chains with all counters |
 
 Gate to the next tier: top options have enough trials, ranking is stable over two batches, no pool
@@ -284,8 +310,8 @@ exchange not worse, net damage up. Keep `bot_soak_learn 0` until a matchup passe
   tests in `tests/bot_soak.cpp`.
 
 ## 6. Suggested order
-1. Local analysis (sections 2.1, 3, plus flipkick baseline from existing dueltracks: current bot
-   kick timing vs human outcomes). Deliver tables + queries.
+1. Confirm the complete-data findings against the local CSV rerun and the SQL scripts. Record
+   map, distinct-session, distinct-segment and Wilson lower-bound sample sizes.
 2. Shared trial harness: `g_bot_soak.h`, `botsoak.db`, reset, `soakmark`, `exportSoak`, tests.
 3. Soak D tier 1 (flipkick).
 4. Soak E S1 (saber-only).
