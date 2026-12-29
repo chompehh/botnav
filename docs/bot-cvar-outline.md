@@ -1429,6 +1429,63 @@ Notes:
 - Persistence acquires its write lock before each step; transient BUSY/LOCKED errors retain queued saves and retry later. Queue-overflow draining is bounded (128 steps / 10ms, apart from an individual database call), rather than spinning on a blocked writer. If all eight slots remain occupied, the new incoming duel is explicitly rejected and logged; existing queued saves are not overwritten. Shutdown flushing has a one-second budget; remaining unsaved recordings are reported as lost and their snapshots freed, while committed learning is unchanged. Avoid prolonged external writer locks and inspect these warnings before resetting or shutting down.
 - Ranked bot-vs-bot ELO progression defaults to 5 duels per bot level per UTC day, across all opposing bot levels. Extra duels are recorded unranked.
 
+## Flipkick soak lab
+
+Two bots are reset on a marked arena, each runs one scripted footing/kick option (approach `W`,
+`S>W`, `W>S` or still; kick after 0-300 ms or never; strafe left, none or right) from 64-240 u,
+and damage dealt and taken is learned into `botsoak.db`. No private duel is started, so Elo and
+dueltrack data are not touched. **Results are recorded only; live bot combat does not use them yet.**
+
+| Cvar | Default | Effect |
+|------|---------|--------|
+| `bot_soakprogram` | `0` | Bitmask: `1` route entry, `2` line of sight, `4` throw isolation, `8` flipkick, `16` saber counter. `1` and `2` run alongside the others. Of the rest only one runs: `8`, then `16`, then `4`. |
+| `bot_soak_observe` | `0` | `0` runs only with no humans connected. `1` keeps running with humans, announces progress every 10 s, and pauses if a non-spectator human is within 768 u of the arena (1536 u of the throwing bot). |
+| `bot_soak_trials` | `0` | Trials per map load; `0` is unlimited. |
+
+### Route entry lab (`bot_soakprogram 1`)
+
+Runs the recorded-route soak (needs `bot_strafejumps` and `bot_strafejumpfrequency`), even with
+`bot_soakmode 0`. It stays off while a human is playing; `bot_soak_observe 1` allows spectators.
+Each attempt starts on the recorded start or 48-224 u behind or beside it and heads straight for
+the first landing. Off-start attempts are left out of the route's trust statistics, attempts ended
+by a hit are dropped, and hazard checks stay on. `exportSoak` writes `botsoak_routes.csv`
+(`entry` 0 is the exact start; `ok` counts attempts that passed at least one landing).
+
+### Line-of-sight lab (`bot_soakprogram 2`)
+
+Passive, so it runs during real play. For duel partners and bots' current enemies it records the
+128 u cell and compass direction where the opponent dropped out of sight, and whether sight came
+back within 5 s. `exportSoak` writes `botsoak_los.csv`. Results are recorded only.
+
+### Saber counter lab (`bot_soakprogram 16`)
+
+Uses the `soakMark` arena and two bots, with padded health so nobody dies. One swings (left, right
+or a forward diagonal; no vertical or jump attack) from 48-180 u in a blue, yellow or red stance.
+The other counters, evades back or sideways, or evades then counters, after 0-350 ms. `exportSoak`
+writes `botsoak_saber.csv`. Results are recorded only.
+
+### Throw isolation lab (`bot_soakprogram 4`)
+
+One saber bot with Saber Throw 2 or higher is placed on a path it can travel without jumping: the
+landings of a recorded strafe route, or a chain of waypoints. It holds a throw while running or
+walking the path (turning back at the end), with movement keys converted to whatever yaw the view is at. Each trial picks a
+view pattern (`hold` a line, `flip` 180 degrees, `sweep` either side, `triangle` of far points,
+`circle`), hold time (80-400 ms), offset from the path line (0-50 degrees) and yaw speed, keyed by
+corridor width (under 192 u, under 448 u, wider). Score is mostly how long the saber stayed out
+(4 s is full marks) plus how fast the bot kept moving. No `soakMark` is needed. `exportSoak` also
+writes `botsoak_throw.csv`. Results are recorded only.
+
+### Flipkick lab (`bot_soakprogram 8`)
+
+Needs a non-team gametype, `g_flipKick` above `0`, and two living saber bots that are not dueling and
+have Force Jump 2 or higher. Server console / rcon commands:
+
+- `soakMark [clientNum | x y z | clear]` — set this map's arena (default: the first connected
+  human's position). It is rejected unless floor within 256 u is flat, open and hazard free.
+- `exportSoak` — write `botsoak_flipkick.csv` (one row per tried distance bin and option).
+
+Use `bot_soak_observe 1` while first checking it, then `0` for unattended running.
+
 ## Miscellaneous
 
 | Cvar | Default | Description |

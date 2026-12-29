@@ -770,6 +770,11 @@ typedef struct bot_state_s
 	int					sfjSoakStillSince;
 	int					sfjSoakNoticeTime;
 	int					sfjSoakUnavailable;
+	int					sfjSoakEntry;		// route lab entry offset + 1, 0 when not a trial
+	int					sfjSoakEntryNodes;	// landings passed from that entry
+	int					sfjSoakEntryMs;		// time to the first of them
+	vec3_t				sfjSoakEntryStart;
+	vec3_t				sfjSoakEntryNode;
 	bot_sfj_intent_t	sfjIntent;
 	vec3_t				sfjIntentDirection;
 	vec3_t				sfjIntentDestination;

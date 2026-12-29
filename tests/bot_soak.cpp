@@ -1,0 +1,169 @@
+#include <boost/test/unit_test.hpp>
+
+#include "g_bot_soak.h"
+
+BOOST_AUTO_TEST_SUITE(bot_soak)
+
+static int OptionFor(int approach, int delayIndex, int lateralIndex)
+{
+	return (approach * BOTSOAK_DELAYS + delayIndex) * BOTSOAK_LATERALS + lateralIndex;
+}
+
+BOOST_AUTO_TEST_CASE(spawn_distance_stays_in_its_bin)
+{
+	for (int bin = 0; bin < BOTSOAK_DIST_BINS; bin++)
+	{
+		BOOST_CHECK_EQUAL(BotSoak_DistanceBin(BotSoak_BinDistance(bin, 0.0f)), bin);
+		BOOST_CHECK_EQUAL(BotSoak_DistanceBin(BotSoak_BinDistance(bin, 1.0f)), bin);
+	}
+}
+
+BOOST_AUTO_TEST_CASE(footing_switches_then_kicks_forward_without_strafe)
+{
+	const int option = OptionFor(BOTSOAK_APPROACH_S_THEN_W, 1, 1);	/* 100ms delay, strafing right */
+	botSoakInput_t in;
+
+	BotSoak_OptionInput(option, 0, &in);
+	BOOST_CHECK_EQUAL(in.forward, -127);
+	BOOST_CHECK_EQUAL(in.right, 127);
+	BOOST_CHECK(!in.kicking);
+	BotSoak_OptionInput(option, BOTSOAK_PRE_MS + 100, &in);
+	BOOST_CHECK_EQUAL(in.forward, 127);
+	BOOST_CHECK_EQUAL(in.right, 0);
+	BOOST_CHECK(in.kicking);
+	BotSoak_OptionInput(option, BOTSOAK_PRE_MS + 100 + BOTSOAK_KICK_WINDOW_MS, &in);
+	BOOST_CHECK(!in.kicking);
+}
+
+BOOST_AUTO_TEST_CASE(never_kick_option_keeps_its_footing)
+{
+	const int option = OptionFor(BOTSOAK_APPROACH_W_THEN_S, BOTSOAK_DELAYS - 1, 2);
+	botSoakInput_t in;
+
+	BOOST_CHECK_EQUAL(BotSoak_OptionKickDelay(option), -1);
+	for (int t = 0; t < BOTSOAK_TRIAL_MS; t += 25)
+	{
+		BotSoak_OptionInput(option, t, &in);
+		BOOST_CHECK(!in.kicking);
+		BOOST_CHECK_EQUAL(in.right, -127);
+	}
+	BOOST_CHECK_EQUAL(in.forward, -127);
+}
+
+BOOST_AUTO_TEST_CASE(picker_tries_everything_then_prefers_the_winner)
+{
+	botSoakStat_t stats[3] = {};
+	int i;
+
+	BotSoak_Record(&stats[0], 0, 20);
+	BotSoak_Record(&stats[2], 0, 0);
+	BOOST_CHECK_EQUAL(BotSoak_PickOption(stats, 3, 0.99f), 1);
+	for (i = 0; i < 20; i++)
+	{
+		BotSoak_Record(&stats[0], 0, 20);
+		BotSoak_Record(&stats[1], 20, 0);
+		BotSoak_Record(&stats[2], 0, 0);
+	}
+	BOOST_CHECK_EQUAL(BotSoak_PickOption(stats, 3, 0.5f), 1);
+}
+
+BOOST_AUTO_TEST_CASE(wilson_bound_rewards_more_evidence)
+{
+	BOOST_CHECK_EQUAL(BotSoak_WilsonLower(0, 0), 0.0f);
+	BOOST_CHECK_LT(BotSoak_WilsonLower(3, 3), BotSoak_WilsonLower(90, 100));
+}
+
+BOOST_AUTO_TEST_CASE(throw_view_flips_along_the_line_and_keys_keep_heading_to_goal)
+{
+	const float far[3] = { 10.0f, 130.0f, 250.0f };
+	botSoakThrow_t flip = { BOTSOAK_THROW_FLIP, 100, 0.0f, 3600.0f, 0 };
+	int forward, right;
+
+	BOOST_CHECK_EQUAL(BotSoak_ThrowAimYaw(&flip, 50, 90.0f, far), 90.0f);
+	BOOST_CHECK_EQUAL(BotSoak_ThrowAimYaw(&flip, 150, 90.0f, far), 270.0f);
+
+	BotSoak_GoalMove(90.0f, 270.0f, 127, &forward, &right);	/* looking behind */
+	BOOST_CHECK_EQUAL(forward, -127);
+	BOOST_CHECK_EQUAL(right, 0);
+	BotSoak_GoalMove(90.0f, 0.0f, 127, &forward, &right);	/* goal on the left */
+	BOOST_CHECK_EQUAL(forward, 0);
+	BOOST_CHECK_EQUAL(right, -127);
+}
+
+BOOST_AUTO_TEST_CASE(throw_view_turns_the_short_way)
+{
+	BOOST_CHECK_EQUAL(BotSoak_TurnToward(170.0f, -170.0f, 5.0f), 175.0f);
+	BOOST_CHECK_EQUAL(BotSoak_TurnToward(0.0f, 20.0f, 90.0f), 20.0f);
+}
+
+BOOST_AUTO_TEST_CASE(throw_picker_skips_duplicate_options_and_learns_survival)
+{
+	static botSoakThrowStat_t stats[BOTSOAK_THROW_OPTIONS];
+	botSoakThrow_t t;
+	int i, good = -1;
+
+	for (i = 0; i < BOTSOAK_THROW_OPTIONS; i++)
+	{
+		const int picked = BotSoak_PickThrow(stats, 0.0f);
+
+		if (!BotSoak_ThrowOption(i, &t))
+			continue;
+		BOOST_REQUIRE(BotSoak_ThrowOption(picked, &t));
+		BOOST_REQUIRE_EQUAL(stats[picked].n, 0);
+		good = picked;
+		stats[picked].n = 20;
+		stats[picked].score = 20 * BotSoak_ThrowScore(500, 0, 0.0f);
+	}
+	stats[good].score = 20 * BotSoak_ThrowScore(4000, 0, 1000.0f);
+	BOOST_CHECK_EQUAL(BotSoak_PickThrow(stats, 0.5f), good);
+}
+
+BOOST_AUTO_TEST_CASE(route_entry_offsets_sit_behind_or_beside_the_start)
+{
+	float x, y;
+
+	BotSoak_EntryOffset(0, 0.0f, &x, &y);
+	BOOST_CHECK_EQUAL(x, 0.0f);
+	BotSoak_EntryOffset(1, 0.0f, &x, &y);	/* 48 behind a route heading +x */
+	BOOST_CHECK_CLOSE(x, -48.0f, 0.01f);
+	BOOST_CHECK_SMALL(y, 0.01f);
+	BOOST_CHECK_EQUAL(BotSoak_Octant(-90.0f), 6);
+	BOOST_CHECK_EQUAL(BotSoak_Cell(-1.0f), -1);
+}
+
+BOOST_AUTO_TEST_CASE(saber_options_are_dense_without_repeats)
+{
+	botSoakSaber_t a, b;
+
+	for (int i = 0; i < BOTSOAK_SABER_OPTIONS; i++)
+		for (int j = 0; j < i; j++)
+		{
+			BotSoak_SaberOption(i, &a);
+			BotSoak_SaberOption(j, &b);
+			BOOST_REQUIRE(a.response != b.response || a.delayMs != b.delayMs || a.swing != b.swing);
+		}
+	BotSoak_SaberOption(BOTSOAK_SABER_OPTIONS - 1, &a);
+	BOOST_CHECK_EQUAL(a.response, BOTSOAK_SABER_SIDE_COUNTER);
+	BOOST_CHECK_EQUAL(a.delayMs, 350);
+}
+
+BOOST_AUTO_TEST_CASE(saber_defender_evades_then_counters_without_vertical_or_jump)
+{
+	botSoakSaber_t s = { BOTSOAK_SABER_BACK_COUNTER, 100, 0 };
+	botSoakSaberInput_t in;
+	const int start = BOTSOAK_SABER_ATTACK_MS + 100;
+
+	BotSoak_DefenderInput(&s, 1, start - 1, &in);
+	BOOST_CHECK_EQUAL(in.forward, 0);
+	BotSoak_DefenderInput(&s, 1, start, &in);
+	BOOST_CHECK_EQUAL(in.forward, -127);
+	BOOST_CHECK(!in.attack);
+	BotSoak_DefenderInput(&s, 1, start + BOTSOAK_SABER_EVADE_MS, &in);
+	BOOST_CHECK(in.attack);
+	BOOST_CHECK_NE(in.right, 0);
+	s.response = BOTSOAK_SABER_SIDE;
+	BotSoak_DefenderInput(&s, -1, start + BOTSOAK_SABER_EVADE_MS, &in);
+	BOOST_CHECK(!in.attack);
+}
+
+BOOST_AUTO_TEST_SUITE_END()

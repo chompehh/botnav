@@ -418,6 +418,9 @@ XCVAR_DEF( bot_gun_kitedistance, "600", NULL, CVAR_ARCHIVE, qtrue )
 // Disruptor bots zoom and fully charge shots at or beyond this range (units); 0 disables.
 XCVAR_DEF( bot_disruptor_sniperange, "512", NULL, CVAR_ARCHIVE, qtrue )
 XCVAR_DEF( bot_soakmode, "0", NULL, CVAR_ARCHIVE, qtrue )
+XCVAR_DEF( bot_soakprogram, "0", NULL, CVAR_ARCHIVE, qtrue )
+XCVAR_DEF( bot_soak_observe, "0", NULL, CVAR_ARCHIVE, qtrue )
+XCVAR_DEF( bot_soak_trials, "0", NULL, CVAR_ARCHIVE, qtrue )
 XCVAR_DEF( bot_hunt_interval, "3000", NULL, CVAR_ARCHIVE, qtrue )
 XCVAR_DEF( bot_strafetrack_bots, "0", NULL, CVAR_ARCHIVE, qtrue )
 // 1 keeps current saber hit checks; higher values sample saber arcs more finely.

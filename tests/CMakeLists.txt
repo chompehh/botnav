@@ -29,6 +29,7 @@ set(TestFiles
 	"ui_profile.cpp"
 	"bot_learning.cpp"
 	"bot_combat_trials.cpp"
+	"bot_soak.cpp"
 	"duel_identity.cpp"
 	"duel_elo.cpp"
 	"duel_session.cpp"
