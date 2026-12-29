@@ -1600,6 +1600,9 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	const qboolean duelAccept = NewBotAI_DuelAcceptInputActive(bs, time);
 	const qboolean holdCombat = BotNav_ShouldHoldCombat(bs);
 
+	/* soak trials script the whole command */
+	if (G_BotSoakCommand(bs->client, &bs->lastucmd, time))
+		return;
 	BotNav_UpdateFlagPost(bs);
 	//add the delta angles to the bot's current view angles
 	for (j = 0; j < 3; j++) {
@@ -1994,7 +1997,7 @@ int BotAI(int client, float thinktime) {
 	bs->saberTechniqueCandidate = qfalse;
 	bs->saberTechniqueOwnsInputs = qfalse;
 	bs->saberTechniqueClearQueuedAttack = qfalse;
-	routeSoak = BotSFJ_RouteSoakThink(bs);
+	routeSoak = G_BotSoakOwns(bs->client) ? qtrue : BotSFJ_RouteSoakThink(bs);
 	if (!routeSoak)
 	{
 		if (g_newBotAI.integer)
@@ -43525,6 +43528,7 @@ int BotAIStartFrame(int time) {
 
 	G_CheckBotSpawn();
 	BotSFJ_EditFrame();
+	G_BotSoakFrame();
 
 	{
 		static int lastSfjDebug = -1, lastCombatDebug = -1;

@@ -1429,6 +1429,28 @@ Notes:
 - Persistence acquires its write lock before each step; transient BUSY/LOCKED errors retain queued saves and retry later. Queue-overflow draining is bounded (128 steps / 10ms, apart from an individual database call), rather than spinning on a blocked writer. If all eight slots remain occupied, the new incoming duel is explicitly rejected and logged; existing queued saves are not overwritten. Shutdown flushing has a one-second budget; remaining unsaved recordings are reported as lost and their snapshots freed, while committed learning is unchanged. Avoid prolonged external writer locks and inspect these warnings before resetting or shutting down.
 - Ranked bot-vs-bot ELO progression defaults to 5 duels per bot level per UTC day, across all opposing bot levels. Extra duels are recorded unranked.
 
+## Flipkick soak lab
+
+Two bots are reset on a marked arena, each runs one scripted footing/kick option (approach `W`,
+`S>W`, `W>S` or still; kick after 0-300 ms or never; strafe left, none or right) from 64-240 u,
+and damage dealt and taken is learned into `botsoak.db`. No private duel is started, so Elo and
+dueltrack data are not touched. **Results are recorded only; live bot combat does not use them yet.**
+
+| Cvar | Default | Effect |
+|------|---------|--------|
+| `bot_soakprogram` | `0` | Bitmask. `8` runs the flipkick lab. Other bits are reserved. |
+| `bot_soak_observe` | `0` | `0` runs only with no humans connected. `1` keeps running with humans, announces progress every 10 s, and pauses if a non-spectator human is within 768 u of the arena. |
+| `bot_soak_trials` | `0` | Trials per map load; `0` is unlimited. |
+
+Needs a non-team gametype, `g_flipKick` above `0`, and two living saber bots that are not dueling and
+have Force Jump 2 or higher. Server console / rcon commands:
+
+- `soakMark [clientNum | x y z | clear]` — set this map's arena (default: the first connected
+  human's position). It is rejected unless floor within 256 u is flat, open and hazard free.
+- `exportSoak` — write `botsoak_flipkick.csv` (one row per tried distance bin and option).
+
+Use `bot_soak_observe 1` while first checking it, then `0` for unattended running.
+
 ## Miscellaneous
 
 | Cvar | Default | Description |
