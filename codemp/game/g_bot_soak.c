@@ -224,6 +224,9 @@ static qboolean G_BotSoakOpen(void)
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS route_entry(map TEXT, sx INTEGER, sy INTEGER, sz INTEGER, "
 		"nx INTEGER, ny INTEGER, option INTEGER, n INTEGER, ok INTEGER, ms INTEGER, nodes INTEGER, "
 		"PRIMARY KEY(map, sx, sy, sz, nx, ny, option))");
+	G_BotSoakExec("CREATE TABLE IF NOT EXISTS route_landing(map TEXT, sx INTEGER, sy INTEGER, sz INTEGER, "
+		"hop INTEGER, ctx INTEGER, n INTEGER, misses INTEGER, forward REAL, lateral REAL, vertical REAL, "
+		"speed REAL, heading REAL, PRIMARY KEY(map, sx, sy, sz, hop, ctx))");
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS los(map TEXT, cx INTEGER, cy INTEGER, cz INTEGER, "
 		"octant INTEGER, n INTEGER, regained INTEGER, regain_ms INTEGER, PRIMARY KEY(map, cx, cy, cz, octant))");
 	G_BotSoakExec(va("PRAGMA user_version=%d", BOTSOAK_SCHEMA));
@@ -1294,6 +1297,45 @@ void G_BotSoakEntryRecord(const vec3_t start, const vec3_t node, int option, int
 	}
 }
 
+/* One live hop touchdown; sums of forward, lateral, vertical, speed and heading error. */
+void G_BotSoakLandingRecord(const vec3_t start, int hop, int speedContext, int missed, const float *error)
+{
+	sqlite3_stmt *stmt = NULL;
+	char map[MAX_QPATH];
+	const char *sql[2] = {
+		"INSERT OR IGNORE INTO route_landing VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, 0, 0, 0, 0, 0)",
+		"UPDATE route_landing SET n = n + 1, misses = misses + ?7, forward = forward + ?8, "
+			"lateral = lateral + ?9, vertical = vertical + ?10, speed = speed + ?11, heading = heading + ?12 "
+			"WHERE map = ?1 AND sx = ?2 AND sy = ?3 AND sz = ?4 AND hop = ?5 AND ctx = ?6"
+	};
+	int i, j;
+
+	G_BotSoakLoad();
+	if (!soak.db)
+		return;
+	trap->Cvar_VariableStringBuffer("mapname", map, sizeof(map));
+	for (i = 0; i < 2; i++)
+	{
+		if (sqlite3_prepare_v2(soak.db, sql[i], -1, &stmt, NULL) != SQLITE_OK)
+			return;
+		sqlite3_bind_text(stmt, 1, map, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int(stmt, 2, (int)start[0]);
+		sqlite3_bind_int(stmt, 3, (int)start[1]);
+		sqlite3_bind_int(stmt, 4, (int)start[2]);
+		sqlite3_bind_int(stmt, 5, hop);
+		sqlite3_bind_int(stmt, 6, speedContext);
+		if (i)
+		{
+			sqlite3_bind_int(stmt, 7, missed != 0);
+			for (j = 0; j < 5; j++)
+				sqlite3_bind_double(stmt, 8 + j, error[j]);
+		}
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+		stmt = NULL;
+	}
+}
+
 static void G_BotSoakSightRecord(const botSoakSight_t *sight, qboolean regained, int ms)
 {
 	sqlite3_stmt *stmt = NULL;
@@ -1743,6 +1785,11 @@ void Svcmd_ExportSoak_f(void)
 		"map,start_x,start_y,start_z,node_x,node_y,entry,n,ok,mean_ms,mean_nodes\n",
 		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.2f', map, sx, sy, sz, nx, ny, option, n, ok, "
 		"CASE WHEN ok THEN ms / ok ELSE 0 END, nodes * 1.0 / n) FROM route_entry WHERE n > 0 ORDER BY map, sx, sy, sz, option");
+	G_BotSoakExportQuery("botsoak_landings.csv",
+		"map,start_x,start_y,start_z,hop,speed_ctx,n,misses,mean_forward,mean_lateral,mean_vertical,mean_speed,mean_heading\n",
+		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d,%.1f,%.1f,%.1f,%.1f,%.1f', map, sx, sy, sz, hop, ctx, n, misses, "
+		"forward / n, lateral / n, vertical / n, speed / n, heading / n) FROM route_landing WHERE n > 0 "
+		"ORDER BY map, sx, sy, sz, hop, ctx");
 	G_BotSoakExportQuery("botsoak_los.csv",
 		"map,x,y,z,exit_octant,lost,regained,mean_regain_ms\n",
 		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d', map, cx * 128 + 64, cy * 128 + 64, cz * 128 + 64, "

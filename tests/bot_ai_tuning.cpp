@@ -8596,3 +8596,23 @@ BOOST_AUTO_TEST_CASE( wallrun_feasibility_and_ptk_lane_and_throw_intent )
 	BOOST_CHECK( NewBotAI_SaberThrowDirectIntent(0, 0, 400.0f) );
 	BOOST_CHECK( !NewBotAI_SaberThrowDirectIntent(0, 0, 100.0f) );
 }
+
+BOOST_AUTO_TEST_CASE( landing_error_misses_and_trims_after_the_bad_hop )
+{
+	const float from[3] = { 0, 0, 0 }, node[3] = { 100, 0, 0 };
+	const float origin[3] = { 130, -40, 8 }, velocity[3] = { 0, 200, 0 };
+	const int good[4] = { 5, 1, 0, 0 }, misses[4] = { 1, 3, 4, 0 };
+	bot_sfj_landing_error_t error;
+
+	BotSFJ_LandingError(from, node, origin, velocity, 300.0f, 90.0f, &error);
+	BOOST_CHECK_CLOSE( error.forward, 30.0f, 0.1f );
+	BOOST_CHECK_CLOSE( error.lateral, 40.0f, 0.1f );
+	BOOST_CHECK_CLOSE( error.speed, -100.0f, 0.1f );
+	BOOST_CHECK_SMALL( error.heading, 0.1f );
+	BOOST_CHECK( !BotSFJ_LandingMissed(&error, 300.0f, 64.0f, 25.0f, 0.5f) );
+	BOOST_CHECK( BotSFJ_LandingMissed(&error, 300.0f, 40.0f, 25.0f, 0.5f) );
+	BOOST_CHECK( BotSFJ_LandingMissed(&error, 300.0f, 64.0f, 25.0f, 0.8f) );
+	BOOST_CHECK( !BotSFJ_LandingMissed(&error, 300.0f, 0.0f, 25.0f, 0.8f) );
+	/* hop 1 mostly misses: keep it, drop what follows */
+	BOOST_CHECK_EQUAL( BotSFJ_LandingEnd(4, misses, good), 2 );
+}

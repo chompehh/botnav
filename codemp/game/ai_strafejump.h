@@ -709,7 +709,7 @@ static inline void BotSFJ_HopEvidenceNote(int *failures, int *passes, int succes
 		++*failures;
 }
 
-#define BOT_SFJ_ROUTE_STATS_VERSION 15
+#define BOT_SFJ_ROUTE_STATS_VERSION 16
 
 static inline void BotSFJ_MigrateHopEvidence(int version, int *deaths, int *recentFailures,
 	int *recentPasses)
@@ -3687,6 +3687,76 @@ static inline int BotSFJ_BacktrackPaysOff(float goalGain, float walkCost)
 }
 
 /* With the goal in view the bot keeps going forward; only a start this close may be behind it. */
+/* How far a live touchdown was from the recorded one. Lateral is positive to the right. */
+typedef struct
+{
+	float forward, lateral, vertical;
+	float speed;	/* live minus recorded horizontal speed; 0 without a reference */
+	float heading;	/* degrees from the recorded travel direction; 0 without a reference */
+} bot_sfj_landing_error_t;
+
+static inline void BotSFJ_LandingError(const float *from, const float *node,
+	const float *origin, const float *velocity, float refSpeed, float refYaw,
+	bot_sfj_landing_error_t *error)
+{
+	float x = node[0] - from[0], y = node[1] - from[1];
+	const float length = sqrtf(x * x + y * y);
+	const float dx = origin[0] - node[0], dy = origin[1] - node[1];
+	const float speed = sqrtf(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+
+	x = length > 0.0f ? x / length : 1.0f;
+	y = length > 0.0f ? y / length : 0.0f;
+	error->forward = dx * x + dy * y;
+	error->lateral = dx * y - dy * x;
+	error->vertical = origin[2] - node[2];
+	error->speed = refSpeed > 0.0f ? speed - refSpeed : 0.0f;
+	error->heading = refSpeed >= 50.0f && speed >= 50.0f ?
+		BotSFJ_AngleDelta(atan2f(velocity[1], velocity[0]) * 57.295779513f, refYaw) : 0.0f;
+}
+
+/* A tolerance of 0 disables that test. */
+static inline int BotSFJ_LandingMissed(const bot_sfj_landing_error_t *error, float refSpeed,
+	float tolerance, float headingTolerance, float speedFraction)
+{
+	if (tolerance <= 0.0f)
+		return 0;
+	if (sqrtf(error->forward * error->forward + error->lateral * error->lateral) > tolerance)
+		return 1;
+	if (headingTolerance > 0.0f && fabsf(error->heading) > headingTolerance)
+		return 1;
+	return speedFraction > 0.0f && refSpeed > 0.0f &&
+		refSpeed + error->speed < refSpeed * speedFraction;
+}
+
+/* The recorded sample at the touchdown of hop `node`, or -1. */
+static inline int BotSFJ_ReplayLandingSample(const bot_sfj_replay_sample_t *samples,
+	int count, int node)
+{
+	int i;
+
+	if (!samples || count <= 0 || samples[count - 1].node < node)
+		return -1;
+	for (i = 0; i < count; i++)
+		if (samples[i].node > node)
+			return i;
+	return count - 1;
+}
+
+/*
+ * Usable hop count after landing evidence: the route stops after the first hop that
+ * mostly lands off its recording. That hop stays usable, so good landings can restore
+ * the rest of the route.
+ */
+static inline int BotSFJ_LandingEnd(int count, const int *misses, const int *good)
+{
+	int node;
+
+	for (node = 0; node < count; node++)
+		if (misses[node] >= 2 && misses[node] > good[node])
+			return node + 1;
+	return count;
+}
+
 #define BOT_SFJ_BACKTRACK_NEAR 192.0f
 
 static inline int BotSFJ_BacktrackAllowed(int backtrack, int goalVisible, float startDistance)
