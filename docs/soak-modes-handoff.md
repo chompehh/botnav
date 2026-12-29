@@ -301,10 +301,24 @@ Add via `XCVAR_DEF(name, "default", NULL, CVAR_ARCHIVE, qtrue)` in `g_xcvar.h`, 
 `bot_soak_learn` (read learned bonus in live play, default 0 until validated). Document
 everything in `docs/bot-cvar-outline.md`.
 
+### Observer mode (`bot_soak_observe`, proposed, default 0)
+- `0`: soak stays unnoticed. It runs only with no humans connected; any connecting human pauses it.
+- `1`: the owner can watch. Soak programs keep running while humans are connected, including
+  others who are playing. This overrides the "no humans" rule used elsewhere in this document.
+- Observers join as spectators and follow soak bots. Verify that spectators can see bots in private
+  duels and hear/see their sabers; fix visibility for spectators if not.
+- Humans are never targeted, teleported or challenged by soak bots, and soak arenas are not used
+  while a human is inside them. Discard trials a human interferes with.
+- Spectators following a soak bot see a short line: program, tier, matchup and trial number.
+- Server-admin cvar only. It changes nothing about legality, hazard or learning gates.
+
 ## 8. Acceptance
+- `bot_soak_observe 1`: a spectator can follow and watch every soak program; with `0`, soak pauses
+  as soon as a human connects.
 - With no humans: each program runs unattended for hours with no crashes; `botsoak.db` stays small
   and passes `PRAGMA integrity_check`.
-- A human joining ends or pauses soak within a second and restores normal bot behaviour.
+- With `bot_soak_observe 0`, a human joining ends or pauses soak within a second and restores
+  normal bot behaviour.
 - `exportSoak` produces a CSV well under a few MB for hundreds of thousands of trials.
 - Learned bonuses are capped, disabled when `bot_soak_learn 0`, and never bypass hazard checks.
 - `make UnitTests && ./UnitTests` passes with new tests for the pure helpers.
