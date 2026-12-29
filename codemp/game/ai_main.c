@@ -364,6 +364,7 @@ static void BotNav_ApplyElevatorBoarding(bot_state_t *bs, bot_input_t *bi);
 static void BotSFJ_SelectIntent(bot_state_t *bs);
 static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs);
 static qboolean BotSFJ_RouteSoakEnabledNow(void);
+static void BotSFJ_Clear(bot_state_t *bs);
 static qboolean BotSFJ_PostKickRetreat(bot_state_t *bs);
 static qboolean NewBotAI_DispositionEnemyOpen(bot_state_t *bs);
 static float BotSFJ_MinStrafeDistance(void);
@@ -2010,7 +2011,14 @@ int BotAI(int client, float thinktime) {
 	bs->saberTechniqueCandidate = qfalse;
 	bs->saberTechniqueOwnsInputs = qfalse;
 	bs->saberTechniqueClearQueuedAttack = qfalse;
-	routeSoak = G_BotSoakOwns(bs->client) ? qtrue : BotSFJ_RouteSoakThink(bs);
+	routeSoak = G_BotSoakOwns(bs->client);
+	if (!routeSoak)
+		routeSoak = BotSFJ_RouteSoakThink(bs);
+	else if (bs->sfjSoakState)
+	{	/* a lab claimed this bot mid route: drop the route attempt */
+		BotSFJ_Clear(bs);
+		bs->sfjSoakState = bs->sfjSoakEntry = 0;
+	}
 	if (!routeSoak)
 	{
 		if (g_newBotAI.integer)
@@ -8398,7 +8406,8 @@ static void BotSFJ_NoteHopPass(bot_state_t *bs)
 
 	BotSFJ_CheckInterference(bs);
 	/* Off the recorded line: the next hop starts wrong, so continue from here instead. */
-	if (bs->sfjRouteHopLaunched && bs->sfjRouteLandMissed && bs->sfjRouteEndNode > node + 1)
+	if (bs->sfjRouteHopLaunched && bs->sfjRouteLandMissed && bs->sfjRouteEndNode > node + 1 &&
+		!BotSFJ_RouteSoakEnabledNow())
 		bs->sfjRouteEndNode = node + 1;
 	if (bs->sfjRouteHopLaunched && !BotSFJ_VariantTrial(bs) &&
 		BotSFJ_RouteEvidenceAllows(bs->sfjHopInterfered || bs->sfjRouteInterfered,
@@ -9053,7 +9062,9 @@ static qboolean BotSFJ_HopAvailable(bot_state_t *bs, const playerState_t *ps,
 		return qfalse;
 	if (index >= 0 && g_botSfjRouteStats[index].hopDeaths[node] > 0)
 		return qfalse;
-	return index < 0 || level.time >= g_botSfjRouteStats[index].hopRetryUntil[node];
+	/* soak trials retry failed hops at once */
+	return index < 0 || level.time >= g_botSfjRouteStats[index].hopRetryUntil[node] ||
+		BotSFJ_RouteSoakEnabledNow();
 }
 
 /*
@@ -9062,7 +9073,8 @@ static qboolean BotSFJ_HopAvailable(bot_state_t *bs, const playerState_t *ps,
  */
 static int BotSFJ_RouteEffectiveEnd(const bot_sfj_track_route_t *route)
 {
-	int context, node, end = route->nodeCount;
+	const qboolean soak = BotSFJ_RouteSoakEnabledNow();
+	int context, node, end = route->nodeCount, attempt = route->nodeCount;
 	qboolean changed = qfalse;
 
 	for (context = 0; context < 4; context++)
@@ -9077,16 +9089,15 @@ static int BotSFJ_RouteEffectiveEnd(const bot_sfj_track_route_t *route)
 		node = route->nodeCount;
 		if (route->speedActive >= 0 && context ==
 			BotSFJ_TrackStatContext(route->speedActive, route->speedLevel))
-			node = BotSFJ_LearnedEnd(route->nodeCount, 0,
-				stat->hopDeaths, stat->hopRecentFailures, stat->hopRecentPasses);
-		if (bot_strafe_landtolerance.value > 0.0f && route->speedActive >= 0 && context ==
-			BotSFJ_TrackStatContext(route->speedActive, route->speedLevel))
 		{
-			const int landed = BotSFJ_LandingEnd(route->nodeCount,
-				stat->hopLandMisses, stat->hopLandGood);
+			const int *misses = bot_strafe_landtolerance.value > 0.0f ? stat->hopLandMisses : NULL;
+			const int full = BotSFJ_UsableEnd(route->nodeCount, stat->hopDeaths,
+				misses, stat->hopLandGood, qtrue);
 
-			if (landed < node)
-				node = landed;
+			node = BotSFJ_UsableEnd(route->nodeCount, stat->hopDeaths,
+				misses, stat->hopLandGood, qfalse);
+			if (full < attempt)
+				attempt = full;
 		}
 		if (stat->terminalMarker != (node < route->nodeCount ? node + 1 : 0))
 		{
@@ -9111,7 +9122,8 @@ static int BotSFJ_RouteEffectiveEnd(const bot_sfj_track_route_t *route)
 		memset(&g_botSfjConnectionProbe[index * g_botSfjTrackRouteCount], 0,
 			g_botSfjTrackRouteCount * sizeof(g_botSfjConnectionProbe[0]));
 	}
-	return end;
+	/* the stored marker above stays trimmed for normal play */
+	return soak ? attempt : end;
 }
 
 static const float *BotSFJ_RouteEndpoint(const bot_sfj_track_route_t *route, int end)
@@ -11499,7 +11511,8 @@ static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs)
 	{
 		if (bs->sfjRoute != bs->sfjSoakRoute)	/* over, or chained onward */
 			BotSFJ_SoakEntryFinish(bs);
-		if (bs->sfjRoute && level.time - bs->sfjSoakSince < 30000)
+		/* long enough for a full route; stalls end it sooner through the hop timeouts */
+		if (bs->sfjRoute && level.time - bs->sfjSoakSince < 60000)
 			return qtrue;
 		BotSFJ_SoakEntryFinish(bs);
 		BotSFJ_Clear(bs);

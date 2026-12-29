@@ -1775,7 +1775,6 @@ static void G_BotSoakSightFrame(void)
 void G_BotSoakFrame(void)
 {
 	qboolean humans;
-	int i, busy = 0;
 
 	if (bot_soakprogram.integer & (BOTSOAK_ARENA_LABS | BOTSOAK_PROGRAM_THROW))
 		G_BotSoakLoad();
@@ -1785,11 +1784,8 @@ void G_BotSoakFrame(void)
 	G_BotSoakArenaFrame(humans);
 	G_BotSoakStatus();
 	G_BotSoakSightFrame();
-	for (i = 0; i < BOTSOAK_MAX_PAIRS; i++)
-		busy += soak.pairs[i].state != BOTSOAK_IDLE;
-	for (i = 0; i < BOTSOAK_MAX_THROWERS; i++)
-		busy += soak.throwers[i].state != BOTSOAK_IDLE;
-	if (soak.unflushed && !busy && level.time >= soak.flushRetryTime)
+	/* every few seconds, even mid trial, so a crash loses little */
+	if (soak.unflushed && level.time >= soak.flushRetryTime)
 		G_BotSoakFlush();
 }
 

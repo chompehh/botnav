@@ -1466,7 +1466,10 @@ duel as a normal fight; throwers stop, and nothing new starts while the player i
 Runs the recorded-route soak (needs `bot_strafejumps` and `bot_strafejumpfrequency`), even with
 `bot_soakmode 0`. It stays off while a human is playing; `bot_soak_observe 1` allows spectators.
 Each attempt starts on the recorded start or 48-224 u behind or beside it and heads straight for
-the first landing. Off-start attempts are left out of the route's trust statistics, attempts ended
+the first landing. Soak attempts run the whole route: missed landings and failure cooldowns do
+not cut it short (recorded deaths still do, and normal play keeps the trim). An attempt ends at
+the finish, on a stall or hazard, or after 60 s. This also applies to `bot_soakmode 2`/`3`.
+Off-start attempts are left out of the route's trust statistics, attempts ended
 by a hit are dropped, and hazard checks stay on. `exportSoak` writes `botsoak_routes.csv`
 (`entry` 0 is the exact start; `ok` counts attempts that passed at least one landing).
 
