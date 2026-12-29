@@ -13769,8 +13769,11 @@ botroutes/<map>.botroute so bots start using them.
 #define STRAFETRACK_PREROLL 1024
 #define STRAFETRACK_PREROLL_MS 150
 #define STRAFETRACK_SAVE_BATCH 128
-#define STRAFETRACK_ROUTES_PER_MAP BOT_SFJ_MAX_TRACK_ROUTES
+#define STRAFETRACK_ROUTES_PER_MAP BOT_SFJ_MAX_PARENT_ROUTES
+#define STRAFETRACK_ESCAPE_ROUTES_PER_MAP BOT_SFJ_MAX_ESCAPE_ROUTES
 #define STRAFETRACK_AGGRESSIVE_RESET_ROUTES_PER_MAP STRAFETRACK_ROUTES_PER_MAP
+/* Wallrun-entry routes recorded before the escape column count as escape routes. */
+#define STRAFETRACK_SQL_IS_ESCAPE(prefix) "(COALESCE(" prefix "escape_route,0)=1 OR COALESCE(" prefix "start_kind,0)=2)"
 #define STRAFETRACK_EXPORT_CANDIDATES 4096
 #define STRAFETRACK_ROUTE_FILE_MAX BOT_SFJ_ROUTE_FILE_MAX
 #define STRAFETRACK_BEGIN_MARKER "// BEGIN recorded strafe routes (exportStrafeTrack)"
@@ -13830,7 +13833,7 @@ typedef struct
 	qboolean haveCmd;
 	qboolean cmdPrevGrounded;
 	qboolean cmdPrevRolling;
-	qboolean cmdPrevWallRun;
+	int cmdPrevWallRun;
 	int cmdPrevTeleport;
 	float cmdPrevYaw;
 	int cmdPrevTime;
@@ -13888,9 +13891,19 @@ typedef struct
 	strafetrack_input_t inputs[STRAFETRACK_MAX_INPUTS];
 	int nodeCount;
 	strafetrack_node_t nodes[BOT_SFJ_TRACK_MAX_NODES];
+
+	/* Escape track only: the pending stop that ends the recording. */
+	qboolean escape;
+	int idleSince;
+	int idleInputCount;
+	float idleDistance;
+	float idleSpeed;
+	vec3_t idleOrigin;
 } strafetrack_client_t;
 
 static strafetrack_client_t g_strafeTrack[MAX_CLIENTS];
+/* Wallrun escape routes record independently, so they can overlap a normal route. */
+static strafetrack_client_t g_escapeTrack[MAX_CLIENTS];
 typedef struct
 {
 	sqlite3_int64 sessionId;
@@ -14040,9 +14053,12 @@ void G_CTFTrackEvent(gentity_t *player, int event, int flagTeam, const vec3_t or
 	{
 		strafetrack_client_t *track = &g_strafeTrack[player - g_entities];
 		const playerState_t *ps = &player->client->ps;
+		const float speed = sqrtf(ps->velocity[0] * ps->velocity[0] + ps->velocity[1] * ps->velocity[1]);
 
-		G_StrafeTrackFinish(player, track, "objective boundary", qfalse,
-			sqrtf(ps->velocity[0] * ps->velocity[0] + ps->velocity[1] * ps->velocity[1]));
+		G_StrafeTrackFinish(player, track, "objective boundary", qfalse, speed);
+		/* Escape routes run until the player stops; only drop the closed journey. */
+		g_escapeTrack[player - g_entities].journeyId = 0;
+		g_escapeTrack[player - g_entities].sessionId = 0;
 		g_ctfJourney[player - g_entities].id = 0;
 	}
 	result = sqlite3_exec(db, "BEGIN", NULL, NULL, NULL);
@@ -14147,6 +14163,7 @@ static qboolean G_EnsureStrafeTrackSchema(sqlite3 *db)
 		"ALTER TABLE LocalStrafeRoute ADD COLUMN editor_session_id INTEGER",
 		"ALTER TABLE LocalStrafeRoute ADD COLUMN recording_session_id INTEGER",
 		"ALTER TABLE LocalStrafeRoute ADD COLUMN start_kind INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE LocalStrafeRoute ADD COLUMN escape_route INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE LocalStrafeRoute ADD COLUMN route_priority INTEGER NOT NULL DEFAULT 0"
 	};
 	static sqlite3 *migrated;
@@ -14330,7 +14347,7 @@ static qboolean G_StrafeTrackSaveInputs(strafetrack_client_t *track, int maxRows
 			sqlite3_bind_int(stmt, 20, in->forceJump ? 1 : 0);
 			sqlite3_bind_int(stmt, 21, in->speedActive);
 			sqlite3_bind_int(stmt, 22, in->speedLevel);
-			sqlite3_bind_int(stmt, 23, in->wallRun ? 1 : 0);
+			sqlite3_bind_int(stmt, 23, in->wallRun);
 			sqlite3_bind_int(stmt, 24, in->rolling ? 1 : 0);
 			if (sqlite3_step(stmt) != SQLITE_DONE)
 				ok = qfalse;
@@ -14384,10 +14401,10 @@ static qboolean G_StrafeTrackSave(const gentity_t *ent, strafetrack_client_t *tr
 	if (sqlite3_prepare_v2(db, "INSERT INTO LocalStrafeRoute(created, mapname, player, start_x, start_y, start_z, "
 		"start_speed, max_speed, end_speed, node_count, distance, duration_ms, bot, pmove_fixed, pmove_msec, "
 		"move_style, per_command, speed_active, speed_level,session_id,journey_id,objective_success,start_ms,end_ms,"
-		"editor_session_id,route_priority,recording_session_id,start_kind) "
+		"editor_session_id,route_priority,recording_session_id,start_kind,escape_route) "
 		"VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,"
 		"CASE WHEN ? IS NULL THEN NULL ELSE EXISTS(SELECT 1 FROM LocalCTFObjectiveEvent "
-		"WHERE journey_id=? AND event IN (3,4) AND team IN (1,2)) END,?,?,?,?,?,?)",
+		"WHERE journey_id=? AND event IN (3,4) AND team IN (1,2)) END,?,?,?,?,?,?,?)",
 		-1, &stmt, NULL) != SQLITE_OK)
 	{
 		sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
@@ -14424,6 +14441,7 @@ static qboolean G_StrafeTrackSave(const gentity_t *ent, strafetrack_client_t *tr
 	sqlite3_bind_int(stmt, 26, track->routePriority);
 	sqlite3_bind_int64(stmt, 27, track->recordingSessionId);
 	sqlite3_bind_int(stmt, 28, track->startKind);
+	sqlite3_bind_int(stmt, 29, track->escape ? 1 : 0);
 	if (sqlite3_step(stmt) != SQLITE_DONE)
 		ok = qfalse;
 	sqlite3_finalize(stmt);
@@ -14643,8 +14661,8 @@ static void G_StrafeTrackBegin(gentity_t *ent, strafetrack_client_t *track, floa
 {
 	gclient_t *client = ent->client;
 	char mapname[MAX_QPATH];
-	const char *kindName = startKind == STRAFE_ROUTE_ENTRY_ROLL ? "roll entry" :
-		(startKind == STRAFE_ROUTE_ENTRY_WALLRUN ? "wallrun entry" : "circle jump");
+	const char *kindName = track->escape ? "wallrun escape route" :
+		(startKind == STRAFE_ROUTE_ENTRY_ROLL ? "roll entry" : "circle jump");
 	const qboolean isBot = (ent->r.svFlags & SVF_BOT) ? qtrue : qfalse;
 
 	track->active = qtrue;
@@ -14733,11 +14751,139 @@ static void G_StrafeTrackReadInput(gentity_t *ent, int msec, float previousYaw, 
 	in->velocity[1] = client->ps.velocity[1];
 	in->speed = sqrtf(in->velocity[0] * in->velocity[0] + in->velocity[1] * in->velocity[1]);
 	in->forceJump = (client->ps.fd.forcePowersActive & (1 << FP_LEVITATION)) ? 1 : 0;
-	in->wallRun = client->ps.legsAnim == BOTH_FORCEWALLRUNFLIP_START ? 1 : 0;
+	in->wallRun = (unsigned char)G_StrafeRouteWallRunKind(client->ps.legsAnim == BOTH_FORCEWALLRUNFLIP_START,
+		client->ps.legsAnim == BOTH_WALL_RUN_LEFT, client->ps.legsAnim == BOTH_WALL_RUN_RIGHT);
 	in->rolling = BG_InRoll(&client->ps, client->ps.legsAnim) ? 1 : 0;
 	in->hazard = (trap->PointContents(client->ps.origin, ent - g_entities) &
 		(CONTENTS_LAVA | CONTENTS_SLIME | CONTENTS_NODROP)) ? 1 : 0;
 	G_StrafeTrackSpeedState(&client->ps, &in->speedActive, &in->speedLevel);
+}
+
+static void G_StrafeTrackPushPreroll(strafetrack_client_t *track, const strafetrack_input_t *in)
+{
+	track->preroll[track->prerollHead] = *in;
+	track->prerollHead = (track->prerollHead + 1) % STRAFETRACK_PREROLL;
+	if (track->prerollCount < STRAFETRACK_PREROLL)
+		track->prerollCount++;
+}
+
+/* Ends an escape recording, trimming the idle tail and marking where the player stopped. */
+static void G_StrafeTrackEscapeFinish(gentity_t *ent, strafetrack_client_t *escape, const char *why,
+	float endSpeed)
+{
+	int idleMs = 0;
+
+	if (!escape->active)
+		return;
+	if (escape->idleSince)
+	{
+		const int idleTime = escape->idleSince - escape->startCmdTime;
+		float fromLast;
+
+		idleMs = ent->client->ps.commandTime - escape->idleSince;
+		escape->inputCount = escape->idleInputCount;
+		escape->distance = escape->idleDistance;
+		while (escape->nodeCount > 0 && escape->nodes[escape->nodeCount - 1].timeMs > idleTime)
+			escape->nodeCount--;
+		fromLast = Distance(escape->idleOrigin,
+			escape->nodeCount > 0 ? escape->nodes[escape->nodeCount - 1].origin : escape->start);
+		if (G_StrafeRouteEscapeNeedsFinalNode(escape->nodeCount, BOT_SFJ_TRACK_MAX_NODES, fromLast))
+		{
+			strafetrack_node_t *node = &escape->nodes[escape->nodeCount++];
+
+			memset(node, 0, sizeof(*node));
+			VectorCopy(escape->idleOrigin, node->origin);
+			node->speed = escape->idleSpeed;
+			node->timeMs = idleTime;
+			node->groundMs = -1;
+			node->speedActive = escape->hopSpeedActive;
+			node->speedLevel = escape->hopSpeedLevel;
+			BotSFJ_HopStyleClear(&node->style);
+		}
+		endSpeed = escape->idleSpeed;
+		escape->idleSince = 0;
+	}
+	G_StrafeTrackFinish(ent, escape, why, qfalse, endSpeed);
+	if (escape->pendingRouteFinish && idleMs > 0)
+		escape->pendingEndTime -= idleMs;
+}
+
+/* A landing on the normal track also ends a hop of the escape route. */
+static void G_StrafeTrackEscapeLanding(strafetrack_client_t *escape, const strafetrack_client_t *track,
+	const playerState_t *ps, int commandTime)
+{
+	if (!escape->active)
+		return;
+	escape->cmdHaveTakeoff = track->cmdHaveTakeoff;
+	VectorCopy(track->cmdTakeoffOrigin, escape->cmdTakeoffOrigin);
+	escape->cmdGroundMs = track->cmdGroundMs;
+	escape->cmdTakeoffTime = track->cmdTakeoffTime;
+	escape->lastHop = track->lastHop;
+	escape->lastHopValid = track->lastHopValid;
+	escape->lastHopSpeedActive = track->lastHopSpeedActive;
+	escape->lastHopSpeedLevel = track->lastHopSpeedLevel;
+	escape->hopSpeedActive = track->lastHopSpeedActive;
+	escape->hopSpeedLevel = track->lastHopSpeedLevel;
+	G_StrafeTrackRecordLanding(escape, ps, commandTime);
+}
+
+/* Humans start an escape route with any wallrun and end it by stopping. */
+static void G_StrafeTrackEscapeCommand(gentity_t *ent, strafetrack_client_t *escape,
+	strafetrack_input_t in, int previousWallRun)
+{
+	int i;
+
+	if (!escape->active && !escape->pendingSave && !escape->pendingRouteFinish &&
+		!(ent->r.svFlags & SVF_BOT) && G_StrafeRouteWallRunStarted(previousWallRun, in.wallRun))
+	{
+		/* Anchor at the last ground contact before the wall. */
+		for (i = 0; i < escape->prerollCount; i++)
+		{
+			const int slot = (escape->prerollHead - 1 - i + STRAFETRACK_PREROLL) % STRAFETRACK_PREROLL;
+
+			if (G_StrafeRouteEntryAnchor(escape->preroll[slot].grounded,
+				escape->preroll[slot].cmdTime, in.cmdTime))
+			{
+				escape->escape = qtrue;
+				escape->idleSince = 0;
+				G_StrafeTrackBegin(ent, escape, in.speed, STRAFE_ROUTE_ENTRY_WALLRUN,
+					&escape->preroll[slot]);
+				break;
+			}
+		}
+	}
+	if (!escape->active)
+	{
+		G_StrafeTrackPushPreroll(escape, &in);
+		return;
+	}
+
+	in.timeMs = in.cmdTime - escape->startCmdTime;
+	if (in.hazard)
+		escape->hazard = qtrue;
+	escape->distance += G_StrafeRouteTravelDistance(escape->startKind,
+		in.origin[0] - escape->lastOrigin[0], in.origin[1] - escape->lastOrigin[1],
+		in.origin[2] - escape->lastOrigin[2]);
+	VectorCopy(in.origin, escape->lastOrigin);
+	if (in.speed > escape->maxSpeed)
+		escape->maxSpeed = in.speed;
+	if (escape->inputCount < STRAFETRACK_MAX_INPUTS)
+		escape->inputs[escape->inputCount++] = in;
+	if (in.wallRun || !G_StrafeRouteEscapeIdle(in.grounded, in.forwardmove, in.rightmove,
+		in.upmove, in.speed))
+		escape->idleSince = 0;
+	else if (!escape->idleSince)
+	{
+		escape->idleSince = in.cmdTime;
+		escape->idleInputCount = escape->inputCount;
+		escape->idleDistance = escape->distance;
+		escape->idleSpeed = in.speed;
+		VectorCopy(in.origin, escape->idleOrigin);
+	}
+	if (G_StrafeRouteEscapeIdleDone(escape->idleSince, in.cmdTime))
+		G_StrafeTrackEscapeFinish(ent, escape, "stopped", in.speed);
+	else if (escape->inputCount >= STRAFETRACK_MAX_INPUTS || escape->nodeCount >= BOT_SFJ_TRACK_MAX_NODES)
+		G_StrafeTrackEscapeFinish(ent, escape, "too long", in.speed);
 }
 
 /*
@@ -14747,7 +14893,7 @@ static void G_StrafeTrackReadInput(gentity_t *ent, int msec, float previousYaw, 
  */
 void G_StrafeTrackCommand(gentity_t *ent)
 {
-	strafetrack_client_t *track;
+	strafetrack_client_t *track, *escape;
 	gclient_t *client;
 	strafetrack_input_t in;
 	const strafetrack_input_t *entry;
@@ -14760,6 +14906,7 @@ void G_StrafeTrackCommand(gentity_t *ent)
 	if (clientNum < 0 || clientNum >= MAX_CLIENTS)
 		return;
 	track = &g_strafeTrack[clientNum];
+	escape = &g_escapeTrack[clientNum];
 	client = ent->client;
 	if (!G_StrafeTrackClientRecorded(ent))
 	{
@@ -14772,15 +14919,20 @@ void G_StrafeTrackCommand(gentity_t *ent)
 		(client->ps.pm_type != PM_NORMAL && client->ps.pm_type != PM_JETPACK))
 	{
 		G_StrafeTrackFinish(ent, track, "movement unavailable", qtrue, 0.0f);
+		G_StrafeTrackFinish(ent, escape, "movement unavailable", qtrue, 0.0f);
 		track->haveCmd = qfalse;
 		track->prerollCount = 0;
+		escape->prerollCount = 0;
 		return;
 	}
 	grounded = client->ps.groundEntityNum != ENTITYNUM_NONE ? qtrue : qfalse;
 	teleport = client->ps.eFlags & EF_TELEPORT_BIT;
 	msec = client->ps.commandTime - track->cmdPrevTime;
 	if (track->haveCmd && teleport != track->cmdPrevTeleport)
+	{
 		G_StrafeTrackFinish(ent, track, "teleported", qtrue, 0.0f);
+		G_StrafeTrackFinish(ent, escape, "teleported", qtrue, 0.0f);
+	}
 	if (!track->haveCmd || msec <= 0 || msec > 250 || teleport != track->cmdPrevTeleport)
 	{
 		if (track->haveCmd && msec == 0 && teleport == track->cmdPrevTeleport)
@@ -14788,7 +14940,8 @@ void G_StrafeTrackCommand(gentity_t *ent)
 		track->haveCmd = qtrue;
 		track->cmdPrevGrounded = grounded;
 		track->cmdPrevRolling = BG_InRoll(&client->ps, client->ps.legsAnim);
-		track->cmdPrevWallRun = client->ps.legsAnim == BOTH_FORCEWALLRUNFLIP_START ? qtrue : qfalse;
+		track->cmdPrevWallRun = G_StrafeRouteWallRunKind(client->ps.legsAnim == BOTH_FORCEWALLRUNFLIP_START,
+			client->ps.legsAnim == BOTH_WALL_RUN_LEFT, client->ps.legsAnim == BOTH_WALL_RUN_RIGHT);
 		track->cmdPrevTeleport = teleport;
 		track->cmdPrevYaw = client->ps.viewangles[YAW];
 		track->cmdPrevTime = client->ps.commandTime;
@@ -14804,13 +14957,17 @@ void G_StrafeTrackCommand(gentity_t *ent)
 		track->preroll[0] = in;
 		track->prerollHead = 1;
 		track->prerollCount = 1;
+		escape->prerollCount = 0;
+		if (!escape->active)
+			G_StrafeTrackPushPreroll(escape, &in);
 		BotSFJ_StyleAccumReset(&track->accum);
 		return;
 	}
 
 	G_StrafeTrackReadInput(ent, msec, track->cmdPrevYaw, &in);
+	/* Wallruns belong to the escape track; only rolls start a special normal route. */
 	entryKind = G_StrafeRouteEntryKind(track->cmdPrevGrounded,
-		track->cmdPrevRolling, in.rolling, track->cmdPrevWallRun, in.wallRun);
+		track->cmdPrevRolling, in.rolling, 0, 0);
 	if (!track->active && !track->pendingSave && !track->pendingRouteFinish &&
 		!(ent->r.svFlags & SVF_BOT) && entryKind != STRAFE_ROUTE_ENTRY_NORMAL)
 	{
@@ -14828,8 +14985,6 @@ void G_StrafeTrackCommand(gentity_t *ent)
 					entry ? in.cmdTime - entry->cmdTime : -1))
 			{
 				entry = &track->preroll[slot];
-				if (entryKind == STRAFE_ROUTE_ENTRY_WALLRUN)
-					break;
 			}
 		}
 		if (entry)
@@ -14860,6 +15015,7 @@ void G_StrafeTrackCommand(gentity_t *ent)
 		track->lastHopSpeedActive = track->cmdTakeoffSpeedActive;
 		track->lastHopSpeedLevel = track->cmdTakeoffSpeedLevel;
 		track->lastHopValid = qtrue;
+		G_StrafeTrackEscapeLanding(escape, track, &client->ps, in.cmdTime);
 		G_StrafeTrackRecordLanding(track, &client->ps, in.cmdTime);
 		track->cmdGroundSince = in.cmdTime;
 	}
@@ -14875,15 +15031,11 @@ void G_StrafeTrackCommand(gentity_t *ent)
 		}
 	}
 	else
-	{
-		track->preroll[track->prerollHead] = in;
-		track->prerollHead = (track->prerollHead + 1) % STRAFETRACK_PREROLL;
-		if (track->prerollCount < STRAFETRACK_PREROLL)
-			track->prerollCount++;
-	}
+		G_StrafeTrackPushPreroll(track, &in);
+	G_StrafeTrackEscapeCommand(ent, escape, in, track->cmdPrevWallRun);
 	track->cmdPrevGrounded = grounded;
 	track->cmdPrevRolling = in.rolling ? qtrue : qfalse;
-	track->cmdPrevWallRun = in.wallRun ? qtrue : qfalse;
+	track->cmdPrevWallRun = in.wallRun;
 	track->cmdPrevTeleport = teleport;
 	track->cmdPrevYaw = client->ps.viewangles[YAW];
 	track->cmdPrevTime = client->ps.commandTime;
@@ -14943,7 +15095,8 @@ static void G_StrafeTrackMaybeExport(void)
 		return;
 	for (i = 0; i < MAX_CLIENTS; i++)
 		if ((g_strafeTrack[i].active && !g_strafeTrack[i].bot) ||
-			g_strafeTrack[i].pendingSave || g_strafeTrack[i].pendingRouteFinish)
+			g_strafeTrack[i].pendingSave || g_strafeTrack[i].pendingRouteFinish ||
+			g_escapeTrack[i].active || g_escapeTrack[i].pendingSave || g_escapeTrack[i].pendingRouteFinish)
 			return;
 	/* A failed export stays dirty and is retried after the next interval. */
 	g_strafeTrackLastExport = level.time;
@@ -14960,24 +15113,26 @@ static void G_StrafeTrackSaveOnePending(void)
 	if (lastCheckTime == level.time)
 		return;
 	lastCheckTime = level.time;
-	for (i = 0; i < MAX_CLIENTS; i++)
+	for (i = 0; i < MAX_CLIENTS * 2; i++)
 	{
-		const int clientNum = (cursor + i) % MAX_CLIENTS;
+		const int index = (cursor + i) % (MAX_CLIENTS * 2);
+		const int clientNum = index % MAX_CLIENTS;
 		gentity_t *ent = &g_entities[clientNum];
-		strafetrack_client_t *track = &g_strafeTrack[clientNum];
+		strafetrack_client_t *track = index < MAX_CLIENTS ?
+			&g_strafeTrack[clientNum] : &g_escapeTrack[clientNum];
 
 		if (!track->pendingRouteFinish || track->pendingFinishTime >= level.time ||
 			!ent->inuse || !ent->client)
 			continue;
 		G_StrafeTrackSavePending(ent, track);
-		cursor = (clientNum + 1) % MAX_CLIENTS;
+		cursor = (index + 1) % (MAX_CLIENTS * 2);
 		return;
 	}
 }
 
 void G_StrafeTrackFrame(gentity_t *ent)
 {
-	strafetrack_client_t *track;
+	strafetrack_client_t *track, *escape;
 	gclient_t *client;
 	qboolean grounded;
 	float speed, groundSpeed;
@@ -14990,18 +15145,22 @@ void G_StrafeTrackFrame(gentity_t *ent)
 	if (clientNum < 0 || clientNum >= MAX_CLIENTS)
 		return;
 	track = &g_strafeTrack[clientNum];
+	escape = &g_escapeTrack[clientNum];
 	client = ent->client;
 	G_StrafeTrackSaveOnePending();
 	G_StrafeTrackMaybeExport();
 	/* One batch of a finished route's input rows per frame keeps saving hitch-free. */
 	if (track->pendingSave)
 		G_StrafeTrackSaveInputs(track, STRAFETRACK_SAVE_BATCH);
+	else if (escape->pendingSave)
+		G_StrafeTrackSaveInputs(escape, STRAFETRACK_SAVE_BATCH);
 	if (ent->health <= 0 || client->ps.stats[STAT_HEALTH] <= 0 ||
 		client->sess.sessionTeam == TEAM_SPECTATOR)
 		g_ctfJourney[clientNum].id = 0;
 	if (!G_StrafeTrackClientRecorded(ent))
 	{
 		track->active = qfalse;
+		escape->active = qfalse;
 		track->havePrev = qfalse;
 		return;
 	}
@@ -15009,18 +15168,21 @@ void G_StrafeTrackFrame(gentity_t *ent)
 		(client->ps.pm_flags & PMF_FOLLOW))
 	{
 		G_StrafeTrackFinish(ent, track, "spectating", qtrue, 0.0f);
+		G_StrafeTrackFinish(ent, escape, "spectating", qtrue, 0.0f);
 		track->havePrev = qfalse;
 		return;
 	}
 	if (ent->health <= 0 || client->ps.stats[STAT_HEALTH] <= 0)
 	{
 		G_StrafeTrackFinish(ent, track, "died", qtrue, 0.0f);
+		G_StrafeTrackFinish(ent, escape, "died", qtrue, 0.0f);
 		track->havePrev = qfalse;
 		return;
 	}
 	if (client->ps.pm_type != PM_NORMAL && client->ps.pm_type != PM_JETPACK)
 	{
 		G_StrafeTrackFinish(ent, track, "movement taken over", qtrue, 0.0f);
+		G_StrafeTrackFinish(ent, escape, "movement taken over", qtrue, 0.0f);
 		track->havePrev = qfalse;
 		return;
 	}
@@ -15052,6 +15214,7 @@ void G_StrafeTrackFrame(gentity_t *ent)
 	{
 		//Never start a route from the far side of a teleporter on the same frame.
 		G_StrafeTrackFinish(ent, track, "teleported", qtrue, speed);
+		G_StrafeTrackFinish(ent, escape, "teleported", qtrue, speed);
 		track->prevGrounded = grounded;
 		track->prevYaw = client->ps.viewangles[YAW];
 		track->prevTime = level.time;
@@ -15116,10 +15279,9 @@ void G_StrafeTrackFrame(gentity_t *ent)
 }
 
 /* Writes a finished route and its remaining input rows (shutdown, disconnect). */
-static void G_StrafeTrackFlushClient(int clientNum)
+static void G_StrafeTrackFlushSlot(int clientNum, strafetrack_client_t *track)
 {
 	gentity_t *ent = &g_entities[clientNum];
-	strafetrack_client_t *track = &g_strafeTrack[clientNum];
 
 	if (track->pendingRouteFinish)
 	{
@@ -15134,6 +15296,12 @@ static void G_StrafeTrackFlushClient(int clientNum)
 	}
 	while (track->pendingSave && G_StrafeTrackSaveInputs(track, STRAFETRACK_MAX_INPUTS))
 		;
+}
+
+static void G_StrafeTrackFlushClient(int clientNum)
+{
+	G_StrafeTrackFlushSlot(clientNum, &g_strafeTrack[clientNum]);
+	G_StrafeTrackFlushSlot(clientNum, &g_escapeTrack[clientNum]);
 }
 
 void G_StrafeTrackFlushAll(void)
@@ -15161,6 +15329,10 @@ void G_StrafeTrackEndMatch(void)
 
 			G_StrafeTrackFinish(ent, track, "match ended", qfalse, speed);
 		}
+		if (g_escapeTrack[i].active && ent->client)
+			G_StrafeTrackEscapeFinish(ent, &g_escapeTrack[i], "match ended",
+				sqrtf(ent->client->ps.velocity[0] * ent->client->ps.velocity[0] +
+					ent->client->ps.velocity[1] * ent->client->ps.velocity[1]));
 	}
 	G_StrafeTrackFlushAll();
 	if (bot_strafetrack_autoexport.integer && g_strafeTrackExportDirty)
@@ -15181,6 +15353,8 @@ void G_StrafeTrackReset(int clientNum)
 	g_strafeTrack[clientNum].havePrev = qfalse;
 	g_strafeTrack[clientNum].haveCmd = qfalse;
 	g_strafeTrack[clientNum].prerollCount = 0;
+	g_escapeTrack[clientNum].active = qfalse;
+	g_escapeTrack[clientNum].prerollCount = 0;
 	memset(&g_strafeEditor[clientNum], 0, sizeof(g_strafeEditor[clientNum]));
 }
 
@@ -15420,7 +15594,7 @@ static qboolean G_StrafeTrackAppendReplay(sqlite3 *db, strafetrack_text_t *text,
 		if (sqlite3_column_type(stmt, 14) != SQLITE_NULL)
 		{
 			row->flags |= BOT_SFJ_REPLAY_FLAG_WALLKNOWN;
-			if (sqlite3_column_int(stmt, 14))
+			if (sqlite3_column_int(stmt, 14) == STRAFE_ROUTE_WALLRUN_VERTICAL)
 				row->flags |= BOT_SFJ_REPLAY_FLAG_WALLRUN;
 		}
 		for (node = 0; node < nodeCount - 1 && nodeTimes[node] < row->timeMs; node++)
@@ -15509,6 +15683,8 @@ static int G_StrafeTrackWriteRouteFile(sqlite3 *db, const char *mapnameIn, qbool
 	static float candidateFlagDistance[STRAFETRACK_EXPORT_CANDIDATES];
 	static float candidateEvidence[STRAFETRACK_EXPORT_CANDIDATES];
 	static int candidateOrder[STRAFETRACK_EXPORT_CANDIDATES];
+	static unsigned char candidateEscape[STRAFETRACK_EXPORT_CANDIDATES];
+	int escapePicked = 0;
 	static sqlite3_int64 sortedIds[STRAFETRACK_EXPORT_CANDIDATES];
 	static float sortedStarts[STRAFETRACK_EXPORT_CANDIDATES * 3];
 	static float sortedSpeeds[STRAFETRACK_EXPORT_CANDIDATES];
@@ -15633,13 +15809,20 @@ static int G_StrafeTrackWriteRouteFile(sqlite3 *db, const char *mapnameIn, qbool
 		"(SELECT MIN(c.time_ms - p.time_ms) FROM LocalCTFObjectiveEvent c "
 		"JOIN LocalCTFObjectiveEvent p ON p.journey_id = c.journey_id AND p.event = 1 "
 		"AND p.time_ms <= c.time_ms WHERE r.journey_id IS NOT NULL AND c.journey_id = r.journey_id "
-		"AND c.event = 4), COALESCE(r.route_priority,0), COALESCE(r.start_kind,0) "
+		"AND c.event = 4), COALESCE(r.route_priority,0), COALESCE(r.start_kind,0), "
+		STRAFETRACK_SQL_IS_ESCAPE("r.") " "
 		"FROM LocalStrafeRoute r "
 		"LEFT JOIN LocalStrafeRouteNode n ON n.route_id = r.id AND n.node_index = r.node_count - 1 "
 		"WHERE lower(r.mapname) = ?1 AND r.node_count >= ?2 AND COALESCE(r.bot, 0) = 0 "
-		"ORDER BY CASE WHEN ?7=1 THEN COALESCE(r.route_priority,0) ELSE 0 END DESC, "
+		/* Escape routes get their own candidate slots, so neither kind crowds out the other. */
+		"AND (NOT " STRAFETRACK_SQL_IS_ESCAPE("r.") " OR r.id IN (SELECT id FROM LocalStrafeRoute "
+		"WHERE lower(mapname) = ?1 AND node_count >= ?2 AND COALESCE(bot, 0) = 0 "
+		"AND " STRAFETRACK_SQL_IS_ESCAPE("") " ORDER BY created DESC, id DESC LIMIT ?8)) "
+		"ORDER BY " STRAFETRACK_SQL_IS_ESCAPE("r.") " DESC, "
+		"CASE WHEN ?7=1 THEN COALESCE(r.route_priority,0) ELSE 0 END DESC, "
 		"r.id IN (SELECT id FROM LocalStrafeRoute "
 		"WHERE lower(mapname) = ?1 AND node_count >= ?2 AND COALESCE(bot, 0) = 0 "
+		"AND NOT " STRAFETRACK_SQL_IS_ESCAPE("") " "
 		"AND (distance BETWEEN ?4 AND ?5 OR node_count BETWEEN 1 AND 2) AND duration_ms > 0 "
 		"ORDER BY CASE WHEN ?7=1 THEN COALESCE(route_priority,0) ELSE 0 END DESC, "
 		"distance / (duration_ms * (duration_ms + 250.0)) DESC LIMIT ?6) DESC, "
@@ -15659,6 +15842,7 @@ static int G_StrafeTrackWriteRouteFile(sqlite3 *db, const char *mapnameIn, qbool
 		sqlite3_bind_double(routes, 5, BOT_SFJ_TRACK_CONNECTOR_DISTANCE);
 		sqlite3_bind_int(routes, 6, STRAFETRACK_EXPORT_CANDIDATES / 4);
 		sqlite3_bind_int(routes, 7, bot_strafetrial.integer == 1);
+		sqlite3_bind_int(routes, 8, STRAFETRACK_ESCAPE_ROUTES_PER_MAP);
 		if (sqlite3_prepare_v2(db, "SELECT n.id FROM LocalStrafeRoute r JOIN LocalStrafeRoute n "
 			"ON n.journey_id = r.journey_id AND n.start_ms > r.start_ms AND lower(n.mapname) = lower(r.mapname) "
 			"AND COALESCE(n.bot, 0) = 0 "
@@ -15678,6 +15862,7 @@ static int G_StrafeTrackWriteRouteFile(sqlite3 *db, const char *mapnameIn, qbool
 			candidateScores[candidates] = (float)sqlite3_column_double(routes, 5);
 			candidatePriority[candidates] = sqlite3_column_int(routes, 21) == 1 ? 1 : 0;
 			candidateEntryKind[candidates] = sqlite3_column_int(routes, 22);
+			candidateEscape[candidates] = sqlite3_column_int(routes, 23) ? 1 : 0;
 			if (bot_strafetrial.integer == 1 && candidatePriority[candidates])
 				candidateScores[candidates] *= 2.0f;
 			candidateObjectiveSuccess[candidates] = sqlite3_column_type(routes, 11) == SQLITE_NULL ?
@@ -15806,7 +15991,8 @@ static int G_StrafeTrackWriteRouteFile(sqlite3 *db, const char *mapnameIn, qbool
 			sortedIds[c] = candidateIds[k];
 			VectorCopy(&candidateStarts[k * 3], &sortedStarts[c * 3]);
 			sortedSpeeds[c] = candidateSpeeds[k];
-			groupCounts[BotSFJ_TrackSpeedGroup(candidateSpeedActive[k], candidateSpeedLevel[k])]++;
+			if (!candidateEscape[k])
+				groupCounts[BotSFJ_TrackSpeedGroup(candidateSpeedActive[k], candidateSpeedLevel[k])]++;
 		}
 		BotSFJ_TrackCoverageQuotas(groupCounts, STRAFETRACK_ROUTES_PER_MAP, groupQuotas);
 		memset(candidatePicked, 0, sizeof(candidatePicked));
@@ -15818,7 +16004,8 @@ static int G_StrafeTrackWriteRouteFile(sqlite3 *db, const char *mapnameIn, qbool
 			{
 				const int k = candidateOrder[c];
 
-				if (BotSFJ_TrackSpeedGroup(candidateSpeedActive[k], candidateSpeedLevel[k]) != group)
+				if (candidateEscape[k] ||
+					BotSFJ_TrackSpeedGroup(candidateSpeedActive[k], candidateSpeedLevel[k]) != group)
 					continue;
 				coverageRoutes[count] = candidateCoverage[k];
 				coverageIndices[count++] = c;
@@ -15828,6 +16015,13 @@ static int G_StrafeTrackWriteRouteFile(sqlite3 *db, const char *mapnameIn, qbool
 				if (coveragePicked[c])
 					candidatePicked[coverageIndices[c]] = 1;
 		}
+		/* Escape routes rank among themselves, in their own budget. */
+		for (c = 0; c < candidates && escapePicked < STRAFETRACK_ESCAPE_ROUTES_PER_MAP; c++)
+			if (candidateEscape[candidateOrder[c]])
+			{
+				candidatePicked[c] = 1;
+				escapePicked++;
+			}
 		for (c = 0; c < candidates; c++)
 		{
 			const int k = candidateOrder[c];
@@ -15844,6 +16038,8 @@ static int G_StrafeTrackWriteRouteFile(sqlite3 *db, const char *mapnameIn, qbool
 				(long long)sortedIds[c], candidateCreated[k]));
 			G_StrafeTrackAppend(&text, va("\troute_priority %i\n", candidatePriority[k]));
 			G_StrafeTrackAppend(&text, va("\tentry_kind %i\n", candidateEntryKind[k]));
+			if (candidateEscape[k])
+				G_StrafeTrackAppend(&text, "\tescape 1\n");
 			G_StrafeTrackAppend(&text, va("\tmax_speed %.1f\n\taverage_speed %.1f\n",
 				candidateMaxSpeeds[k], candidateAverageSpeeds[k]));
 			if (candidateSpeedActive[k] >= 0 && candidateSpeedActive[k] <= 1)
@@ -16034,7 +16230,7 @@ static qboolean G_ExportStrafeTrackTables(sqlite3 *db, const char *effectiveDbPa
 		!G_ExportTrackedTable(db, qtrue, "SELECT id, created, mapname, player, start_x, start_y, start_z, start_speed, "
 		"max_speed, end_speed, node_count, distance, duration_ms, bot, pmove_fixed, pmove_msec, move_style, per_command, "
 		"speed_active, speed_level,session_id,journey_id,objective_success,start_ms,end_ms,editor_session_id,route_priority,"
-		"recording_session_id,start_kind "
+		"recording_session_id,start_kind,escape_route "
 		"FROM LocalStrafeRoute ORDER BY id", "routes", dbDir, pathSep, safePrefix, exportSuffix))
 		ok = qfalse;
 	if ((!partFilter || !Q_stricmp(partFilter, "nodes")) &&
@@ -16200,6 +16396,7 @@ static int G_StrafeTrackSelectResetKeep(sqlite3 *db, const char *mapname,
 		"FROM LocalStrafeRoute r LEFT JOIN LocalStrafeRouteNode n "
 		"ON n.route_id = r.id AND n.node_index = r.node_count - 1 "
 		"WHERE lower(r.mapname) = ? AND COALESCE(r.bot, 0) = 0 "
+		"AND NOT " STRAFETRACK_SQL_IS_ESCAPE("r.") " "
 		"AND (r.node_count > 0 OR COALESCE(r.objective_success, 0) = 1) "
 		"ORDER BY COALESCE(r.objective_success, 0) DESC, "
 		"(r.distance * r.distance / MAX(r.duration_ms, 1)) DESC, r.distance DESC LIMIT ?",
@@ -16359,7 +16556,17 @@ static int G_StrafeTrackSelectResetKeep(sqlite3 *db, const char *mapname,
 				return -1;
 			keepIds[kept++] = g_strafeResetCandidates[c].id;
 		}
-	return kept;
+	/* The newest escape routes survive cleanup in their own budget. */
+	if (sqlite3_prepare_v2(db, "SELECT id FROM LocalStrafeRoute WHERE lower(mapname) = ? "
+		"AND COALESCE(bot, 0) = 0 AND node_count > 0 AND " STRAFETRACK_SQL_IS_ESCAPE("") " "
+		"ORDER BY created DESC, id DESC LIMIT ?", -1, &routes, NULL) != SQLITE_OK)
+		return -1;
+	sqlite3_bind_text(routes, 1, mapname, -1, SQLITE_TRANSIENT);
+	sqlite3_bind_int(routes, 2, STRAFETRACK_ESCAPE_ROUTES_PER_MAP);
+	while ((result = sqlite3_step(routes)) == SQLITE_ROW && kept < keepCapacity)
+		keepIds[kept++] = sqlite3_column_int64(routes, 0);
+	sqlite3_finalize(routes);
+	return result == SQLITE_DONE ? kept : -1;
 }
 
 static int G_StrafeTrackCountMaps(sqlite3 *db)
@@ -16562,7 +16769,8 @@ void Svcmd_DeleteRoute_f(void)
 			origin[i] = ent->client->ps.origin[i];
 	}
 	for (i = 0; i < MAX_CLIENTS; i++)
-		if (g_strafeTrack[i].active || g_strafeTrack[i].pendingSave || g_strafeTrack[i].pendingRouteFinish)
+		if (g_strafeTrack[i].active || g_strafeTrack[i].pendingSave || g_strafeTrack[i].pendingRouteFinish ||
+			g_escapeTrack[i].active || g_escapeTrack[i].pendingSave || g_escapeTrack[i].pendingRouteFinish)
 		{
 			G_RouteEditReply("deleteroute refused: stop recording and wait for all active routes and pending saves to finish, then retry.");
 			return;
@@ -16705,7 +16913,8 @@ void Svcmd_ResetStrafeTrack_f(void)
 		return;
 	}
 	for (i = 0; i < MAX_CLIENTS; i++)
-		if (g_strafeTrack[i].active || g_strafeTrack[i].pendingSave)
+		if (g_strafeTrack[i].active || g_strafeTrack[i].pendingSave || g_strafeTrack[i].pendingRouteFinish ||
+			g_escapeTrack[i].active || g_escapeTrack[i].pendingSave || g_escapeTrack[i].pendingRouteFinish)
 		{
 			trap->Print("resetstrafetrack refused: wait until active routes and pending route inputs finish saving.\n");
 			return;
@@ -16859,7 +17068,7 @@ void Svcmd_ResetStrafeTrack_f(void)
 			trap->Print("resetstrafetrack all preview: remove %i route(s), %i node(s), %i input row(s), %i objective event(s), %i journey(s), and %i session(s). No data was changed.\n",
 				deletedRoutes, deletedNodes, deletedInputs, deletedObjectives, deletedJourneys, deletedSessions);
 		else if (aggressive)
-			trap->Print("resetstrafetrack aggressive preview: keep %i human route(s), at most %i per map; remove %i route(s), %i node(s), and %i input row(s). No data was changed.\n",
+			trap->Print("resetstrafetrack aggressive preview: keep %i human route(s), at most %i per map plus escape routes; remove %i route(s), %i node(s), and %i input row(s). No data was changed.\n",
 				keepCount, STRAFETRACK_AGGRESSIVE_RESET_ROUTES_PER_MAP,
 				deletedRoutes, deletedNodes, deletedInputs);
 		else
@@ -16891,7 +17100,7 @@ void Svcmd_ResetStrafeTrack_f(void)
 			trap->Print("resetstrafetrack all: removed %i route(s), %i node(s), %i input row(s), %i objective event(s), %i journey(s), and %i session(s). Duel tracking, learned data, route outcomes, and hand-authored botroute blocks were preserved.\n",
 				deletedRoutes, deletedNodes, deletedInputs, deletedObjectives, deletedJourneys, deletedSessions);
 		else if (aggressive)
-			trap->Print("resetstrafetrack aggressive: kept %i human route(s), at most %i per map; removed %i route(s), %i node(s), and %i input row(s). Learned data, CTF objective events, route outcomes, and non-recorded botroute blocks were not reset.\n",
+			trap->Print("resetstrafetrack aggressive: kept %i human route(s), at most %i per map plus escape routes; removed %i route(s), %i node(s), and %i input row(s). Learned data, CTF objective events, route outcomes, and non-recorded botroute blocks were not reset.\n",
 				keepCount, STRAFETRACK_AGGRESSIVE_RESET_ROUTES_PER_MAP,
 				deletedRoutes, deletedNodes, deletedInputs);
 		else

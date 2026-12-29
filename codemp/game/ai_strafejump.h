@@ -21,7 +21,10 @@ static inline int BotSFJ_RecordedEntryLaunch(int entryKind, int node,
 #define BOT_SFJ_TRACK_APPROACH_TOUCH 48.0f
 #define BOT_SFJ_TRACK_APPROACH_TIMEOUT_MS 8000
 #define BOT_SFJ_TRACK_RETRY_MS 5000
-#define BOT_SFJ_MAX_TRACK_ROUTES 768
+/* Wallrun escape routes have their own budget so they never displace normal routes. */
+#define BOT_SFJ_MAX_PARENT_ROUTES 768
+#define BOT_SFJ_MAX_ESCAPE_ROUTES 128
+#define BOT_SFJ_MAX_TRACK_ROUTES (BOT_SFJ_MAX_PARENT_ROUTES + BOT_SFJ_MAX_ESCAPE_ROUTES)
 #define BOT_SFJ_ROUTE_FILE_MAX (48 * 1024 * 1024)
 #define BOT_SFJ_TRACK_MAX_NODES 32
 #define BOT_SFJ_ROLL_PAUSE_MAX_MS 1500
@@ -2736,7 +2739,7 @@ static inline void BotSFJ_BackwardAxes(int *forward, int *right)
 /* Legacy fixed slots; new readers allocate only samples actually recorded. */
 #define BOT_SFJ_REPLAY_MAX_SAMPLES 256
 #define BOT_SFJ_REPLAY_ROUTE_SAMPLES 4096
-#define BOT_SFJ_REPLAY_TOTAL_SAMPLES 393216
+#define BOT_SFJ_REPLAY_TOTAL_SAMPLES 458752
 #define BOT_SFJ_REPLAY_MAX_SOURCE_SAMPLES 65536
 #define BOT_SFJ_REPLAY_MAX_WALLRUNS 4
 #define BOT_SFJ_REPLAY_FLAG_GROUNDED 1

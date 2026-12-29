@@ -6300,6 +6300,7 @@ typedef struct
 	int recordedAt;
 	int priority;
 	int entryKind;
+	int escape;	/* recorded as a wallrun escape route */
 	bot_sfj_hop_style_t nodeStyle[BOT_SFJ_TRACK_MAX_NODES];
 	int nodeSpeedActive[BOT_SFJ_TRACK_MAX_NODES];
 	int nodeSpeedLevel[BOT_SFJ_TRACK_MAX_NODES];
@@ -6545,6 +6546,11 @@ static void BotSFJ_ParseTrackRoute(const char **text, const char *path)
 		{
 			if (COM_ParseInt(text, &route.entryKind) || route.entryKind < STRAFE_ROUTE_ENTRY_NORMAL ||
 				route.entryKind > STRAFE_ROUTE_ENTRY_WALLRUN)
+				valid = qfalse;
+		}
+		else if (!Q_stricmp(token, "escape"))
+		{
+			if (COM_ParseInt(text, &route.escape) || route.escape < 0 || route.escape > 1)
 				valid = qfalse;
 		}
 		else if (!Q_stricmp(token, "objective_next"))
