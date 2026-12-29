@@ -102,7 +102,7 @@ BOOST_AUTO_TEST_CASE(throw_picker_skips_duplicate_options_and_learns_survival)
 	botSoakThrow_t t;
 	int i, good = -1;
 
-	for (i = 0; i < BOTSOAK_THROW_OPTIONS; i++)
+	for (i = 0; i < BOTSOAK_THROW_BASE; i++)
 	{
 		const int picked = BotSoak_PickThrow(stats, 0.0f);
 
@@ -114,7 +114,8 @@ BOOST_AUTO_TEST_CASE(throw_picker_skips_duplicate_options_and_learns_survival)
 		stats[picked].n = 20;
 		stats[picked].score = 20 * BotSoak_ThrowScore(500, 0, 0.0f);
 	}
-	stats[good].score = 20 * BotSoak_ThrowScore(4000, 0, 1000.0f);
+	/* best, but below the proven score that would unlock untried refinements */
+	stats[good].score = 20 * BotSoak_ThrowScore(3000, 0, 0.0f);
 	BOOST_CHECK_EQUAL(BotSoak_PickThrow(stats, 0.5f), good);
 }
 
@@ -193,6 +194,88 @@ BOOST_AUTO_TEST_CASE(route_variants_explore_then_need_proof_over_the_recording)
 		ok[i] = 0;
 	ok[0] = 10;
 	BOOST_CHECK_EQUAL(BotSoak_PickVariant(n, ok, 0), 0);
+}
+
+BOOST_AUTO_TEST_CASE(throws_never_walk_and_raise_pitch_only_once_proven)
+{
+	static botSoakThrowStat_t stats[BOTSOAK_THROW_OPTIONS];
+	botSoakThrow_t t;
+	const int walkOption = 1;
+	const int raised = BOTSOAK_THROW_BASE;	/* option 0 with the first pitch step */
+
+	BOOST_CHECK(!BotSoak_ThrowOption(walkOption, &t));
+	BOOST_CHECK(!BotSoak_ThrowEligible(stats, raised));
+	stats[0].n = BOTSOAK_PROVEN_TRIALS;
+	stats[0].score = BOTSOAK_PROVEN_TRIALS * 1.0f;
+	BOOST_CHECK(BotSoak_ThrowEligible(stats, raised));
+	BOOST_CHECK(!BotSoak_ThrowEligible(stats, raised + BOTSOAK_THROW_BASE));
+	BOOST_REQUIRE(BotSoak_ThrowOption(raised, &t));
+	BOOST_CHECK_LT(t.pitch, 0.0f);	/* negative pitch looks up */
+}
+
+BOOST_AUTO_TEST_CASE(run_keys_keep_full_speed_on_diagonals)
+{
+	int forward, right;
+
+	BotSoak_GoalMove(45.0f, 0.0f, 127, &forward, &right);
+	BOOST_CHECK_EQUAL(forward, 127);
+	BOOST_CHECK_EQUAL(right, -127);
+}
+
+BOOST_AUTO_TEST_CASE(kick_footing_changes_halt_and_reverse_and_wait_for_base_results)
+{
+	const int base = OptionFor(BOTSOAK_APPROACH_W, 2, 0);	/* kick 200ms in */
+	const int halt = BOTSOAK_KICK_HALT_BEFORE * BOTSOAK_KICK_BASE + base;
+	const int reverse = BOTSOAK_KICK_REVERSE_BEFORE * BOTSOAK_KICK_BASE + base;
+	const int before = BOTSOAK_PRE_MS + 200 - BOTSOAK_HALT_MS;
+	static botSoakStat_t stats[BOTSOAK_OPTIONS];
+	botSoakInput_t in;
+	int i;
+
+	BotSoak_OptionInput(halt, before, &in);
+	BOOST_CHECK_EQUAL(in.forward, 0);
+	BotSoak_OptionInput(reverse, before, &in);
+	BOOST_CHECK_EQUAL(in.forward, -127);
+	for (i = 0; i < 200; i++)
+		BOOST_REQUIRE_EQUAL(BotSoak_OptionMod(BotSoak_PickKick(stats, 0.0f, i / 200.0f)), BOTSOAK_KICK_PLAIN);
+}
+
+BOOST_AUTO_TEST_CASE(attack_factors_unlock_with_experience)
+{
+	static botSoakStat_t stats[BOTSOAK_ATTACKS];
+	float unit[2 * BOTSOAK_ATK_FACTORS];
+	int level[BOTSOAK_ATK_FACTORS], i;
+
+	for (i = 0; i < 2 * BOTSOAK_ATK_FACTORS; i++)
+		unit[i] = 0.99f;
+	BotSoak_AttackDecode(BotSoak_PickAttack(stats, unit), level);
+	BOOST_CHECK_EQUAL(level[BOTSOAK_ATK_YAW], 0);
+	BOOST_CHECK_EQUAL(level[BOTSOAK_ATK_MOTION], 0);
+	for (i = 0; i < BOTSOAK_ATK_FACTORS; i++)
+		unit[i * 2] = 0.0f;	/* explore */
+	stats[0].n = 100;
+	BotSoak_AttackDecode(BotSoak_PickAttack(stats, unit), level);
+	for (i = 0; i < BOTSOAK_ATK_FACTORS; i++)
+		BOOST_CHECK_EQUAL(level[i], BotSoak_AttackLevels(i) - 1);
+	BOOST_CHECK_EQUAL(BotSoak_AttackEncode(level), BOTSOAK_ATTACKS - 1);
+}
+
+BOOST_AUTO_TEST_CASE(attacker_aim_mirrors_with_the_swing_and_footing_can_reverse)
+{
+	int level[BOTSOAK_ATK_FACTORS] = { 0 };
+	float yawRight, yawLeft, pitch;
+	int code;
+
+	level[BOTSOAK_ATK_YAW] = 1;
+	code = BotSoak_AttackEncode(level);
+	BotSoak_AttackerAim(0, code, 0, &yawRight, &pitch);
+	BotSoak_AttackerAim(1, code, 0, &yawLeft, &pitch);
+	BOOST_CHECK_NE(yawRight, 0.0f);
+	BOOST_CHECK_EQUAL(yawRight, -yawLeft);
+	/* out and back in: footing 11 */
+	BOOST_CHECK_EQUAL(BotSoak_AttackForward(11, 400), 127);
+	BOOST_CHECK_EQUAL(BotSoak_AttackForward(11, 600), -127);
+	BOOST_CHECK_EQUAL(BotSoak_AttackForward(11, 800), 127);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

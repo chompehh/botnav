@@ -1959,6 +1959,7 @@ void G_TrackedPersistShutdown(void);
 // g_bot_soak.c
 void G_BotSoakFrame(void);
 qboolean G_BotSoakOwns(int clientNum);
+qboolean G_BotSoakDuel(int clientNum);
 qboolean G_BotSoakCommand(int clientNum, usercmd_t *cmd, int time);
 void G_BotSoakShutdown(void);
 void G_BotSoakEntryRecord(const vec3_t start, const vec3_t node, int option, int nodes, int ms);

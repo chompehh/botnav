@@ -1439,14 +1439,25 @@ Notes:
 
 Two bots are reset on a marked arena, each runs one scripted footing/kick option (approach `W`,
 `S>W`, `W>S` or still; kick after 0-300 ms or never; strafe left, none or right) from 64-240 u,
-and damage dealt and taken is learned into `botsoak.db`. No private duel is started, so Elo and
-dueltrack data are not touched. **Results are recorded only; live bot combat does not use them yet.**
+and damage dealt and taken is learned into `botsoak.db`. Once a base option has 3 trials, footing
+changes are layered on it: a later or earlier W/S switch, halting or reversing just before the kick,
+halting or retreating after it, or reversing the strafe (`footing_change` column).
+**Results are recorded only; live bot combat does not use them yet.**
+
+**Parallel soaks and isolation.** Each `soakMark` adds an arena, and pairs run on them side by side.
+Throwers run at the same time, and any bots left over are free for the route entry lab, so add
+at least 2 x pairs + throwers + route bots. Lab bots are put in a private duel (a thrower duels
+itself): other players pass through them and cannot hurt them. These duels are never tracked,
+rated or announced. When a player joins, each running pair gets full health and finishes that
+duel as a normal fight; throwers stop, and nothing new starts while the player is there.
 
 | Cvar | Default | Effect |
 |------|---------|--------|
-| `bot_soakprogram` | `0` | Bitmask: `1` route entry, `2` line of sight, `4` throw isolation, `8` flipkick, `16` saber counter. `1` and `2` run alongside the others. Of the rest only one runs: `8`, then `16`, then `4`. |
-| `bot_soak_observe` | `0` | `0` runs only with no humans connected. `1` keeps running with humans, announces progress every 10 s, and pauses if a non-spectator human is within 768 u of the arena (1536 u of the throwing bot). |
-| `bot_soak_trials` | `0` | Trials per map load; `0` is unlimited. |
+| `bot_soakprogram` | `0` | Bitmask: `1` route entry, `2` line of sight, `4` throw isolation, `8` flipkick, `16` saber. All can be combined; with `8` and `16` both set, pairs alternate. |
+| `bot_soak_pairs` | `0` | Arena pairs (up to 8). `0` is one per mark; more than the marks share them. |
+| `bot_soak_throwers` | `1` | Throw isolation bots (up to 4) when bit `4` is set. |
+| `bot_soak_observe` | `0` | `0`: any connected human, even spectating or joining, counts as a player and ends the labs. `1`: spectators may watch (progress announced every 10 s); only a human on a team counts. |
+| `bot_soak_trials` | `0` | Trials per map load, counted separately for the arenas and for throws; `0` is unlimited. |
 
 ### Route entry lab (`bot_soakprogram 1`)
 
@@ -1472,31 +1483,47 @@ Passive, so it runs during real play. For duel partners and bots' current enemie
 128 u cell and compass direction where the opponent dropped out of sight, and whether sight came
 back within 5 s. `exportSoak` writes `botsoak_los.csv`. Results are recorded only.
 
-### Saber counter lab (`bot_soakprogram 16`)
+### Saber lab (`bot_soakprogram 16`)
 
-Uses the `soakMark` arena and two bots, with padded health so nobody dies. One swings (left, right
-or a forward diagonal; no vertical or jump attack) from 48-180 u in a blue, yellow or red stance.
-The other counters, evades back or sideways, or evades then counters, after 0-350 ms. `exportSoak`
-writes `botsoak_saber.csv`. Results are recorded only.
+Uses the `soakMark` arenas, with padded health so nobody dies. One bot swings (left, right or a
+forward diagonal; no vertical or jump attack) from 48-180 u in a blue, yellow or red stance. The
+other counters, evades back or sideways, or evades then counters, after 0-350 ms. `exportSoak`
+writes `botsoak_saber.csv` (the reply, scored for the defender).
+
+The attacker also varies, scored for the attacker in `botsoak_saber_attack.csv`. Factors unlock as
+a distance/swing/stance context gains trials:
+
+| Column | Values (0 = plain) | Unlocks at |
+|--------|--------------------|------------|
+| `footing` | 0 step in, 1 advance, 2-4 retreat 100/300/500 ms after the swing starts, 5-7 back then in (switch at 300/200/100 ms), 8 retreat, 9 halt before the swing, 10 halt after, 11 reverse out and back, 12 feint, 13 stand | 0 |
+| `strafe` | 0 none, 1 toward the swing key, 2 away, 3 reverse mid-swing | 12 |
+| `aim_yaw` | 0, +20, -20, +45, -45 degrees (mirrored for left swings) | 12 |
+| `motion` | 0 still, 1-2 sweep in/out (35 degrees), 3-5 wiggle 8/20/40 degrees at 100/150/200 ms | 36 |
+| `aim_pitch` | 0, -12 (up), +12 degrees | 72 |
+
+Factors are learned independently, so combinations are explored without trying all 5040 per context.
 
 ### Throw isolation lab (`bot_soakprogram 4`)
 
-One saber bot with Saber Throw 2 or higher is placed on a path it can travel without jumping: the
-landings of a recorded strafe route, or a chain of waypoints. It holds a throw while running or
-walking the path (turning back at the end), with movement keys converted to whatever yaw the view is at. Each trial picks a
-view pattern (`hold` a line, `flip` 180 degrees, `sweep` either side, `triangle` of far points,
-`circle`), hold time (80-400 ms), offset from the path line (0-50 degrees) and yaw speed, keyed by
-corridor width (under 192 u, under 448 u, wider). Score is mostly how long the saber stayed out
-(4 s is full marks) plus how fast the bot kept moving. No `soakMark` is needed. `exportSoak` also
+Saber bots with Saber Throw 2 or higher are placed on paths they can travel without jumping: the
+landings of a recorded strafe route, or a chain of waypoints. Each holds a throw while running
+the path (turning back at the end; never walking), with movement keys converted to whatever yaw
+the view is at. Each trial picks a view pattern (`hold` a line, `flip` 180 degrees, `sweep` either
+side, `triangle` of far points, `circle`), hold time (80-400 ms), offset from the path line
+(0-50 degrees) and yaw speed, keyed by corridor width (under 192 u, under 448 u, wider). Once an
+option averages 0.75 over 3 trials, it is retried with halting or reversing footing and with the
+view raised 5 degrees, then 10 after 5 succeeds. Score is mostly how long the saber stayed out
+(4 s is full marks) plus how fast the bot kept moving. No `soakMark` is needed. `exportSoak`
 writes `botsoak_throw.csv`. Results are recorded only.
 
 ### Flipkick lab (`bot_soakprogram 8`)
 
-Needs a non-team gametype, `g_flipKick` above `0`, and two living saber bots that are not dueling and
-have Force Jump 2 or higher. Server console / rcon commands:
+Needs a non-team gametype, `g_flipKick` above `0`, and living saber bots with Force Jump 2 or
+higher. Server console / rcon commands:
 
-- `soakMark [clientNum | x y z | clear]` — set this map's arena (default: the first connected
-  human's position). It is rejected unless floor within 256 u is flat, open and hazard free.
+- `soakMark [clientNum | x y z | list | clear]` — add an arena for this map (default: the first
+  connected human's position; up to 8). It is rejected unless floor within 256 u is flat, open and
+  hazard free. `clear` removes all of this map's arenas.
 - `exportSoak` — write `botsoak_flipkick.csv` (one row per tried distance bin and option).
 
 Use `bot_soak_observe 1` while first checking it, then `0` for unattended running.

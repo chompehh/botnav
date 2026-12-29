@@ -4516,7 +4516,8 @@ void ClientThink_real( gentity_t *ent ) {
 		}
 	}
 
-	if (ent->client->ps.duelInProgress) //_coop uses duelinprogress but we dont want it to do any of this stuff
+	/* soak lab duels are run by g_bot_soak.c: no prints, records or ratings */
+	if (ent->client->ps.duelInProgress && !G_BotSoakDuel(ent->s.number)) //_coop uses duelinprogress but we dont want it to do any of this stuff
 	{
 		gentity_t *duelAgainst = &g_entities[ent->client->ps.duelIndex];
 

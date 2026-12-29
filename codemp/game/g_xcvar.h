@@ -421,6 +421,8 @@ XCVAR_DEF( bot_soakmode, "0", NULL, CVAR_ARCHIVE, qtrue )
 XCVAR_DEF( bot_soakprogram, "0", NULL, CVAR_ARCHIVE, qtrue )
 XCVAR_DEF( bot_soak_observe, "0", NULL, CVAR_ARCHIVE, qtrue )
 XCVAR_DEF( bot_soak_trials, "0", NULL, CVAR_ARCHIVE, qtrue )
+XCVAR_DEF( bot_soak_pairs, "0", NULL, CVAR_ARCHIVE, qtrue )
+XCVAR_DEF( bot_soak_throwers, "1", NULL, CVAR_ARCHIVE, qtrue )
 XCVAR_DEF( bot_hunt_interval, "3000", NULL, CVAR_ARCHIVE, qtrue )
 XCVAR_DEF( bot_strafetrack_bots, "0", NULL, CVAR_ARCHIVE, qtrue )
 // 1 keeps current saber hit checks; higher values sample saber arcs more finely.

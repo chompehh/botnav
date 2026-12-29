@@ -5745,7 +5745,8 @@ static qboolean G_BotLearnDuelActive(void)
 {
 	int i;
 	for (i = 0; i < MAX_CLIENTS; i++)
-		if (g_trackedDuels[i].active || (g_entities[i].client && g_entities[i].client->ps.duelInProgress))
+		if (g_trackedDuels[i].active || (g_entities[i].client && g_entities[i].client->ps.duelInProgress &&
+			!G_BotSoakDuel(i)))
 			return qtrue;
 	return qfalse;
 }

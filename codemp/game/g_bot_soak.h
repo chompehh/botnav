@@ -22,18 +22,26 @@ unit tested; the runner lives in g_bot_soak.c.
 #define BOTSOAK_SABER_OPTIONS		((3 * BOTSOAK_SABER_SWINGS + 2) * BOTSOAK_SABER_DELAYS)
 #define BOTSOAK_SABER_STYLES		4
 #define BOTSOAK_SABER_CTX			(BOTSOAK_DIST_BINS * BOTSOAK_SABER_SWINGS * BOTSOAK_SABER_STYLES)
-#define BOTSOAK_SABER_ATTACK_MS		100	/* when the attacker swings */
+#define BOTSOAK_SABER_ATTACK_MS		400	/* when the attacker swings */
 #define BOTSOAK_SABER_PRESS_MS		100
 #define BOTSOAK_SABER_EVADE_MS		300
-#define BOTSOAK_SABER_TRIAL_MS		1600
+#define BOTSOAK_SABER_SWING_MS		500	/* wiggle and sweep while the blade is out */
+#define BOTSOAK_SABER_TRIAL_MS		1800
 
 #define BOTSOAK_THROW_PATTERNS		5
 #define BOTSOAK_THROW_HOLDS			4
 #define BOTSOAK_THROW_OFFSETS		3
 #define BOTSOAK_THROW_TURNS			3
-#define BOTSOAK_THROW_GAITS			2
-#define BOTSOAK_THROW_OPTIONS		(BOTSOAK_THROW_PATTERNS * BOTSOAK_THROW_HOLDS * \
+#define BOTSOAK_THROW_GAITS			2	/* the walk gait is retired but keeps its stored indices */
+#define BOTSOAK_THROW_BASE			(BOTSOAK_THROW_PATTERNS * BOTSOAK_THROW_HOLDS * \
 									BOTSOAK_THROW_OFFSETS * BOTSOAK_THROW_TURNS * BOTSOAK_THROW_GAITS)
+#define BOTSOAK_THROW_PITCHES		3	/* level, then slightly raised */
+#define BOTSOAK_THROW_FOOTINGS		3	/* steady, halting, reversing */
+#define BOTSOAK_THROW_OPTIONS		(BOTSOAK_THROW_BASE * BOTSOAK_THROW_PITCHES * BOTSOAK_THROW_FOOTINGS)
+#define BOTSOAK_PROVEN_TRIALS		3
+#define BOTSOAK_PROVEN_SCORE		0.75f	/* mean throw score before refining an option */
+#define BOTSOAK_PULSE_PERIOD_MS		1200	/* throw footing halts or reverses once per period */
+#define BOTSOAK_PULSE_MS			250
 #define BOTSOAK_THROW_WIDTHS		3
 #define BOTSOAK_THROW_TARGET_MS		4000	/* saber alive time that earns full marks */
 
@@ -41,12 +49,27 @@ unit tested; the runner lives in g_bot_soak.c.
 #define BOTSOAK_APPROACHES			4
 #define BOTSOAK_DELAYS				5
 #define BOTSOAK_LATERALS			3
-#define BOTSOAK_OPTIONS				(BOTSOAK_APPROACHES * BOTSOAK_DELAYS * BOTSOAK_LATERALS)
+#define BOTSOAK_KICK_BASE			(BOTSOAK_APPROACHES * BOTSOAK_DELAYS * BOTSOAK_LATERALS)
+#define BOTSOAK_KICK_MODS			9	/* one footing change on top of a base option */
+#define BOTSOAK_OPTIONS				(BOTSOAK_KICK_BASE * BOTSOAK_KICK_MODS)
 
 #define BOTSOAK_PRE_MS				200	/* approach footing before a W/S switch */
 #define BOTSOAK_DELAY_STEP_MS		100
 #define BOTSOAK_KICK_WINDOW_MS		300
 #define BOTSOAK_TRIAL_MS			1000
+#define BOTSOAK_HALT_MS				100	/* footing released or reversed just before a kick */
+
+typedef enum {
+	BOTSOAK_KICK_PLAIN,
+	BOTSOAK_KICK_SWITCH_100,
+	BOTSOAK_KICK_SWITCH_300,
+	BOTSOAK_KICK_SWITCH_450,
+	BOTSOAK_KICK_HALT_BEFORE,
+	BOTSOAK_KICK_REVERSE_BEFORE,
+	BOTSOAK_KICK_RETREAT_AFTER,
+	BOTSOAK_KICK_HALT_AFTER,
+	BOTSOAK_KICK_STRAFE_REVERSE
+} botSoakKickMod_t;
 
 typedef enum {
 	BOTSOAK_APPROACH_W,
@@ -87,9 +110,14 @@ static inline float BotSoak_BinDistance(int bin, float unit)
 	return lo[bin] + (hi[bin] - lo[bin]) * unit;
 }
 
+static inline int BotSoak_OptionMod(int option)
+{
+	return option / BOTSOAK_KICK_BASE;
+}
+
 static inline int BotSoak_OptionApproach(int option)
 {
-	return option / (BOTSOAK_DELAYS * BOTSOAK_LATERALS);
+	return (option % BOTSOAK_KICK_BASE) / (BOTSOAK_DELAYS * BOTSOAK_LATERALS);
 }
 
 /* Milliseconds after the approach phase at which to kick, or -1 to never kick. */
@@ -108,14 +136,47 @@ static inline int BotSoak_OptionLateral(int option)
 	return index == 2 ? -1 : index;
 }
 
+/* W/S approaches switch footing here. */
+static inline int BotSoak_OptionSwitchMs(int option)
+{
+	switch (BotSoak_OptionMod(option))
+	{
+	case BOTSOAK_KICK_SWITCH_100:
+		return 100;
+	case BOTSOAK_KICK_SWITCH_300:
+		return 300;
+	case BOTSOAK_KICK_SWITCH_450:
+		return 450;
+	default:
+		return BOTSOAK_PRE_MS;
+	}
+}
+
+/* Returns 0 for modifiers that would only repeat the base option. */
+static inline int BotSoak_KickValid(int option)
+{
+	const int approach = BotSoak_OptionApproach(option);
+	const int mod = BotSoak_OptionMod(option);
+
+	if (mod >= BOTSOAK_KICK_SWITCH_100 && mod <= BOTSOAK_KICK_SWITCH_450)
+		return approach == BOTSOAK_APPROACH_S_THEN_W || approach == BOTSOAK_APPROACH_W_THEN_S;
+	if (mod == BOTSOAK_KICK_STRAFE_REVERSE)
+		return BotSoak_OptionLateral(option) != 0;
+	return mod == BOTSOAK_KICK_PLAIN || BotSoak_OptionKickDelay(option) >= 0;
+}
+
 static inline void BotSoak_OptionInput(int option, int elapsed, botSoakInput_t *out)
 {
 	const int approach = BotSoak_OptionApproach(option);
 	const int delay = BotSoak_OptionKickDelay(option);
-	const int late = elapsed >= BOTSOAK_PRE_MS;
+	const int mod = BotSoak_OptionMod(option);
+	const int late = elapsed >= BotSoak_OptionSwitchMs(option);
+	const int kickAt = BOTSOAK_PRE_MS + delay;
 
 	out->right = BotSoak_OptionLateral(option) * 127;
 	out->kicking = 0;
+	if (mod == BOTSOAK_KICK_STRAFE_REVERSE && elapsed >= BOTSOAK_PRE_MS)
+		out->right = -out->right;
 	switch (approach)
 	{
 	case BOTSOAK_APPROACH_W:
@@ -131,23 +192,42 @@ static inline void BotSoak_OptionInput(int option, int elapsed, botSoakInput_t *
 		out->forward = 0;
 		break;
 	}
-	if (delay >= 0 && elapsed >= BOTSOAK_PRE_MS + delay &&
-		elapsed < BOTSOAK_PRE_MS + delay + BOTSOAK_KICK_WINDOW_MS)
+	if (delay < 0)
+		return;
+	if (elapsed >= kickAt && elapsed < kickAt + BOTSOAK_KICK_WINDOW_MS)
 	{	/* a front flipkick needs forward held and no strafe */
 		out->forward = 127;
 		out->right = 0;
 		out->kicking = 1;
 	}
+	else if (elapsed >= kickAt - BOTSOAK_HALT_MS && elapsed < kickAt)
+	{
+		if (mod == BOTSOAK_KICK_HALT_BEFORE)
+			out->forward = out->right = 0;
+		else if (mod == BOTSOAK_KICK_REVERSE_BEFORE)
+			out->forward = -127;
+	}
+	else if (elapsed >= kickAt + BOTSOAK_KICK_WINDOW_MS)
+	{
+		if (mod == BOTSOAK_KICK_RETREAT_AFTER)
+			out->forward = -127;
+		else if (mod == BOTSOAK_KICK_HALT_AFTER)
+			out->forward = out->right = 0;
+	}
 }
 
-/* UCB1 over win=1, draw=0.5, loss=0. Untried options go first, chosen by unit. */
-static inline int BotSoak_PickOption(const botSoakStat_t *stats, int count, float unit)
+/* UCB1 over win=1, draw=0.5, loss=0. Untried options go first, chosen by unit.
+eligible may be NULL. */
+static inline int BotSoak_PickEligible(const botSoakStat_t *stats, int count,
+	const unsigned char *eligible, float unit)
 {
 	int i, untried = 0, total = 0, best = 0;
 	float bestScore = -1.0f;
 
 	for (i = 0; i < count; i++)
 	{
+		if (eligible && !eligible[i])
+			continue;
 		if (!stats[i].n)
 			untried++;
 		total += stats[i].n;
@@ -159,11 +239,14 @@ static inline int BotSoak_PickOption(const botSoakStat_t *stats, int count, floa
 		if (skip >= untried)
 			skip = untried - 1;
 		for (i = 0; i < count; i++)
-			if (!stats[i].n && !skip--)
+			if ((!eligible || eligible[i]) && !stats[i].n && !skip--)
 				return i;
 	}
 	for (i = 0; i < count; i++)
 	{
+		if (eligible && !eligible[i])
+			continue;
+		{
 		const float n = (float)stats[i].n;
 		const float mean = (stats[i].wins + 0.5f * (stats[i].n - stats[i].wins - stats[i].losses)) / n;
 		const float score = mean + 0.5f * sqrtf(logf((float)total) / n);
@@ -173,8 +256,43 @@ static inline int BotSoak_PickOption(const botSoakStat_t *stats, int count, floa
 			bestScore = score;
 			best = i;
 		}
+		}
 	}
 	return best;
+}
+
+static inline int BotSoak_PickOption(const botSoakStat_t *stats, int count, float unit)
+{
+	return BotSoak_PickEligible(stats, count, NULL, unit);
+}
+
+/*
+ * Kick options: base options first; a footing change opens once its base has
+ * enough trials. unit picks among untried ones; explore (in [0, 1]) below 0.2
+ * takes any eligible option so the opponent keeps moving.
+ */
+static inline int BotSoak_PickKick(const botSoakStat_t *stats, float explore, float unit)
+{
+	unsigned char eligible[BOTSOAK_OPTIONS];
+	int i, count = 0;
+
+	for (i = 0; i < BOTSOAK_OPTIONS; i++)
+	{
+		eligible[i] = BotSoak_KickValid(i) && (!BotSoak_OptionMod(i) ||
+			stats[i % BOTSOAK_KICK_BASE].n >= BOTSOAK_PROVEN_TRIALS);
+		count += eligible[i];
+	}
+	if (explore < 0.2f)
+	{
+		int skip = (int)(unit * count);
+
+		if (skip >= count)
+			skip = count - 1;
+		for (i = 0; i < BOTSOAK_OPTIONS; i++)
+			if (eligible[i] && !skip--)
+				return i;
+	}
+	return BotSoak_PickEligible(stats, BOTSOAK_OPTIONS, eligible, unit);
 }
 
 static inline void BotSoak_Record(botSoakStat_t *stat, int dealt, int taken)
@@ -202,6 +320,8 @@ typedef struct {
 	float offset;	/* degrees off the path axis */
 	float turnRate;	/* view degrees per second */
 	int walk;
+	float pitch;	/* negative aims up */
+	int footing;	/* 0 steady, 1 halting, 2 reversing */
 } botSoakThrow_t;
 
 typedef struct {
@@ -218,17 +338,26 @@ static inline int BotSoak_ThrowOption(int option, botSoakThrow_t *out)
 	static const int holds[BOTSOAK_THROW_HOLDS] = { 80, 130, 250, 400 };
 	static const float offsets[BOTSOAK_THROW_OFFSETS] = { 0.0f, 25.0f, 50.0f };
 	static const float turns[BOTSOAK_THROW_TURNS] = { 360.0f, 900.0f, 3600.0f };
-	const int gait = option % BOTSOAK_THROW_GAITS;
-	const int turn = (option /= BOTSOAK_THROW_GAITS) % BOTSOAK_THROW_TURNS;
-	const int offset = (option /= BOTSOAK_THROW_TURNS) % BOTSOAK_THROW_OFFSETS;
-	const int hold = (option /= BOTSOAK_THROW_OFFSETS) % BOTSOAK_THROW_HOLDS;
-	const int pattern = option / BOTSOAK_THROW_HOLDS;
+	static const float pitches[BOTSOAK_THROW_PITCHES] = { 0.0f, -5.0f, -10.0f };
+	const int variant = option / BOTSOAK_THROW_BASE;
+	const int base = option % BOTSOAK_THROW_BASE;
+	int gait, turn, offset, hold, pattern;
 
+	option = base;
+	gait = option % BOTSOAK_THROW_GAITS;
+	turn = (option /= BOTSOAK_THROW_GAITS) % BOTSOAK_THROW_TURNS;
+	offset = (option /= BOTSOAK_THROW_TURNS) % BOTSOAK_THROW_OFFSETS;
+	hold = (option /= BOTSOAK_THROW_OFFSETS) % BOTSOAK_THROW_HOLDS;
+	pattern = option / BOTSOAK_THROW_HOLDS;
+	out->pitch = pitches[variant % BOTSOAK_THROW_PITCHES];
+	out->footing = variant / BOTSOAK_THROW_PITCHES;
 	out->pattern = pattern;
 	out->holdMs = holds[hold];
 	out->offset = offsets[offset];
 	out->turnRate = turns[turn];
 	out->walk = gait;
+	if (gait)	/* bots always run in combat */
+		return 0;
 	switch (pattern)
 	{
 	case BOTSOAK_THROW_HOLD:
@@ -264,6 +393,14 @@ static inline float BotSoak_ThrowAimYaw(const botSoakThrow_t *t, int elapsed, fl
 	}
 }
 
+/* Direction along the path: 1 run on, 0 halt, -1 back off. */
+static inline int BotSoak_ThrowStep(const botSoakThrow_t *t, int elapsed)
+{
+	if (!t->footing || elapsed % BOTSOAK_PULSE_PERIOD_MS < BOTSOAK_PULSE_PERIOD_MS - BOTSOAK_PULSE_MS)
+		return 1;
+	return t->footing == 1 ? 0 : -1;
+}
+
 /* Shortest way from current toward target, by at most step degrees. */
 static inline float BotSoak_TurnToward(float current, float target, float step)
 {
@@ -280,13 +417,17 @@ static inline float BotSoak_TurnToward(float current, float target, float step)
 	return current + delta;
 }
 
-/* Movement keys that carry the body along goalYaw while the view faces viewYaw. */
+/* Movement keys that carry the body along goalYaw while the view faces viewYaw. The larger
+key is always speed, as pmove scales velocity by it and diagonals would otherwise jog. */
 static inline void BotSoak_GoalMove(float goalYaw, float viewYaw, int speed, int *forward, int *right)
 {
 	const float diff = (goalYaw - viewYaw) * (3.14159265f / 180.0f);
 
-	*forward = (int)floorf(cosf(diff) * speed + 0.5f);
-	*right = (int)floorf(-sinf(diff) * speed + 0.5f);
+	const float c = cosf(diff), s = -sinf(diff);
+	const float scale = speed / (fabsf(c) > fabsf(s) ? fabsf(c) : fabsf(s));
+
+	*forward = (int)floorf(c * scale + 0.5f);
+	*right = (int)floorf(s * scale + 0.5f);
 }
 
 static inline int BotSoak_WidthBin(float width)
@@ -311,16 +452,34 @@ static inline float BotSoak_ThrowScore(int aliveMs, int completed, float progres
 	return 0.75f * alive + 0.25f * travel;
 }
 
+static inline int BotSoak_ThrowProven(const botSoakThrowStat_t *stat)
+{
+	return stat->n >= BOTSOAK_PROVEN_TRIALS && stat->score >= BOTSOAK_PROVEN_SCORE * stat->n;
+}
+
+/* Raised pitch and pulsed footing are only tried once the level, steady route works;
+each pitch step needs the one below it proven. */
+static inline int BotSoak_ThrowEligible(const botSoakThrowStat_t *stats, int option)
+{
+	botSoakThrow_t t;
+	const int pitch = (option / BOTSOAK_THROW_BASE) % BOTSOAK_THROW_PITCHES;
+
+	if (!BotSoak_ThrowOption(option, &t))
+		return 0;
+	if (pitch && !BotSoak_ThrowProven(&stats[option - BOTSOAK_THROW_BASE]))
+		return 0;
+	return !t.footing || BotSoak_ThrowProven(&stats[option % BOTSOAK_THROW_BASE]);
+}
+
 /* UCB1 over the trial scores; untried options first, chosen by unit. */
 static inline int BotSoak_PickThrow(const botSoakThrowStat_t *stats, float unit)
 {
-	botSoakThrow_t t;
 	int i, untried = 0, total = 0, best = 0;
 	float bestScore = -1.0f;
 
 	for (i = 0; i < BOTSOAK_THROW_OPTIONS; i++)
 	{
-		if (!BotSoak_ThrowOption(i, &t))
+		if (!BotSoak_ThrowEligible(stats, i))
 			continue;
 		if (!stats[i].n)
 			untried++;
@@ -333,14 +492,14 @@ static inline int BotSoak_PickThrow(const botSoakThrowStat_t *stats, float unit)
 		if (skip >= untried)
 			skip = untried - 1;
 		for (i = 0; i < BOTSOAK_THROW_OPTIONS; i++)
-			if (BotSoak_ThrowOption(i, &t) && !stats[i].n && !skip--)
+			if (!stats[i].n && BotSoak_ThrowEligible(stats, i) && !skip--)
 				return i;
 	}
 	for (i = 0; i < BOTSOAK_THROW_OPTIONS; i++)
 	{
 		float score;
 
-		if (!BotSoak_ThrowOption(i, &t))
+		if (!BotSoak_ThrowEligible(stats, i))
 			continue;
 		score = stats[i].score / stats[i].n + 0.25f * sqrtf(logf((float)total) / stats[i].n);
 		if (score > bestScore)
@@ -433,16 +592,182 @@ static inline void BotSoak_SwingKeys(int swing, botSoakSaberInput_t *out)
 	out->forward = (swing & 2) ? 127 : 0;
 }
 
-static inline void BotSoak_AttackerInput(int swing, int elapsed, botSoakSaberInput_t *out)
+/*
+ * The attacker varies five factors, learned one marginal at a time so combinations
+ * emerge without an exhaustive grid. Level 0 of each is the plain step-in swing.
+ */
+typedef enum {
+	BOTSOAK_ATK_FOOTING,	/* advance, retreat, halt and reversal timing */
+	BOTSOAK_ATK_STRAFE,		/* approach strafe: none, toward the swing, away, reversing */
+	BOTSOAK_ATK_YAW,		/* aim offset, positive leads into the swing */
+	BOTSOAK_ATK_MOTION,		/* static, sweeps and wiggles of rising intensity */
+	BOTSOAK_ATK_PITCH,
+	BOTSOAK_ATK_FACTORS
+} botSoakAttackFactor_t;
+
+#define BOTSOAK_ATK_FOOTINGS		14
+#define BOTSOAK_ATK_STRAFES			4
+#define BOTSOAK_ATK_YAWS			5
+#define BOTSOAK_ATK_MOTIONS			6
+#define BOTSOAK_ATK_PITCHES			3
+#define BOTSOAK_ATK_MAX_LEVELS		BOTSOAK_ATK_FOOTINGS
+#define BOTSOAK_ATTACKS				(BOTSOAK_ATK_FOOTINGS * BOTSOAK_ATK_STRAFES * \
+									BOTSOAK_ATK_YAWS * BOTSOAK_ATK_MOTIONS * BOTSOAK_ATK_PITCHES)
+
+static inline int BotSoak_AttackLevels(int factor)
 {
-	out->forward = out->right = out->attack = 0;
-	if (elapsed < BOTSOAK_SABER_ATTACK_MS)
-		out->forward = 127;
-	else if (elapsed < BOTSOAK_SABER_ATTACK_MS + BOTSOAK_SABER_PRESS_MS)
+	static const int levels[BOTSOAK_ATK_FACTORS] = { BOTSOAK_ATK_FOOTINGS, BOTSOAK_ATK_STRAFES,
+		BOTSOAK_ATK_YAWS, BOTSOAK_ATK_MOTIONS, BOTSOAK_ATK_PITCHES };
+
+	return levels[factor];
+}
+
+/* Trials in a context before a factor is varied: footing first, then aim and wiggle. */
+static inline int BotSoak_AttackUnlock(int factor)
+{
+	static const int trials[BOTSOAK_ATK_FACTORS] = { 0, 12, 12, 36, 72 };
+
+	return trials[factor];
+}
+
+static inline void BotSoak_AttackDecode(int code, int level[BOTSOAK_ATK_FACTORS])
+{
+	int f;
+
+	for (f = 0; f < BOTSOAK_ATK_FACTORS; f++)
 	{
+		level[f] = code % BotSoak_AttackLevels(f);
+		code /= BotSoak_AttackLevels(f);
+	}
+}
+
+static inline int BotSoak_AttackEncode(const int level[BOTSOAK_ATK_FACTORS])
+{
+	int f, code = 0;
+
+	for (f = BOTSOAK_ATK_FACTORS - 1; f >= 0; f--)
+		code = code * BotSoak_AttackLevels(f) + level[f];
+	return code;
+}
+
+/* unit holds two values in [0, 1] per factor; a first value below 0.2 explores. */
+static inline int BotSoak_PickAttack(const botSoakStat_t *stats, const float *unit)
+{
+	botSoakStat_t marginal[BOTSOAK_ATK_FACTORS][BOTSOAK_ATK_MAX_LEVELS];
+	int level[BOTSOAK_ATK_FACTORS], code, f, total = 0;
+
+	for (f = 0; f < BOTSOAK_ATK_FACTORS; f++)
+		for (code = 0; code < BOTSOAK_ATK_MAX_LEVELS; code++)
+		{
+			botSoakStat_t empty = { 0, 0, 0, 0, 0 };
+
+			marginal[f][code] = empty;
+		}
+	for (code = 0; code < BOTSOAK_ATTACKS; code++)
+	{
+		if (!stats[code].n)
+			continue;
+		total += stats[code].n;
+		BotSoak_AttackDecode(code, level);
+		for (f = 0; f < BOTSOAK_ATK_FACTORS; f++)
+		{
+			marginal[f][level[f]].n += stats[code].n;
+			marginal[f][level[f]].wins += stats[code].wins;
+			marginal[f][level[f]].losses += stats[code].losses;
+		}
+	}
+	for (f = 0; f < BOTSOAK_ATK_FACTORS; f++)
+	{
+		const int count = BotSoak_AttackLevels(f);
+
+		if (total < BotSoak_AttackUnlock(f))
+			level[f] = 0;
+		else if (unit[2 * f] < 0.2f)
+		{
+			level[f] = (int)(unit[2 * f + 1] * count);
+			if (level[f] >= count)
+				level[f] = count - 1;
+		}
+		else
+			level[f] = BotSoak_PickOption(marginal[f], count, unit[2 * f + 1]);
+	}
+	return BotSoak_AttackEncode(level);
+}
+
+/* Forward keys over time: f[0] until t[0], f[1] until t[1], f[2] until t[2], then f[3]. */
+static inline int BotSoak_AttackForward(int footing, int elapsed)
+{
+	static const struct { int f[4]; int t[3]; } table[BOTSOAK_ATK_FOOTINGS] = {
+		{ { 0, 127, 0, 0 }, { 300, 500, 500 } },			/* step in */
+		{ { 127, 127, 127, 127 }, { 0, 0, 0 } },			/* advance throughout */
+		{ { 127, -127, -127, -127 }, { 500, 0, 0 } },		/* retreat after the swing */
+		{ { 127, -127, -127, -127 }, { 700, 0, 0 } },		/* ...200ms later */
+		{ { 127, -127, -127, -127 }, { 900, 0, 0 } },		/* ...400ms later */
+		{ { -127, 127, 127, 127 }, { 300, 0, 0 } },		/* back, then in */
+		{ { -127, 127, 127, 127 }, { 200, 0, 0 } },
+		{ { -127, 127, 127, 127 }, { 100, 0, 0 } },
+		{ { -127, -127, -127, -127 }, { 0, 0, 0 } },		/* retreat throughout */
+		{ { 127, 0, 127, 127 }, { 200, 300, 0 } },		/* halt before the swing */
+		{ { 127, 0, 127, 127 }, { 600, 800, 0 } },		/* halt after it */
+		{ { 127, -127, 127, 127 }, { 500, 700, 0 } },		/* reverse out and back in */
+		{ { 127, -127, 127, 127 }, { 200, 300, 0 } },		/* feint */
+		{ { 0, 0, 0, 0 }, { 0, 0, 0 } }					/* stand */
+	};
+	int i = 0;
+
+	if (footing < 0 || footing >= BOTSOAK_ATK_FOOTINGS)
+		footing = 0;
+	while (i < 3 && elapsed >= table[footing].t[i])
+		i++;
+	return table[footing].f[i];
+}
+
+static inline void BotSoak_AttackerInput(int swing, int code, int elapsed, botSoakSaberInput_t *out)
+{
+	int level[BOTSOAK_ATK_FACTORS], side, after;
+
+	BotSoak_AttackDecode(code, level);
+	out->forward = out->right = out->attack = 0;
+	if (elapsed >= BOTSOAK_SABER_ATTACK_MS && elapsed < BOTSOAK_SABER_ATTACK_MS + BOTSOAK_SABER_PRESS_MS)
+	{	/* the swing keys decide which attack comes out */
 		BotSoak_SwingKeys(swing, out);
 		out->attack = 1;
+		return;
 	}
+	out->forward = BotSoak_AttackForward(level[BOTSOAK_ATK_FOOTING], elapsed);
+	side = (swing & 1) ? -127 : 127;
+	after = elapsed >= BOTSOAK_SABER_ATTACK_MS;
+	if (level[BOTSOAK_ATK_STRAFE] == 1 && !after)
+		out->right = side;
+	else if (level[BOTSOAK_ATK_STRAFE] == 2 && !after)
+		out->right = -side;
+	else if (level[BOTSOAK_ATK_STRAFE] == 3)
+		out->right = after ? -side : side;
+}
+
+/* Degrees added to facing the opponent. */
+static inline void BotSoak_AttackerAim(int swing, int code, int elapsed, float *yaw, float *pitch)
+{
+	static const float offsets[BOTSOAK_ATK_YAWS] = { 0.0f, 20.0f, -20.0f, 45.0f, -45.0f };
+	static const float pitches[BOTSOAK_ATK_PITCHES] = { 0.0f, -12.0f, 12.0f };
+	static const float amplitude[BOTSOAK_ATK_MOTIONS] = { 0.0f, 35.0f, -35.0f, 8.0f, 20.0f, 40.0f };
+	static const float period[BOTSOAK_ATK_MOTIONS] = { 0.0f, 0.0f, 0.0f, 100.0f, 150.0f, 200.0f };
+	int level[BOTSOAK_ATK_FACTORS];
+	/* a left swing (A) mirrors the aim; positive yaw turns left */
+	const float side = (swing & 1) ? -1.0f : 1.0f;
+	const int since = elapsed - BOTSOAK_SABER_ATTACK_MS;
+	int motion;
+
+	BotSoak_AttackDecode(code, level);
+	motion = level[BOTSOAK_ATK_MOTION];
+	*yaw = offsets[level[BOTSOAK_ATK_YAW]] * side;
+	*pitch = pitches[level[BOTSOAK_ATK_PITCH]];
+	if (!motion || since < 0 || since >= BOTSOAK_SABER_SWING_MS)
+		return;
+	if (period[motion] > 0.0f)
+		*yaw += amplitude[motion] * sinf(since * 6.2831853f / period[motion]);
+	else
+		*yaw += amplitude[motion] * side * (2.0f * since / BOTSOAK_SABER_SWING_MS - 1.0f);
 }
 
 static inline void BotSoak_DefenderInput(const botSoakSaber_t *s, int side, int elapsed,

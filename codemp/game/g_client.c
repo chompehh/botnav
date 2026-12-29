@@ -5082,7 +5082,7 @@ void ClientDisconnect( int clientNum ) {
 		}	
 	}
 
-	if (ent->client->ps.duelInProgress) {
+	if (ent->client->ps.duelInProgress && !G_BotSoakDuel(ent->s.number)) {
 		gentity_t *duelAgainst = NULL;
 		qboolean arcadeManagedDuel = G_IsArcadeManagedBot(ent) ? qtrue : qfalse;
 
