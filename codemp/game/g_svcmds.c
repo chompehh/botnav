@@ -1616,6 +1616,8 @@ void Svcmd_ClearIP_f( void );
 void Svcmd_DBInfo_f( void );
 void Svcmd_ExportDuelTrack_f(void);
 void Svcmd_ExportStrafeTrack_f(void);
+void Svcmd_ExportSoak_f(void);
+void Svcmd_SoakMark_f(void);
 void Svcmd_ExportTrackSummary_f(void);
 void Svcmd_StrafeJumpStats_f(void);
 void Svcmd_ResetDuelTrack_f(void);
@@ -1699,6 +1701,7 @@ svcmd_t svcmds[] = {
 	{ "entitylist",					Svcmd_EntityList_f,					qfalse },
 	{ "exportDuelTrack",			Svcmd_ExportDuelTrack_f,			qfalse },
 	{ "exportDuelTracks",			Svcmd_ExportDuelTrack_f,			qfalse },
+	{ "exportSoak",					Svcmd_ExportSoak_f,					qfalse },
 	{ "exportStrafeTrack",			Svcmd_ExportStrafeTrack_f,			qfalse },
 	{ "exportTrackSummary",			Svcmd_ExportTrackSummary_f,			qfalse },
 	{ "flagAccount",				Svcmd_FlagAccount_f,				qfalse },
@@ -1739,6 +1742,8 @@ svcmd_t svcmds[] = {
 	{ "saberDisable",				Svcmd_ToggleSaberDisable_f,			qfalse },
 
 	{ "say",						Svcmd_Say_f,						qtrue },
+
+	{ "soakMark",					Svcmd_SoakMark_f,					qfalse },
 
 	{ "startingItems",				Svcmd_ToggleStartingItems_f,		qfalse },
 	{ "startingWeapons",			Svcmd_ToggleStartingWeapons_f,		qfalse },

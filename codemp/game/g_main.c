@@ -2356,6 +2356,7 @@ void G_ShutdownGame( int restart ) {
 	}
 	//Write out any finished duels still queued for persistence before the map goes away.
 	G_TrackedPersistShutdown();
+	G_BotSoakShutdown();
 	i = 0;
 
 	BG_ClearAnimsets(); //free all dynamic allocations made through the engine

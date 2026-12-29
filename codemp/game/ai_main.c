@@ -52,6 +52,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 //
 #include "ai_main.h"
 #include "ai_combat_tuning.h"
+#include "g_bot_soak.h"
 #include "ai_traversal.h"
 #include "w_saber.h"
 //
@@ -1600,6 +1601,9 @@ void BotUpdateInput(bot_state_t *bs, int time, int elapsed_time) {
 	const qboolean duelAccept = NewBotAI_DuelAcceptInputActive(bs, time);
 	const qboolean holdCombat = BotNav_ShouldHoldCombat(bs);
 
+	/* soak trials script the whole command */
+	if (G_BotSoakCommand(bs->client, &bs->lastucmd, time))
+		return;
 	BotNav_UpdateFlagPost(bs);
 	//add the delta angles to the bot's current view angles
 	for (j = 0; j < 3; j++) {
@@ -1994,7 +1998,7 @@ int BotAI(int client, float thinktime) {
 	bs->saberTechniqueCandidate = qfalse;
 	bs->saberTechniqueOwnsInputs = qfalse;
 	bs->saberTechniqueClearQueuedAttack = qfalse;
-	routeSoak = BotSFJ_RouteSoakThink(bs);
+	routeSoak = G_BotSoakOwns(bs->client) ? qtrue : BotSFJ_RouteSoakThink(bs);
 	if (!routeSoak)
 	{
 		if (g_newBotAI.integer)
@@ -6334,6 +6338,22 @@ static const float *BotSFJ_TrackEntryPosition(const bot_sfj_track_route_t *route
 		(node ? route->node[node - 1] : route->start);
 }
 
+/* Landing points of one recorded route, for soak trials that travel it on foot. */
+int BotSFJ_SoakRoutePath(int pick, vec3_t *points, int max)
+{
+	const bot_sfj_track_route_t *route;
+	int i, count = 0;
+
+	if (!g_botSfjTrackRouteCount || pick < 0 || max < 2)
+		return 0;
+	route = &g_botSfjTrackRoutes[pick % g_botSfjTrackRouteCount];
+	VectorCopy(route->start, points[count]);
+	count++;
+	for (i = 0; i < route->nodeCount && count < max; i++, count++)
+		VectorCopy(route->node[i], points[count]);
+	return count;
+}
+
 /*
  * Bot results per recorded route (attempts and completions), kept across map
  * loads in botroutes/<map>.botroute_stats. Exported identities keep replacement
@@ -7958,6 +7978,16 @@ static void BotSFJ_EditFrame(void)
 static int BotSFJ_RouteNodeContext(const bot_sfj_track_route_t *route,
 	const playerState_t *ps, int node);
 
+static void BotSFJ_SoakEntryLanding(bot_state_t *bs)
+{
+	if (!bs->sfjSoakEntry || bs->sfjRoute != bs->sfjSoakRoute)
+		return;
+	if (!bs->sfjSoakEntryNodes)
+		bs->sfjSoakEntryMs = level.time - bs->sfjSoakSince;
+	if (bs->sfjRouteNode > bs->sfjSoakEntryNodes)
+		bs->sfjSoakEntryNodes = bs->sfjRouteNode;
+}
+
 static void BotSFJ_NoteRouteResult(bot_state_t *bs, int routeIndex)
 {
 	bot_sfj_route_stat_t *stat;
@@ -7966,6 +7996,9 @@ static void BotSFJ_NoteRouteResult(bot_state_t *bs, int routeIndex)
 
 	bs->sfjRouteSpeedContext = context;
 	bs->sfjRouteStat = g_botSfjTrackRoutes[routeIndex].stat[context];
+	/* off-start lab trials are no evidence about the recorded route */
+	if (bs->sfjSoakEntry > 1 && routeIndex + 1 == bs->sfjSoakRoute)
+		bs->sfjRouteStat = -1;
 	if (bs->sfjRouteStat < 0)
 		return;
 	stat = &g_botSfjRouteStats[bs->sfjRouteStat];
@@ -8405,6 +8438,7 @@ void BotSFJ_ResolvedMotion(int clientNum, int previousGround, int upmove)
 			return;
 		BotSFJ_NoteHopPass(bs);
 		bs->sfjRouteNode++;
+		BotSFJ_SoakEntryLanding(bs);
 		bs->sfjRouteTime = level.time;
 		bs->sfjArcCheckedTime = 0;
 	}
@@ -8507,6 +8541,9 @@ static void BotSFJ_FinishTrackAttempt(bot_state_t *bs, qboolean completed, qbool
 	if (!bs || !bs->sfjRouteAttemptActive)
 		return;
 	BotSFJ_CheckInterference(bs);
+	/* a hit says nothing about the route lab's entry point */
+	if (bs->sfjRouteInterfered && bs->sfjRoute == bs->sfjSoakRoute)
+		bs->sfjSoakEntry = 0;
 	if (bs->sfjRouteInterfered)
 		completed = stalled = qfalse;
 	interrupted = !completed && !stalled;
@@ -10988,7 +11025,11 @@ static qboolean BotSFJ_RouteSoakEnabledNow(void)
 {
 	int i;
 	int connected = 0, playing = 0;
+	int mode = bot_soakmode.integer;
 
+	/* the route lab runs the route soak under the lab's observer rule */
+	if ((bot_soakprogram.integer & BOTSOAK_PROGRAM_ROUTE) && mode < 2)
+		mode = bot_soak_observe.integer ? 3 : 2;
 	for (i = 0; i < level.maxclients; i++)
 	{
 		if (level.clients[i].pers.connected == CON_DISCONNECTED ||
@@ -10999,7 +11040,7 @@ static qboolean BotSFJ_RouteSoakEnabledNow(void)
 			level.clients[i].sess.sessionTeam != TEAM_SPECTATOR)
 			playing = 1;
 	}
-	return BotSFJ_RouteSoakEnabled(bot_soakmode.integer, connected, playing) ? qtrue : qfalse;
+	return BotSFJ_RouteSoakEnabled(mode, connected, playing) ? qtrue : qfalse;
 }
 
 static void BotSFJ_TrackKickRecoil(bot_state_t *bs, const playerState_t *ps)
@@ -11099,6 +11140,39 @@ static qboolean BotSFJ_SoakStartSafe(bot_state_t *bs, const vec3_t start)
 		!(trace.contents & hazards) && !BotSFJ_TriggerAlongSegment(bs, origin, trace.endpos);
 }
 
+/* A safe spot beside or behind the start with a clear line back to it. */
+static qboolean BotSFJ_SoakEntryPoint(bot_state_t *bs, const bot_sfj_track_route_t *route,
+	int option, vec3_t out)
+{
+	gentity_t *ent = &g_entities[bs->client];
+	vec3_t delta, from;
+	trace_t trace;
+	float x, y;
+
+	VectorSubtract(route->node[0], route->start, delta);
+	BotSoak_EntryOffset(option, vectoyaw(delta), &x, &y);
+	VectorCopy(route->start, out);
+	out[0] += x;
+	out[1] += y;
+	if (!BotSFJ_SoakStartSafe(bs, out))
+		return qfalse;
+	VectorCopy(route->start, from);
+	from[2] += 18.0f;
+	VectorCopy(out, delta);
+	delta[2] += 18.0f;
+	JP_Trace(&trace, from, ent->r.mins, ent->r.maxs, delta, bs->client, MASK_PLAYERSOLID, qfalse, 0, 0);
+	return !trace.startsolid && trace.fraction >= 1.0f &&
+		!BotSFJ_TriggerAlongSegment(bs, from, delta);
+}
+
+static void BotSFJ_SoakEntryFinish(bot_state_t *bs)
+{
+	if (bs->sfjSoakEntry)
+		G_BotSoakEntryRecord(bs->sfjSoakEntryStart, bs->sfjSoakEntryNode, bs->sfjSoakEntry - 1,
+			bs->sfjSoakEntryNodes, bs->sfjSoakEntryMs);
+	bs->sfjSoakEntry = 0;
+}
+
 static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs)
 {
 	static unsigned int nextRoute;
@@ -11110,6 +11184,7 @@ static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs)
 
 	if (!BotSFJ_RouteSoakEnabledNow() || ps->duelInProgress)
 	{
+		bs->sfjSoakEntry = 0;
 		if (bs->sfjSoakState)
 		{
 			if (!BotSFJ_RouteInputCommitted(bs->sfjRoute,
@@ -11134,6 +11209,8 @@ static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs)
 	bs->sfjPursuitLatched = qfalse;
 	if (ent->health <= 0)
 	{
+		if (bs->sfjSoakState == 2)
+			BotSFJ_SoakEntryFinish(bs);
 		if (bs->sfjSoakState)
 			BotSFJ_Clear(bs);
 		bs->sfjSoakState = 0;
@@ -11164,8 +11241,11 @@ static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs)
 	}
 	if (bs->sfjSoakState == 2)
 	{
+		if (bs->sfjRoute != bs->sfjSoakRoute)	/* over, or chained onward */
+			BotSFJ_SoakEntryFinish(bs);
 		if (bs->sfjRoute && level.time - bs->sfjSoakSince < 30000)
 			return qtrue;
+		BotSFJ_SoakEntryFinish(bs);
 		BotSFJ_Clear(bs);
 		bs->sfjSoakState = 0;
 	}
@@ -11193,6 +11273,21 @@ static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs)
 		bs->sfjSoakStillSince = 0;
 		VectorSet(angles, 1000000.0f, 0.0f, 0.0f);
 		VectorCopy(route->start, start);
+		bs->sfjSoakEntry = 0;
+		if (bot_soakprogram.integer & BOTSOAK_PROGRAM_ROUTE)
+		{
+			int option = Q_irand(0, BOTSOAK_ENTRY_OFFSETS - 1);
+
+			if (option && !BotSFJ_SoakEntryPoint(bs, route, option, start))
+			{
+				option = 0;
+				VectorCopy(route->start, start);
+			}
+			bs->sfjSoakEntry = option + 1;
+			bs->sfjSoakEntryNodes = bs->sfjSoakEntryMs = 0;
+			VectorCopy(route->start, bs->sfjSoakEntryStart);
+			VectorCopy(route->node[0], bs->sfjSoakEntryNode);
+		}
 		TeleportPlayer(ent, start, angles, 0);
 		VectorClear(ps->velocity);
 		VectorCopy(ps->origin, bs->origin);
@@ -11224,6 +11319,11 @@ static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs)
 		return qtrue;
 	}
 	BotSFJ_StartTrackRoute(bs, ps, index, 0, qfalse, "soak");
+	if (bs->sfjSoakEntry > 1)
+	{
+		/* go straight for the first landing, and keep this out of the recorded route's evidence */
+		bs->sfjRouteApproach = bs->sfjRouteAcquiring = qfalse;
+	}
 	VectorSubtract(route->node[0], ps->origin, bs->sfjIntentDirection);
 	bs->sfjIntentDirection[2] = 0.0f;
 	VectorNormalize(bs->sfjIntentDirection);
@@ -11736,6 +11836,7 @@ static qboolean BotSFJ_GetTrackRouteCorridor(bot_state_t *bs, const playerState_
 			break;
 		}
 		bs->sfjRouteNode++;
+		BotSFJ_SoakEntryLanding(bs);
 		bs->sfjRouteTime = level.time;
 		BotSFJ_NoteHopPass(bs);
 		/* Give an intervening ground segment its own approach on the next think. */
@@ -43525,6 +43626,7 @@ int BotAIStartFrame(int time) {
 
 	G_CheckBotSpawn();
 	BotSFJ_EditFrame();
+	G_BotSoakFrame();
 
 	{
 		static int lastSfjDebug = -1, lastCombatDebug = -1;
