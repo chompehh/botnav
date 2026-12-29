@@ -73,4 +73,49 @@ BOOST_AUTO_TEST_CASE(wilson_bound_rewards_more_evidence)
 	BOOST_CHECK_LT(BotSoak_WilsonLower(3, 3), BotSoak_WilsonLower(90, 100));
 }
 
+BOOST_AUTO_TEST_CASE(throw_view_flips_along_the_line_and_keys_keep_heading_to_goal)
+{
+	const float far[3] = { 10.0f, 130.0f, 250.0f };
+	botSoakThrow_t flip = { BOTSOAK_THROW_FLIP, 100, 0.0f, 3600.0f, 0 };
+	int forward, right;
+
+	BOOST_CHECK_EQUAL(BotSoak_ThrowAimYaw(&flip, 50, 90.0f, far), 90.0f);
+	BOOST_CHECK_EQUAL(BotSoak_ThrowAimYaw(&flip, 150, 90.0f, far), 270.0f);
+
+	BotSoak_GoalMove(90.0f, 270.0f, 127, &forward, &right);	/* looking behind */
+	BOOST_CHECK_EQUAL(forward, -127);
+	BOOST_CHECK_EQUAL(right, 0);
+	BotSoak_GoalMove(90.0f, 0.0f, 127, &forward, &right);	/* goal on the left */
+	BOOST_CHECK_EQUAL(forward, 0);
+	BOOST_CHECK_EQUAL(right, -127);
+}
+
+BOOST_AUTO_TEST_CASE(throw_view_turns_the_short_way)
+{
+	BOOST_CHECK_EQUAL(BotSoak_TurnToward(170.0f, -170.0f, 5.0f), 175.0f);
+	BOOST_CHECK_EQUAL(BotSoak_TurnToward(0.0f, 20.0f, 90.0f), 20.0f);
+}
+
+BOOST_AUTO_TEST_CASE(throw_picker_skips_duplicate_options_and_learns_survival)
+{
+	static botSoakThrowStat_t stats[BOTSOAK_THROW_OPTIONS];
+	botSoakThrow_t t;
+	int i, good = -1;
+
+	for (i = 0; i < BOTSOAK_THROW_OPTIONS; i++)
+	{
+		const int picked = BotSoak_PickThrow(stats, 0.0f);
+
+		if (!BotSoak_ThrowOption(i, &t))
+			continue;
+		BOOST_REQUIRE(BotSoak_ThrowOption(picked, &t));
+		BOOST_REQUIRE_EQUAL(stats[picked].n, 0);
+		good = picked;
+		stats[picked].n = 20;
+		stats[picked].score = 20 * BotSoak_ThrowScore(500, 0, 0.0f);
+	}
+	stats[good].score = 20 * BotSoak_ThrowScore(4000, 0, 1000.0f);
+	BOOST_CHECK_EQUAL(BotSoak_PickThrow(stats, 0.5f), good);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

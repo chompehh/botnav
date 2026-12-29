@@ -6337,6 +6337,22 @@ static const float *BotSFJ_TrackEntryPosition(const bot_sfj_track_route_t *route
 		(node ? route->node[node - 1] : route->start);
 }
 
+/* Landing points of one recorded route, for soak trials that travel it on foot. */
+int BotSFJ_SoakRoutePath(int pick, vec3_t *points, int max)
+{
+	const bot_sfj_track_route_t *route;
+	int i, count = 0;
+
+	if (!g_botSfjTrackRouteCount || pick < 0 || max < 2)
+		return 0;
+	route = &g_botSfjTrackRoutes[pick % g_botSfjTrackRouteCount];
+	VectorCopy(route->start, points[count]);
+	count++;
+	for (i = 0; i < route->nodeCount && count < max; i++, count++)
+		VectorCopy(route->node[i], points[count]);
+	return count;
+}
+
 /*
  * Bot results per recorded route (attempts and completions), kept across map
  * loads in botroutes/<map>.botroute_stats. Exported identities keep replacement

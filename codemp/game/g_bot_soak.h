@@ -8,7 +8,18 @@ unit tested; the runner lives in g_bot_soak.c.
 
 #include <math.h>
 
+#define BOTSOAK_PROGRAM_THROW		4
 #define BOTSOAK_PROGRAM_FLIPKICK	8
+
+#define BOTSOAK_THROW_PATTERNS		5
+#define BOTSOAK_THROW_HOLDS			4
+#define BOTSOAK_THROW_OFFSETS		3
+#define BOTSOAK_THROW_TURNS			3
+#define BOTSOAK_THROW_GAITS			2
+#define BOTSOAK_THROW_OPTIONS		(BOTSOAK_THROW_PATTERNS * BOTSOAK_THROW_HOLDS * \
+									BOTSOAK_THROW_OFFSETS * BOTSOAK_THROW_TURNS * BOTSOAK_THROW_GAITS)
+#define BOTSOAK_THROW_WIDTHS		3
+#define BOTSOAK_THROW_TARGET_MS		4000	/* saber alive time that earns full marks */
 
 #define BOTSOAK_DIST_BINS			3
 #define BOTSOAK_APPROACHES			4
@@ -159,6 +170,170 @@ static inline void BotSoak_Record(botSoakStat_t *stat, int dealt, int taken)
 		stat->losses++;
 	stat->dealt += dealt;
 	stat->taken += taken;
+}
+
+typedef enum {
+	BOTSOAK_THROW_HOLD,		/* hold one line */
+	BOTSOAK_THROW_FLIP,		/* 180 back and forth on the line */
+	BOTSOAK_THROW_SWEEP,	/* either side of the line */
+	BOTSOAK_THROW_TRIANGLE,	/* cycle three far points */
+	BOTSOAK_THROW_CIRCLE
+} botSoakThrowPattern_t;
+
+typedef struct {
+	int pattern;
+	int holdMs;
+	float offset;	/* degrees off the path axis */
+	float turnRate;	/* view degrees per second */
+	int walk;
+} botSoakThrow_t;
+
+typedef struct {
+	int n;
+	float score;	/* sum of 0..1 trial scores */
+	int aliveMs;
+	int progress;
+	int early;		/* saber came back before the trial was over */
+} botSoakThrowStat_t;
+
+/* Returns 0 for options that would only repeat another one. */
+static inline int BotSoak_ThrowOption(int option, botSoakThrow_t *out)
+{
+	static const int holds[BOTSOAK_THROW_HOLDS] = { 80, 130, 250, 400 };
+	static const float offsets[BOTSOAK_THROW_OFFSETS] = { 0.0f, 25.0f, 50.0f };
+	static const float turns[BOTSOAK_THROW_TURNS] = { 360.0f, 900.0f, 3600.0f };
+	const int gait = option % BOTSOAK_THROW_GAITS;
+	const int turn = (option /= BOTSOAK_THROW_GAITS) % BOTSOAK_THROW_TURNS;
+	const int offset = (option /= BOTSOAK_THROW_TURNS) % BOTSOAK_THROW_OFFSETS;
+	const int hold = (option /= BOTSOAK_THROW_OFFSETS) % BOTSOAK_THROW_HOLDS;
+	const int pattern = option / BOTSOAK_THROW_HOLDS;
+
+	out->pattern = pattern;
+	out->holdMs = holds[hold];
+	out->offset = offsets[offset];
+	out->turnRate = turns[turn];
+	out->walk = gait;
+	switch (pattern)
+	{
+	case BOTSOAK_THROW_HOLD:
+		return hold == 0;
+	case BOTSOAK_THROW_SWEEP:
+		return offset != 0;
+	case BOTSOAK_THROW_TRIANGLE:
+		return offset == 0;
+	case BOTSOAK_THROW_CIRCLE:
+		return hold == 0 && offset == 0;
+	default:
+		return 1;
+	}
+}
+
+static inline float BotSoak_ThrowAimYaw(const botSoakThrow_t *t, int elapsed, float axisYaw,
+	const float farYaw[3])
+{
+	const int step = elapsed / t->holdMs;
+
+	switch (t->pattern)
+	{
+	case BOTSOAK_THROW_FLIP:
+		return axisYaw + t->offset + ((step & 1) ? 180.0f : 0.0f);
+	case BOTSOAK_THROW_SWEEP:
+		return axisYaw + ((step & 1) ? -t->offset : t->offset);
+	case BOTSOAK_THROW_TRIANGLE:
+		return farYaw[step % 3];
+	case BOTSOAK_THROW_CIRCLE:
+		return axisYaw + t->turnRate * elapsed * 0.001f;
+	default:
+		return axisYaw + t->offset;
+	}
+}
+
+/* Shortest way from current toward target, by at most step degrees. */
+static inline float BotSoak_TurnToward(float current, float target, float step)
+{
+	float delta = fmodf(target - current, 360.0f);
+
+	if (delta > 180.0f)
+		delta -= 360.0f;
+	else if (delta < -180.0f)
+		delta += 360.0f;
+	if (delta > step)
+		delta = step;
+	else if (delta < -step)
+		delta = -step;
+	return current + delta;
+}
+
+/* Movement keys that carry the body along goalYaw while the view faces viewYaw. */
+static inline void BotSoak_GoalMove(float goalYaw, float viewYaw, int speed, int *forward, int *right)
+{
+	const float diff = (goalYaw - viewYaw) * (3.14159265f / 180.0f);
+
+	*forward = (int)floorf(cosf(diff) * speed + 0.5f);
+	*right = (int)floorf(-sinf(diff) * speed + 0.5f);
+}
+
+static inline int BotSoak_WidthBin(float width)
+{
+	if (width < 192.0f)
+		return 0;
+	return width < 448.0f ? 1 : 2;
+}
+
+/* Mostly saber survival, then how quickly the body still moved along the path. */
+static inline float BotSoak_ThrowScore(int aliveMs, int completed, float progress)
+{
+	float alive = completed ? 1.0f : (float)aliveMs / BOTSOAK_THROW_TARGET_MS;
+	float travel = aliveMs > 0 ? progress / (aliveMs * 0.25f) : 0.0f;
+
+	if (alive > 1.0f)
+		alive = 1.0f;
+	if (travel > 1.0f)
+		travel = 1.0f;
+	else if (travel < 0.0f)
+		travel = 0.0f;
+	return 0.75f * alive + 0.25f * travel;
+}
+
+/* UCB1 over the trial scores; untried options first, chosen by unit. */
+static inline int BotSoak_PickThrow(const botSoakThrowStat_t *stats, float unit)
+{
+	botSoakThrow_t t;
+	int i, untried = 0, total = 0, best = 0;
+	float bestScore = -1.0f;
+
+	for (i = 0; i < BOTSOAK_THROW_OPTIONS; i++)
+	{
+		if (!BotSoak_ThrowOption(i, &t))
+			continue;
+		if (!stats[i].n)
+			untried++;
+		total += stats[i].n;
+	}
+	if (untried)
+	{
+		int skip = (int)(unit * untried);
+
+		if (skip >= untried)
+			skip = untried - 1;
+		for (i = 0; i < BOTSOAK_THROW_OPTIONS; i++)
+			if (BotSoak_ThrowOption(i, &t) && !stats[i].n && !skip--)
+				return i;
+	}
+	for (i = 0; i < BOTSOAK_THROW_OPTIONS; i++)
+	{
+		float score;
+
+		if (!BotSoak_ThrowOption(i, &t))
+			continue;
+		score = stats[i].score / stats[i].n + 0.25f * sqrtf(logf((float)total) / stats[i].n);
+		if (score > bestScore)
+		{
+			bestScore = score;
+			best = i;
+		}
+	}
+	return best;
 }
 
 /* 95% Wilson lower bound of the win rate. */

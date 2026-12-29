@@ -1438,9 +1438,22 @@ dueltrack data are not touched. **Results are recorded only; live bot combat doe
 
 | Cvar | Default | Effect |
 |------|---------|--------|
-| `bot_soakprogram` | `0` | Bitmask. `8` runs the flipkick lab. Other bits are reserved. |
-| `bot_soak_observe` | `0` | `0` runs only with no humans connected. `1` keeps running with humans, announces progress every 10 s, and pauses if a non-spectator human is within 768 u of the arena. |
+| `bot_soakprogram` | `0` | Bitmask. `4` runs the throw isolation lab, `8` the flipkick lab (`8` wins if both are set). `1`, `2` and `16` are reserved for route, line-of-sight and saber-only labs that do not exist yet. |
+| `bot_soak_observe` | `0` | `0` runs only with no humans connected. `1` keeps running with humans, announces progress every 10 s, and pauses if a non-spectator human is within 768 u of the arena (1536 u of the throwing bot). |
 | `bot_soak_trials` | `0` | Trials per map load; `0` is unlimited. |
+
+### Throw isolation lab (`bot_soakprogram 4`)
+
+One saber bot with Saber Throw 2 or higher is placed on a path it can travel without jumping: the
+landings of a recorded strafe route, or a chain of waypoints. It holds a throw while running or
+walking the path (turning back at the end), with movement keys converted to whatever yaw the view is at. Each trial picks a
+view pattern (`hold` a line, `flip` 180 degrees, `sweep` either side, `triangle` of far points,
+`circle`), hold time (80-400 ms), offset from the path line (0-50 degrees) and yaw speed, keyed by
+corridor width (under 192 u, under 448 u, wider). Score is mostly how long the saber stayed out
+(4 s is full marks) plus how fast the bot kept moving. No `soakMark` is needed. `exportSoak` also
+writes `botsoak_throw.csv`. Results are recorded only.
+
+### Flipkick lab (`bot_soakprogram 8`)
 
 Needs a non-team gametype, `g_flipKick` above `0`, and two living saber bots that are not dueling and
 have Force Jump 2 or higher. Server console / rcon commands:

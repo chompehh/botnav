@@ -1961,6 +1961,7 @@ void G_BotSoakFrame(void);
 qboolean G_BotSoakOwns(int clientNum);
 qboolean G_BotSoakCommand(int clientNum, usercmd_t *cmd, int time);
 void G_BotSoakShutdown(void);
+int BotSFJ_SoakRoutePath(int pick, vec3_t *points, int max);
 void G_PerfWarn(const char *context, int elapsedMs);
 void G_TrackedDuelRecordDeath(gentity_t *self);
 void G_TrackedDuelRecordDamage(gentity_t *target, gentity_t *attacker, int amount, int mod);
