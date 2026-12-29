@@ -7060,6 +7060,33 @@ BOOST_AUTO_TEST_CASE( escaping_pull_uses_actual_force_range )
 	BOOST_CHECK(!NewBotAI_PPKPullInRange(100.0f, 0));
 }
 
+BOOST_AUTO_TEST_CASE( replay_finds_side_wallrun_and_times_its_flip_off )
+{
+	bot_sfj_replay_sample_t samples[20];
+	bot_sfj_replay_wallrun_t run;
+	int i, n = 0;
+
+	samples[n++] = ReplaySample(0, 0, 0, 30, 30, 300, 0, 127, 127, 0, BOT_SFJ_REPLAY_FLAG_GROUNDED);
+	for (i = 0; i < 10; i++)
+		samples[n++] = ReplaySample(10.0f * i, 0, 20, 0, 0, 250, 50 + 50 * i, 127, 127, 0,
+			BOT_SFJ_REPLAY_FLAG_SIDEWALL_RIGHT);
+	samples[n++] = ReplaySample(110, 0, 20, 0, 0, 250, 550, 127, 127, 127, BOT_SFJ_REPLAY_FLAG_SIDEWALL_RIGHT);
+	BOOST_REQUIRE_EQUAL( BotSFJ_ReplayScanSideRuns(samples, n, &run, 1), 1 );
+	BOOST_CHECK_EQUAL( run.side, 1 );
+	BOOST_CHECK_EQUAL( run.yaw, 30.0f );	/* takeoff yaw, not the engine's wall yaw */
+	BOOST_CHECK_EQUAL( run.exitKind, 1 );
+	BOOST_CHECK_EQUAL( run.jumpOffMs, 500 );
+
+	BOOST_CHECK( !BotSFJ_SideRunJumpOffDue(300, 900, 200) );
+	BOOST_CHECK( BotSFJ_SideRunJumpOffDue(500, 900, 500) );
+	BOOST_CHECK( BotSFJ_SideRunJumpOffDue(450, 440, 900) );
+	BOOST_CHECK( !BotSFJ_SideRunJumpOffDue(900, 400, 500) );
+
+	BOOST_CHECK( BotSFJ_PreferredRouteBetter(1, 0, 1.0f, 1, 50.0f, 0) );
+	BOOST_CHECK( !BotSFJ_PreferredRouteBetter(0, 1, 50.0f, 0, 1.0f, 1) );
+	BOOST_CHECK( !BotSFJ_PreferredRouteBetter(1, 0, -1.0f, 0, 0.0f, 1) );
+}
+
 BOOST_AUTO_TEST_CASE( legacy_wallrun_keeps_late_jump_off )
 {
 	bot_sfj_replay_sample_t samples[20];

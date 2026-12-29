@@ -2741,7 +2741,7 @@ static inline void BotSFJ_BackwardAxes(int *forward, int *right)
 #define BOT_SFJ_REPLAY_ROUTE_SAMPLES 4096
 #define BOT_SFJ_REPLAY_TOTAL_SAMPLES 458752
 #define BOT_SFJ_REPLAY_MAX_SOURCE_SAMPLES 65536
-#define BOT_SFJ_REPLAY_MAX_WALLRUNS 4
+#define BOT_SFJ_REPLAY_MAX_WALLRUNS 8
 #define BOT_SFJ_REPLAY_FLAG_GROUNDED 1
 #define BOT_SFJ_REPLAY_FLAG_JUMP 2
 #define BOT_SFJ_REPLAY_FLAG_WALLRUN 4
@@ -2749,6 +2749,11 @@ static inline void BotSFJ_BackwardAxes(int *forward, int *right)
 #define BOT_SFJ_REPLAY_FLAG_WALLKNOWN 16	/* wall_run was recorded (not NULL) */
 #define BOT_SFJ_REPLAY_FLAG_CROUCH STRAFE_ROUTE_REPLAY_FLAG_CROUCH
 #define BOT_SFJ_REPLAY_FLAG_ROLL STRAFE_ROUTE_REPLAY_FLAG_ROLL
+#define BOT_SFJ_REPLAY_FLAG_SIDEWALL_LEFT 128
+#define BOT_SFJ_REPLAY_FLAG_SIDEWALL_RIGHT 256
+#define BOT_SFJ_REPLAY_FLAG_SIDEWALL (BOT_SFJ_REPLAY_FLAG_SIDEWALL_LEFT | BOT_SFJ_REPLAY_FLAG_SIDEWALL_RIGHT)
+#define BOT_SFJ_REPLAY_FLAG_ANYWALL (BOT_SFJ_REPLAY_FLAG_WALLRUN | BOT_SFJ_REPLAY_FLAG_SIDEWALL)
+#define BOT_SFJ_REPLAY_FLAG_MAX 511
 #define BOT_SFJ_REPLAY_KEEP_DISTANCE 20.0f
 #define BOT_SFJ_REPLAY_KEEP_YAW 4.0f
 #define BOT_SFJ_REPLAY_KEEP_MS 100
@@ -2805,11 +2810,11 @@ static inline int BotSFJ_ReplayJumpReleaseMs(const bot_sfj_replay_sample_t *samp
 		{
 			if (samples[i].flags & BOT_SFJ_REPLAY_FLAG_GROUNDED)
 				continue;
-			if (samples[i].up < 10 || (samples[i].flags & BOT_SFJ_REPLAY_FLAG_WALLRUN))
+			if (samples[i].up < 10 || (samples[i].flags & BOT_SFJ_REPLAY_FLAG_ANYWALL))
 				return -1;
 			takeoff = samples[i].timeMs;
 		}
-		else if (samples[i].flags & BOT_SFJ_REPLAY_FLAG_WALLRUN)
+		else if (samples[i].flags & BOT_SFJ_REPLAY_FLAG_ANYWALL)
 			return -1;
 		else if (samples[i].up < 10 || (samples[i].flags & BOT_SFJ_REPLAY_FLAG_GROUNDED))
 			return samples[i].timeMs > takeoff ? samples[i].timeMs - takeoff : -1;
@@ -2827,6 +2832,7 @@ typedef struct
 	int jumpOffMs;		/* wall onset to the second jump press (0 = none) */
 	int exitKind;		/* 1 jumped off, 2 ledge flip, 0 dropped off */
 	int inferred;		/* 1 = inferred from movement, wall_run was not recorded */
+	int side;			/* 0 vertical, -1 side run with the wall on the left, 1 on the right */
 } bot_sfj_replay_wallrun_t;
 
 static inline int BotSFJ_ReplaySign(int value)
@@ -3314,10 +3320,71 @@ static inline int BotSFJ_ReplayScanWallRuns(const bot_sfj_replay_sample_t *sampl
 		out[found].jumpOffMs = jumpOff;
 		out[found].exitKind = exitKind;
 		out[found].inferred = !known;
+		out[found].side = 0;
 		found++;
 		i = end;
 	}
 	return found;
+}
+
+/*
+ * Find recorded side (diagonal) wallruns. The engine starts them straight from
+ * a ground jump, so the takeoff point and view yaw are the last grounded ones.
+ */
+static inline int BotSFJ_ReplayScanSideRuns(const bot_sfj_replay_sample_t *samples, int count,
+	bot_sfj_replay_wallrun_t *out, int maxOut)
+{
+	int i, j, end, found = 0, ground = -1;
+
+	for (i = 0; i < count && found < maxOut; i++)
+	{
+		const int side = samples[i].flags & BOT_SFJ_REPLAY_FLAG_SIDEWALL;
+		bot_sfj_replay_wallrun_t *run;
+
+		if (!side)
+		{
+			if (samples[i].flags & BOT_SFJ_REPLAY_FLAG_GROUNDED)
+				ground = i;
+			continue;
+		}
+		for (end = i; end + 1 < count && (samples[end + 1].flags & BOT_SFJ_REPLAY_FLAG_SIDEWALL) == side; end++)
+			;
+		/* A run without a nearby ground takeoff cannot be started by a bot. */
+		if (ground < 0 || samples[i].timeMs - samples[ground].timeMs > 200)
+		{
+			i = end;
+			continue;
+		}
+		run = &out[found++];
+		run->origin[0] = samples[ground].origin[0];
+		run->origin[1] = samples[ground].origin[1];
+		run->origin[2] = samples[ground].origin[2];
+		run->yaw = samples[ground].yaw;
+		run->node = samples[i].node;
+		run->timeMs = samples[i].timeMs;
+		run->airMs = 0;
+		run->jumpOffMs = 0;
+		run->exitKind = 0;
+		run->inferred = 0;
+		run->side = (side & BOT_SFJ_REPLAY_FLAG_SIDEWALL_LEFT) ? -1 : 1;
+		for (j = i + 1; j <= end + 1 && j < count; j++)
+			if (BotSFJ_ReplayRisingJump(samples, j))
+			{
+				run->jumpOffMs = samples[j].timeMs - samples[i].timeMs;
+				run->exitKind = 1;
+				break;
+			}
+		i = end;
+	}
+	return found;
+}
+
+/* The engine only allows the side run's flip-off after 400 ms and before the last 400 ms. */
+static inline int BotSFJ_SideRunJumpOffDue(int onWallMs, int legsTimer, int humanMs)
+{
+	if (onWallMs < BOT_SFJ_WALLRUN_MIN_ON_WALL_MS || legsTimer <= 400)
+		return 0;
+	return onWallMs >= humanMs || legsTimer <= 450;
 }
 
 /*
@@ -3595,6 +3662,17 @@ static inline int BotSFJ_ForwardRouteBetter(float score, int backtrack,
 {
 	return score > 0.0f && (bestScore <= 0.0f || backtrack < bestBacktrack ||
 		(backtrack == bestBacktrack && score > bestScore));
+}
+
+/* A retreating bot takes any viable escape route before an ordinary one. */
+static inline int BotSFJ_PreferredRouteBetter(int preferred, int bestPreferred, float score,
+	int backtrack, float bestScore, int bestBacktrack)
+{
+	if (score <= 0.0f)
+		return 0;
+	if (preferred != bestPreferred && bestScore > 0.0f)
+		return preferred;
+	return BotSFJ_ForwardRouteBetter(score, backtrack, bestScore, bestBacktrack);
 }
 
 /*

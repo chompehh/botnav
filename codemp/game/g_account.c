@@ -15596,6 +15596,10 @@ static qboolean G_StrafeTrackAppendReplay(sqlite3 *db, strafetrack_text_t *text,
 			row->flags |= BOT_SFJ_REPLAY_FLAG_WALLKNOWN;
 			if (sqlite3_column_int(stmt, 14) == STRAFE_ROUTE_WALLRUN_VERTICAL)
 				row->flags |= BOT_SFJ_REPLAY_FLAG_WALLRUN;
+			else if (sqlite3_column_int(stmt, 14) == STRAFE_ROUTE_WALLRUN_LEFT)
+				row->flags |= BOT_SFJ_REPLAY_FLAG_SIDEWALL_LEFT;
+			else if (sqlite3_column_int(stmt, 14) == STRAFE_ROUTE_WALLRUN_RIGHT)
+				row->flags |= BOT_SFJ_REPLAY_FLAG_SIDEWALL_RIGHT;
 		}
 		for (node = 0; node < nodeCount - 1 && nodeTimes[node] < row->timeMs; node++)
 			;
@@ -15615,6 +15619,8 @@ static qboolean G_StrafeTrackAppendReplay(sqlite3 *db, strafetrack_text_t *text,
 		goto failed;
 	}
 	wallCount = BotSFJ_ReplayScanWallRuns(rows, count, walls, BOT_SFJ_REPLAY_MAX_WALLRUNS + 1);
+	wallCount += BotSFJ_ReplayScanSideRuns(rows, count, walls + wallCount,
+		BOT_SFJ_REPLAY_MAX_WALLRUNS + 1 - wallCount);
 	if (wallCount > BOT_SFJ_REPLAY_MAX_WALLRUNS)
 	{
 		failure = "wallrun representation limit exceeded";
@@ -15643,9 +15649,11 @@ static qboolean G_StrafeTrackAppendReplay(sqlite3 *db, strafetrack_text_t *text,
 			r->forward, r->right, r->up, r->flags));
 	}
 	for (i = 0; i < wallCount; i++)
-		G_StrafeTrackAppend(text, va("\twallrun %i %.1f %.1f %.1f %.1f %i %i %i %i\n",
+		G_StrafeTrackAppend(text, va("\t%s %i %.1f %.1f %.1f %.1f %i %i %i %i%s\n",
+			walls[i].side ? "sidewallrun" : "wallrun",
 			walls[i].node, walls[i].origin[0], walls[i].origin[1], walls[i].origin[2], walls[i].yaw,
-			walls[i].airMs, walls[i].jumpOffMs, walls[i].exitKind, walls[i].inferred));
+			walls[i].airMs, walls[i].jumpOffMs, walls[i].exitKind, walls[i].inferred,
+			walls[i].side ? (walls[i].side < 0 ? " -1" : " 1") : ""));
 	if (wallsOut)
 		*wallsOut += wallCount;
 	if (samplesOut)
