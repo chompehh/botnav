@@ -3789,6 +3789,25 @@ static inline int BotSFJ_LearnedEnd(int count, int marker, const int *deaths,
 	return count;
 }
 
+/*
+ * Hops of a recording to attempt. Soak research runs the full route, so landing
+ * misses do not trim it; a recorded death still does.
+ */
+static inline int BotSFJ_UsableEnd(int count, const int *deaths, const int *misses,
+	const int *good, int soak)
+{
+	int end = BotSFJ_LearnedEnd(count, 0, deaths, NULL, NULL);
+
+	if (!soak && misses)
+	{
+		const int landed = BotSFJ_LandingEnd(count, misses, good);
+
+		if (landed < end)
+			end = landed;
+	}
+	return end;
+}
+
 static inline int BotSFJ_RouteEvidenceAllows(int interfered, int failureNoted)
 {
 	return !interfered && !failureNoted;

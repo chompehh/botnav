@@ -1444,16 +1444,18 @@ changes are layered on it: a later or earlier W/S switch, halting or reversing j
 halting or retreating after it, or reversing the strafe (`footing_change` column).
 **Results are recorded only; live bot combat does not use them yet.**
 
-**Parallel soaks and isolation.** Each `soakMark` adds an arena, and pairs run on them side by side.
-Throwers run at the same time, and any bots left over are free for the route entry lab, so add
-at least 2 x pairs + throwers + route bots. Lab bots are put in a private duel (a thrower duels
+**Parallel soaks and isolation.** Each `soakMark` adds an arena. Pairs can share a mark: set
+`bot_soak_pairs` above the number of marks to overlap their isolated duels. Throwers claim eligible
+bots first, then arena pairs, and any bots left over are free for the route entry lab, so add
+at least 2 x pairs + throwers + route bots. Enabling or increasing throwers can reclaim bots from
+scripted pairs; it does not interrupt a normal fight. Lab bots are put in a private duel (a thrower duels
 itself): other players pass through them and cannot hurt them. These duels are never tracked,
 rated or announced. When a player joins, each running pair gets full health and finishes that
 duel as a normal fight; throwers stop, and nothing new starts while the player is there.
 
 | Cvar | Default | Effect |
 |------|---------|--------|
-| `bot_soakprogram` | `0` | Bitmask: `1` route entry, `2` line of sight, `4` throw isolation, `8` flipkick, `16` saber. All can be combined; with `8` and `16` both set, pairs alternate. |
+| `bot_soakprogram` | `0` | Bitmask: `1` route entry, `2` line of sight, `4` throw isolation, `8` flipkick, `16` saber. All can be combined. With `8` and `16` both set, new trials favor whichever lab has fewer active pairs and alternate ties; with one pair, starts alternate. If too few eligible bots can flipkick, saber trials can still run. Set only bit `8` or `16` to run only that arena lab. |
 | `bot_soak_pairs` | `0` | Arena pairs (up to 8). `0` is one per mark; more than the marks share them. |
 | `bot_soak_throwers` | `1` | Throw isolation bots (up to 4) when bit `4` is set. |
 | `bot_soak_observe` | `0` | `0`: any connected human, even spectating or joining, counts as a player and ends the labs. `1`: spectators may watch (progress announced every 10 s); only a human on a team counts. |
@@ -1464,7 +1466,10 @@ duel as a normal fight; throwers stop, and nothing new starts while the player i
 Runs the recorded-route soak (needs `bot_strafejumps` and `bot_strafejumpfrequency`), even with
 `bot_soakmode 0`. It stays off while a human is playing; `bot_soak_observe 1` allows spectators.
 Each attempt starts on the recorded start or 48-224 u behind or beside it and heads straight for
-the first landing. Off-start attempts are left out of the route's trust statistics, attempts ended
+the first landing. Soak attempts run the whole route: missed landings and failure cooldowns do
+not cut it short (recorded deaths still do, and normal play keeps the trim). An attempt ends at
+the finish, on a stall or hazard, or after 60 s. This also applies to `bot_soakmode 2`/`3`.
+Off-start attempts are left out of the route's trust statistics, attempts ended
 by a hit are dropped, and hazard checks stay on. `exportSoak` writes `botsoak_routes.csv`
 (`entry` 0 is the exact start; `ok` counts attempts that passed at least one landing).
 

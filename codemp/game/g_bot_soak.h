@@ -14,6 +14,14 @@ unit tested; the runner lives in g_bot_soak.c.
 #define BOTSOAK_PROGRAM_FLIPKICK	8
 #define BOTSOAK_PROGRAM_SABER		16
 
+/* Prefer the lab with fewer active pairs; alternate starts when they are tied. */
+static inline int BotSoak_PreferSaber(int kickPairs, int saberPairs, int nextSaber)
+{
+	if (kickPairs != saberPairs)
+		return saberPairs < kickPairs;
+	return nextSaber;
+}
+
 #define BOTSOAK_ENTRY_OFFSETS		13	/* the exact start, then 4 distances x 3 sides */
 #define BOTSOAK_LOS_CELL			128.0f
 

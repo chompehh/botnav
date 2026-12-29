@@ -8615,4 +8615,12 @@ BOOST_AUTO_TEST_CASE( landing_error_misses_and_trims_after_the_bad_hop )
 	BOOST_CHECK( !BotSFJ_LandingMissed(&error, 300.0f, 0.0f, 25.0f, 0.8f) );
 	/* hop 1 mostly misses: keep it, drop what follows */
 	BOOST_CHECK_EQUAL( BotSFJ_LandingEnd(4, misses, good), 2 );
+	{
+		int deaths[4] = { 0, 0, 0, 0 };
+
+		BOOST_CHECK_EQUAL( BotSFJ_UsableEnd(4, deaths, misses, good, 0), 2 );
+		BOOST_CHECK_EQUAL( BotSFJ_UsableEnd(4, deaths, misses, good, 1), 4 );
+		deaths[3] = 1;
+		BOOST_CHECK_EQUAL( BotSFJ_UsableEnd(4, deaths, misses, good, 1), 3 );
+	}
 }
