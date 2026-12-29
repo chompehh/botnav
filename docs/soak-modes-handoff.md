@@ -53,6 +53,9 @@ Do not claim this is confirmed until you have checked the throw lifecycle in `w_
 
 ## 2. Soak A: strafe-route connectivity and landing repair
 
+For a map/.bsp/.nav baseline and implementation-oriented route-grid handoff, use
+`docs/route-soak-navigation-handoff.md`.
+
 ### 2.1 Analysis (local data, report numbers together with the query)
 - Per map: route start/end positions (`strafetrack_*.csv`, route nodes), waypoint graph from
   `.nav`/`.bsp`. Output a table of route starts, the distance to the nearest waypoint and to the
