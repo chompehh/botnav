@@ -373,6 +373,8 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 static void BotSFJ_ApplyWallRun(bot_state_t *bs, bot_input_t *bi, int time);
 static void BotSFJ_ApplyRouteWallRun(bot_state_t *bs, bot_input_t *bi, int time);
 static int BotSFJ_RouteEntryKind(const bot_state_t *bs);
+static qboolean BotSFJ_EscapeGroundSegment(const bot_state_t *bs);
+static const bot_sfj_replay_sample_t *BotSFJ_EscapeGroundSample(const bot_state_t *bs, qboolean grounded);
 static void BotNav_FilterCombatHazardInput(bot_state_t *bs, bot_input_t *bi, int time);
 static qboolean BotSFJ_CurrentTakeoffIsSafe(bot_state_t *bs);
 static qboolean BotSFJ_TrustGroundInput(const bot_state_t *bs);
@@ -6333,6 +6335,42 @@ static const bot_sfj_replay_sample_t *BotSFJ_RouteSamples(int routeIndex)
 	return g_botSfjReplaySamples + g_botSfjTrackRoutes[routeIndex].sampleOffset;
 }
 
+/* Escape routes copy the human's ground run between hops instead of walking straight to the takeoff. */
+static qboolean BotSFJ_EscapeGroundSegment(const bot_state_t *bs)
+{
+	const bot_sfj_track_route_t *route;
+	const int node = bs->sfjRouteNode;
+
+	if (bs->sfjRoute <= 0 || bs->sfjRoute > g_botSfjTrackRouteCount ||
+		bs->sfjRouteHopLaunched || bs->sfjRouteApproach || !bs->sfjReplayActive)
+		return qfalse;
+	route = &g_botSfjTrackRoutes[bs->sfjRoute - 1];
+	return route->escape && BotSFJ_RouteSamples(bs->sfjRoute - 1) && node > 0 &&
+		node < route->nodeCount && route->nodeGroundMs[node] >= 0 &&
+		BotSFJ_GroundRestart(route->nodeGroundMs[node],
+			Distance(route->node[node - 1], route->nodeTakeoff[node]));
+}
+
+/* The recorded command to copy on the ground right now, or NULL. */
+static const bot_sfj_replay_sample_t *BotSFJ_EscapeGroundSample(const bot_state_t *bs, qboolean grounded)
+{
+	const bot_sfj_replay_sample_t *samples;
+	int i = bs->sfjReplaySample, count;
+
+	if (!grounded || !BotSFJ_EscapeGroundSegment(bs) ||
+		bs->sfjReplayDeviation > BOT_SFJ_REPLAY_SOFT_DEVIATION)
+		return NULL;
+	samples = BotSFJ_RouteSamples(bs->sfjRoute - 1);
+	count = g_botSfjTrackRoutes[bs->sfjRoute - 1].sampleCount;
+	if (i < 0 || i >= count)
+		return NULL;
+	/* Samples are taken after movement, so the jump press shows on the first airborne one. */
+	if (i + 1 < count && (samples[i].flags & BOT_SFJ_REPLAY_FLAG_GROUNDED) &&
+		!(samples[i + 1].flags & BOT_SFJ_REPLAY_FLAG_GROUNDED) && samples[i + 1].up > 0)
+		return &samples[i + 1];
+	return (samples[i].flags & BOT_SFJ_REPLAY_FLAG_GROUNDED) ? &samples[i] : NULL;
+}
+
 static const float *BotSFJ_TrackEntryPosition(const bot_sfj_track_route_t *route, int node)
 {
 	return route->nodeGroundMs[node] >= 0 ? route->nodeTakeoff[node] :
@@ -6635,7 +6673,7 @@ static void BotSFJ_ParseTrackRoute(const char **text, const char *path)
 				sample.speed < 0.0f || sample.node < 0 || sample.node >= BOT_SFJ_TRACK_MAX_NODES ||
 				sample.forward < -127 || sample.forward > 127 ||
 				sample.right < -127 || sample.right > 127 || sample.up < -127 || sample.up > 127 ||
-				sample.flags < 0 || sample.flags > 31 ||
+				sample.flags < 0 || sample.flags > BOT_SFJ_REPLAY_FLAG_MAX ||
 				(route.sampleCount && sample.timeMs <
 					g_botSfjReplaySamples[g_botSfjReplayCount - 1].timeMs))
 			{
@@ -6657,15 +6695,17 @@ static void BotSFJ_ParseTrackRoute(const char **text, const char *path)
 				route.sampleCount++;
 			}
 		}
-		else if (!Q_stricmp(token, "wallrun"))
+		else if (!Q_stricmp(token, "wallrun") || !Q_stricmp(token, "sidewallrun"))
 		{
 			bot_sfj_replay_wallrun_t run;
+			const qboolean sideRun = !Q_stricmp(token, "sidewallrun") ? qtrue : qfalse;
 
 			memset(&run, 0, sizeof(run));
 			if (COM_ParseInt(text, &run.node) || !BotSFJ_ParseRouteVector(text, run.origin) ||
 				COM_ParseFloat(text, &run.yaw) || COM_ParseInt(text, &run.airMs) ||
 				COM_ParseInt(text, &run.jumpOffMs) || COM_ParseInt(text, &run.exitKind) ||
-				COM_ParseInt(text, &run.inferred) || !isfinite(run.yaw))
+				COM_ParseInt(text, &run.inferred) || !isfinite(run.yaw) ||
+				(sideRun && (COM_ParseInt(text, &run.side) || (run.side != -1 && run.side != 1))))
 			{
 				valid = qfalse;
 				continue;
@@ -9624,6 +9664,8 @@ static int BotSFJ_PickTrackRoute(bot_state_t *bs, const playerState_t *ps,
 	float bestScore = 0.0f;
 	int best = -1, destination = -1;
 	int bestBacktrack = 1;
+	int bestEscape = 0;
+	const int preferEscape = fleeFrom && bot_strafe_escaperoutes.integer;
 	int i, j, planningPass;
 	static int routeDebugAt[MAX_CLIENTS];
 	const int count = g_botSfjTrackRouteCount;
@@ -9648,6 +9690,9 @@ static int BotSFJ_PickTrackRoute(bot_state_t *bs, const playerState_t *ps,
 		if (replacements[i] >= 0 && (!BotSFJ_TrackRetryAllows(replacements[i],
 			bs->sfjRouteRetryUntil, level.time) || replacements[i] == exclude ||
 			!BotSFJ_HopAvailable(bs, ps, &g_botSfjTrackRoutes[replacements[i]], 0)))
+			replacements[i] = -1;
+		/* A retreat keeps the human's escape line even if a faster route covers it. */
+		if (preferEscape && g_botSfjTrackRoutes[i].escape)
 			replacements[i] = -1;
 		if (replacements[i] >= 0)
 		{
@@ -10154,10 +10199,12 @@ static int BotSFJ_PickTrackRoute(bot_state_t *bs, const playerState_t *ps,
 				routeScores[first[i]] = score;
 				bestDestination[first[i]] = i;
 			}
-			if (BotSFJ_ForwardRouteBetter(score, backtrack[first[i]], bestScore, bestBacktrack))
+			if (BotSFJ_PreferredRouteBetter(preferEscape && g_botSfjTrackRoutes[first[i]].escape,
+				bestEscape, score, backtrack[first[i]], bestScore, bestBacktrack))
 			{
 				destination = i;
 				best = first[i];
+				bestEscape = preferEscape && g_botSfjTrackRoutes[best].escape;
 				bestScore = score;
 				bestBacktrack = backtrack[first[i]];
 			}
@@ -10379,6 +10426,8 @@ static qboolean BotSFJ_SeekRouteStart(bot_state_t *bs, const playerState_t *ps,
 	const qboolean humanConnected = BotHasConnectedHumans();
 	int i, n, best = -1, used, planningPass;
 	int bestBacktrack = 1;
+	int bestEscape = 0;
+	const int preferEscape = fleeFrom && bot_strafe_escaperoutes.integer;
 	float bestScore = -999999.0f, forwardSpeed;
 	qboolean goalVisible;
 	vec3_t forward;
@@ -10567,10 +10616,11 @@ static qboolean BotSFJ_SeekRouteStart(bot_state_t *bs, const playerState_t *ps,
 				if (score > 0.0f)
 					score *= BotSFJ_TrackDeathPreference(route, context);
 				used = BotSFJ_WalkPath(i, parent, count, path, BOT_SFJ_WALK_PATH_MAX);
-				if (!used || !BotSFJ_ForwardRouteBetter(score, backtrack[first[i]],
-					bestScore, bestBacktrack))
+				if (!used || !BotSFJ_PreferredRouteBetter(preferEscape && route->escape, bestEscape,
+					score, backtrack[first[i]], bestScore, bestBacktrack))
 					continue;
 				best = i;
+				bestEscape = preferEscape && route->escape;
 				bestScore = score;
 				bestBacktrack = backtrack[first[i]];
 				bs->sfjWalkCount = used;
@@ -11740,7 +11790,7 @@ static qboolean BotSFJ_GetTrackRouteCorridor(bot_state_t *bs, const playerState_
 	}
 	if (grounded && !bs->sfjRouteHopLaunched &&
 		bs->sfjRouteGroundNode != bs->sfjRouteNode + 1 &&
-		bs->sfjRouteNode < bs->sfjRouteEndNode)
+		bs->sfjRouteNode < bs->sfjRouteEndNode && !BotSFJ_EscapeGroundSegment(bs))
 	{
 		const int node = bs->sfjRouteNode;
 		const float *from = node ? route->node[node - 1] : route->start;
@@ -11992,7 +12042,8 @@ static qboolean BotSFJ_GetTrackRouteCorridor(bot_state_t *bs, const playerState_
 	}
 	if (level.time - bs->sfjRouteTime >
 		BotSFJ_TrackNodeTimeout((int)BotSFJ_ClampSetting(bot_strafe_nodetimeout.value, 1000.0f, 15000.0f),
-			route->nodeAirMs[bs->sfjRouteNode], loosen))
+			route->nodeAirMs[bs->sfjRouteNode], loosen) +
+		(BotSFJ_EscapeGroundSegment(bs) ? route->nodeGroundMs[bs->sfjRouteNode] : 0))
 	{
 		BotSFJ_FinishTrackAttempt(bs, qfalse, qtrue);
 		BotSFJ_EndTrackRoute(bs, "recorded route node not reached in time, back to waypoints");
@@ -14709,13 +14760,14 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 	}
 	if (BotSFJ_RouteEntryKind(bs) == STRAFE_ROUTE_ENTRY_ROLL ||
 		(BotSFJ_RouteEntryKind(bs) == STRAFE_ROUTE_ENTRY_WALLRUN && grounded &&
-		 !bs->sfjRouteHopLaunched))
+		 !bs->sfjRouteHopLaunched) || BotSFJ_EscapeGroundSample(bs, grounded))
 	{
 		const bot_sfj_track_route_t *route = &g_botSfjTrackRoutes[bs->sfjRoute - 1];
 		const bot_sfj_replay_sample_t *samples = BotSFJ_RouteSamples(bs->sfjRoute - 1);
-		const bot_sfj_replay_sample_t *sample = samples && bs->sfjReplayActive &&
+		const bot_sfj_replay_sample_t *ground = BotSFJ_EscapeGroundSample(bs, grounded);
+		const bot_sfj_replay_sample_t *sample = ground ? ground : (samples && bs->sfjReplayActive &&
 			bs->sfjReplaySample >= 0 && bs->sfjReplaySample < route->sampleCount ?
-			&samples[bs->sfjReplaySample] : NULL;
+			&samples[bs->sfjReplaySample] : NULL);
 		const int forward = sample ? BotSFJ_ReplaySign(sample->forward) : 1;
 		const int right = sample ? BotSFJ_ReplaySign(sample->right) : 0;
 		const float speed = sqrtf(ps->velocity[0] * ps->velocity[0] +
@@ -14744,6 +14796,10 @@ static void BotSFJ_ApplyInput(bot_state_t *bs, bot_input_t *bi, int time, int el
 			candidate.actionflags |= ACTION_CROUCH;
 		if (!rollEntry && sample && (sample->flags & BOT_SFJ_REPLAY_FLAG_JUMP))
 			candidate.actionflags |= ACTION_JUMP;
+		if (ground && ground->up > 0 && !(ps->pm_flags & PMF_JUMP_HELD))
+			candidate.actionflags |= ACTION_JUMP;
+		if (ground && (ground->flags & (BOT_SFJ_REPLAY_FLAG_CROUCH | BOT_SFJ_REPLAY_FLAG_ROLL)))
+			candidate.actionflags |= ACTION_CROUCH;
 		if (bs->sfjPhase != (grounded ? BOT_SFJ_PHASE_PREPARE : BOT_SFJ_PHASE_AIR))
 			bs->sfjPhaseTime = time;
 		bs->sfjPhase = grounded ? BOT_SFJ_PHASE_PREPARE : BOT_SFJ_PHASE_AIR;
@@ -15268,7 +15324,7 @@ static void BotSFJ_ApplyRouteWallRun(bot_state_t *bs, bot_input_t *bi, int time)
 		const qboolean levitation = bot_forcepowers.integer &&
 			!(g_forcePowerDisable.integer & (1 << FP_LEVITATION)) &&
 			(ps->fd.forcePowersKnown & (1 << FP_LEVITATION)) &&
-			ps->fd.forcePowerLevel[FP_LEVITATION] > FORCE_LEVEL_2 && ps->fd.forcePower > 0 &&
+			ps->fd.forcePowerLevel[FP_LEVITATION] > FORCE_LEVEL_1 && ps->fd.forcePower > 0 &&
 			!(ps->stats[STAT_RESTRICTIONS] & (JAPRO_RESTRICT_BHOP | JAPRO_RESTRICT_SUPERJUMP)) &&
 			!(self->client->saber[0].saberFlags & SFL_NO_WALL_RUNS) &&
 			!(self->client->saber[1].saberFlags & SFL_NO_WALL_RUNS) &&
@@ -15294,6 +15350,10 @@ static void BotSFJ_ApplyRouteWallRun(bot_state_t *bs, bot_input_t *bi, int time)
 			if ((bs->sfjRouteWallDone & (1 << i)) || candidate->node < bs->sfjRouteNode - 1 ||
 				candidate->node > bs->sfjRouteNode || !BotSFJ_RouteWallRunInReach(ps->origin, candidate))
 				continue;
+			/* Side runs start from the ground; vertical runs need force jump 3. */
+			if (candidate->side ? ps->groundEntityNum == ENTITYNUM_NONE :
+				ps->fd.forcePowerLevel[FP_LEVITATION] <= FORCE_LEVEL_2)
+				continue;
 			score = BotSFJ_VerticalWallRunPriority(
 				bs->sfjIntent == BOT_SFJ_INTENT_RETREAT,
 				candidate->node + 1 < route->nodeCount,
@@ -15308,32 +15368,53 @@ static void BotSFJ_ApplyRouteWallRun(bot_state_t *bs, bot_input_t *bi, int time)
 		}
 		if (!run)
 			return;
-		/* The engine needs a wall within 32 units straight along the view yaw. */
 		VectorSet(angles, 0.0f, run->yaw, 0.0f);
-		AngleVectors(angles, forward, NULL, NULL);
-		VectorMA(ps->origin, 40.0f, forward, end);
-		JP_Trace(&tr, ps->origin, self->r.mins, self->r.maxs, end, bs->client, MASK_PLAYERSOLID, qfalse, 0, 0);
-		if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f || tr.entityNum != ENTITYNUM_WORLD ||
-			fabsf(tr.plane.normal[2]) > 0.2f || DotProduct(forward, tr.plane.normal) > -0.7f)
-			return;
-		bs->sfjRouteWallStage = ps->groundEntityNum != ENTITYNUM_NONE ? 5 : 1;
-		bs->sfjRouteWallUntil = time + (bs->sfjRouteWallStage == 5 ? 500 : 300);
+		if (run->side)
+		{
+			vec3_t right, mins = { -15.0f, -15.0f, 0.0f }, maxs = { 15.0f, 15.0f, 24.0f };
+
+			/* The engine needs a wall within 16 units on the recorded side. */
+			AngleVectors(angles, NULL, right, NULL);
+			VectorScale(right, (float)run->side, right);
+			VectorMA(ps->origin, 16.0f, right, end);
+			JP_Trace(&tr, ps->origin, mins, maxs, end, bs->client, MASK_PLAYERSOLID, qfalse, 0, 0);
+			if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f || tr.entityNum != ENTITYNUM_WORLD ||
+				tr.plane.normal[2] < 0.0f || tr.plane.normal[2] > 0.4f ||
+				DotProduct(right, tr.plane.normal) > -0.7f)
+				return;
+		}
+		else
+		{
+			/* The engine needs a wall within 32 units straight along the view yaw. */
+			AngleVectors(angles, forward, NULL, NULL);
+			VectorMA(ps->origin, 40.0f, forward, end);
+			JP_Trace(&tr, ps->origin, self->r.mins, self->r.maxs, end, bs->client, MASK_PLAYERSOLID, qfalse, 0, 0);
+			if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f || tr.entityNum != ENTITYNUM_WORLD ||
+				fabsf(tr.plane.normal[2]) > 0.2f || DotProduct(forward, tr.plane.normal) > -0.7f)
+				return;
+		}
+		bs->sfjRouteWallSide = run->side;
+		bs->sfjRouteWallStage = run->side ? 6 : (ps->groundEntityNum != ENTITYNUM_NONE ? 5 : 1);
+		bs->sfjRouteWallUntil = time + (bs->sfjRouteWallStage >= 5 ? 500 : 300);
 		bs->sfjRouteWallJumpOffMs = run->jumpOffMs;
 		bs->sfjRouteWallExit = run->exitKind;
 		bs->sfjWallRunYaw = run->yaw;
-		BotSFJ_DebugInfo(bs, va("replaying recorded%s wallrun %d at node %d: wall time %d ms before the %s",
-			run->inferred ? " (inferred)" : "", bs->sfjRouteWallIndex, run->node,
-			run->jumpOffMs, run->exitKind == 1 ? "second jump off the wall" :
+		BotSFJ_DebugInfo(bs, va("replaying recorded%s %s wallrun %d at node %d: wall time %d ms before the %s",
+			run->inferred ? " (inferred)" : "", run->side < 0 ? "left" : run->side ? "right" : "vertical",
+			bs->sfjRouteWallIndex, run->node, run->jumpOffMs, run->exitKind == 1 ? "second jump off the wall" :
 				run->exitKind == 2 ? "ledge flip" : "drop off"));
 	}
 	bs->sfjOwnsInput = qtrue;
-	bi->viewangles[YAW] = bs->sfjWallRunYaw;
-	bs->viewangles[YAW] = bs->ideal_viewangles[YAW] = bs->sfjWallRunYaw;
+	/* The engine steers the view along the wall during a side run. */
+	bi->viewangles[YAW] = bs->sfjRouteWallStage >= 7 ? ps->viewangles[YAW] : bs->sfjWallRunYaw;
+	bs->viewangles[YAW] = bs->ideal_viewangles[YAW] = bi->viewangles[YAW];
 	VectorClear(bi->dir);
 	bi->speed = 400.0f;
 	bi->actionflags &= ~(ACTION_MOVEFORWARD | ACTION_MOVEBACK | ACTION_MOVELEFT | ACTION_MOVERIGHT |
 		ACTION_JUMP | ACTION_DELAYEDJUMP | ACTION_CROUCH | ACTION_WALK);
 	bi->actionflags |= ACTION_MOVEFORWARD;
+	if (bs->sfjRouteWallStage >= 6)
+		bi->actionflags |= bs->sfjRouteWallSide < 0 ? ACTION_MOVELEFT : ACTION_MOVERIGHT;
 	switch (bs->sfjRouteWallStage)
 	{
 	case 1:
@@ -15401,6 +15482,53 @@ static void BotSFJ_ApplyRouteWallRun(bot_state_t *bs, bot_input_t *bi, int time)
 			bs->sfjRouteWallUntil = time + 300;
 		}
 		else if (!(ps->pm_flags & PMF_JUMP_HELD))
+			bi->actionflags |= ACTION_JUMP;
+		break;
+	case 6:
+		/* Side run takeoff: forward, strafe into the wall and jump from the ground. */
+		if (ps->legsAnim == BOTH_WALL_RUN_LEFT || ps->legsAnim == BOTH_WALL_RUN_RIGHT)
+		{
+			bs->sfjRouteWallStage = 7;
+			bs->sfjRouteWallStart = time;
+			bs->sfjRouteWallUntil = time + 3000;
+		}
+		else if (ps->groundEntityNum != ENTITYNUM_NONE && !(ps->pm_flags & PMF_JUMP_HELD))
+			bi->actionflags |= ACTION_JUMP;
+		break;
+	case 7:
+		if (ps->legsAnim != BOTH_WALL_RUN_LEFT && ps->legsAnim != BOTH_WALL_RUN_RIGHT)
+		{
+			BotSFJ_RouteWallRunEnd(bs, time, va("left the side wall after %d ms (human %d ms)",
+				time - bs->sfjRouteWallStart, bs->sfjRouteWallJumpOffMs));
+			return;
+		}
+		onWallMs = time - bs->sfjRouteWallStart;
+		if (bs->sfjRouteWallExit == 1 &&
+			BotSFJ_SideRunJumpOffDue(onWallMs, ps->legsTimer, bs->sfjRouteWallJumpOffMs))
+		{
+			vec3_t away;
+
+			VectorSet(angles, 0.0f, ps->viewangles[YAW], 0.0f);
+			AngleVectors(angles, NULL, away, NULL);
+			VectorScale(away, (float)-bs->sfjRouteWallSide, away);
+			if (BotNav_CheckInstantDeathHazardSample(bs, away, 96.0f, 512.0f) ||
+				BotNav_CheckInstantDeathHazardSample(bs, away, 192.0f, 512.0f))
+			{
+				bs->sfjRouteWallExit = 0;
+				BotSFJ_DebugInfo(bs, "recorded side wallrun jump-off lands on a hazard; riding the wall instead");
+			}
+			else if (!(ps->pm_flags & PMF_JUMP_HELD))
+			{
+				bi->actionflags |= ACTION_JUMP;
+				bs->sfjRouteWallStage = 8;
+				bs->sfjRouteWallUntil = time + 300;
+			}
+		}
+		break;
+	case 8:
+		if (ps->legsAnim != BOTH_WALL_RUN_LEFT && ps->legsAnim != BOTH_WALL_RUN_RIGHT)
+			BotSFJ_RouteWallRunEnd(bs, time, NULL);
+		else
 			bi->actionflags |= ACTION_JUMP;
 		break;
 	default:

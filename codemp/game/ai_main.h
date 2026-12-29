@@ -969,6 +969,7 @@ typedef struct bot_state_s
 	int					sfjRouteWallDone;	// bitmask of wallruns already used this attempt
 	int					sfjRouteWallJumpOffMs;	// human wall time before the second jump (0 = no jump-off)
 	int					sfjRouteWallExit;	// 1 jumped off, 2 ledge flip, 0 dropped off
+	int					sfjRouteWallSide;	// 0 vertical, -1/1 side run with the wall left/right
 	float				navHazardYaw;		// combat hazard detour move yaw
 	int					navHazardUntil;
 	int					navHazardDebugTime;
