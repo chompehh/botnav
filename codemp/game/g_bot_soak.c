@@ -96,7 +96,6 @@ typedef struct {
 	vec3_t arena;
 	int stateTime;
 	int stillTime;
-	int trials;
 	qboolean saberMode;
 	int attacker;		/* slot */
 	int swing;
@@ -130,6 +129,7 @@ static struct {
 	int kickTrials;
 	int saberTrials;
 	int throwTrials;
+	qboolean nextSaber;
 	int unflushed;
 	int statusTime;
 	botSoakThrowStat_t throwStats[BOTSOAK_THROW_WIDTHS][BOTSOAK_THROW_OPTIONS];
@@ -759,7 +759,8 @@ static void G_BotSoakNextTrial(botSoakPair_t *pair, int index)
 	const int program = bot_soakprogram.integer;
 	qboolean kick = (program & BOTSOAK_PROGRAM_FLIPKICK) ? qtrue : qfalse;
 	const qboolean saber = (program & BOTSOAK_PROGRAM_SABER) ? qtrue : qfalse;
-	int i, found = 0;
+	int i, attempt, found, bots[2], kickPairs = 0, saberPairs = 0;
+	qboolean saberMode;
 
 	if (kick && g_flipKick.integer <= 0)
 	{
@@ -774,22 +775,55 @@ static void G_BotSoakNextTrial(botSoakPair_t *pair, int index)
 		G_BotSoakReleasePair(pair);
 		return;
 	}
-	/* with both labs on, pairs take turns */
-	i = saber && (!kick || ((index + pair->trials) & 1));
-	if (pair->state != BOTSOAK_IDLE && pair->saberMode != (qboolean)i)
-		G_BotSoakReleasePair(pair);
-	pair->saberMode = i ? qtrue : qfalse;
-	VectorCopy(soak.arenas[index % soak.arenaCount], pair->arena);
-	if (pair->state == BOTSOAK_IDLE || !G_BotSoakArenaFit(pair->bot[0], pair->saberMode) ||
-		!G_BotSoakArenaFit(pair->bot[1], pair->saberMode))
+	for (i = 0; i < BOTSOAK_MAX_PAIRS; i++)
+	{
+		const botSoakPair_t *other = &soak.pairs[i];
+
+		if (other == pair || other->state == BOTSOAK_IDLE || other->state == BOTSOAK_FIGHT)
+			continue;
+		if (other->saberMode)
+			saberPairs++;
+		else
+			kickPairs++;
+	}
+	saberMode = saber && (!kick || BotSoak_PreferSaber(kickPairs, saberPairs, soak.nextSaber));
+	for (attempt = 0; attempt < 2; attempt++)
+	{
+		found = 0;
+		/* Retain this pair where possible, including when switching labs. */
+		if (pair->state != BOTSOAK_IDLE &&
+			G_BotSoakArenaFit(pair->bot[0], saberMode) && G_BotSoakArenaFit(pair->bot[1], saberMode))
+		{
+			bots[0] = pair->bot[0];
+			bots[1] = pair->bot[1];
+			found = 2;
+		}
+		for (i = 0; i < level.maxclients && found < 2; i++)
+		{
+			const botSoakPair_t *owner = G_BotSoakPairOf(i);
+
+			if (G_BotSoakArenaFit(i, saberMode) && (!owner || owner == pair) && !G_BotSoakThrowerOf(i))
+				bots[found++] = i;
+		}
+		if (found == 2)
+			break;
+		if (!kick || !saber)
+			break;
+		saberMode = !saberMode;
+	}
+	if (found < 2)
 	{
 		G_BotSoakReleasePair(pair);
-		for (i = 0; i < level.maxclients && found < 2; i++)
-			if (G_BotSoakArenaFit(i, pair->saberMode) && !G_BotSoakPairOf(i) && !G_BotSoakThrowerOf(i))
-				pair->bot[found++] = i;
-		if (found < 2)
-			return;
+		return;
 	}
+	if (pair->state != BOTSOAK_IDLE &&
+		(pair->saberMode != saberMode || pair->bot[0] != bots[0] || pair->bot[1] != bots[1]))
+		G_BotSoakReleasePair(pair);
+	pair->bot[0] = bots[0];
+	pair->bot[1] = bots[1];
+	pair->saberMode = saberMode;
+	soak.nextSaber = !saberMode;
+	VectorCopy(soak.arenas[index % soak.arenaCount], pair->arena);
 	G_BotSoakReset(pair);
 }
 
@@ -1002,7 +1036,6 @@ static void G_BotSoakPairFrame(botSoakPair_t *pair, int index, qboolean humans)
 				G_BotSoakSaberFinish(pair);
 			else
 				G_BotSoakFinish(pair);
-			pair->trials++;
 			G_BotSoakNextTrial(pair, index);
 		}
 		break;
@@ -1241,24 +1274,32 @@ static void G_BotSoakReversePath(void)
 
 static void G_BotSoakThrowStart(void)
 {
-	int i;
+	int i, pass, candidate = -1;
+	botSoakPair_t *owner = NULL;
 
 	soak.thr.retryTime = level.time + 1000;
-	if (!G_BotSoakThrowFit(soak.thr.bot) || G_BotSoakPairOf(soak.thr.bot) || G_BotSoakThrowerOf(soak.thr.bot))
+	/* Prefer a free bot; if necessary reclaim one from a scripted pair, never a normal fight. */
+	for (pass = 0; pass < 2 && candidate < 0; pass++)
 	{
-		for (i = 1; i < level.maxclients; i++)
+		for (i = 0; i < level.maxclients; i++)
 		{
 			const int n = (soak.thr.bot + i) % level.maxclients;
+			botSoakPair_t *pair = G_BotSoakPairOf(n);
 
-			if (G_BotSoakThrowFit(n) && !G_BotSoakPairOf(n) && !G_BotSoakThrowerOf(n))
-				break;
+			if (!G_BotSoakThrowFit(n) || G_BotSoakThrowerOf(n) ||
+				g_entities[n].client->ps.saberInFlight ||
+				(!pass && pair) || (pass && (!pair || pair->state == BOTSOAK_FIGHT)))
+				continue;
+			candidate = n;
+			owner = pair;
+			break;
 		}
-		if (i == level.maxclients)
-			return;
-		soak.thr.bot = (soak.thr.bot + i) % level.maxclients;
 	}
-	if (g_entities[soak.thr.bot].client->ps.saberInFlight || !G_BotSoakBuildPath())
+	if (candidate < 0 || !G_BotSoakBuildPath())
 		return;
+	if (owner)
+		G_BotSoakReleasePair(owner);
+	soak.thr.bot = candidate;
 	soak.thr.next = 1;
 	soak.thr.done = 0.0f;
 	soak.thr.viewYaw = G_BotSoakSegmentYaw();
@@ -1420,7 +1461,10 @@ static void G_BotSoakThrowStep(void)
 		break;
 	case BOTSOAK_RECOVER:
 		if (!ps->saberInFlight || elapsed > BOTSOAK_RECOVER_MS)
+		{
 			G_BotSoakThrowStop();
+			soak.thr.retryTime = level.time;
+		}
 		break;
 	default:
 		break;
@@ -1440,9 +1484,19 @@ static void G_BotSoakThrowFrame(qboolean humans)
 	}
 	for (i = 0; i < BOTSOAK_MAX_THROWERS; i++)
 	{
+		const botSoakState_t previous = soak.throwers[i].state;
+
 		soak.thr = soak.throwers[i];
 		if (i < wanted)
+		{
 			G_BotSoakThrowStep();
+			/* Restart a completed throw before arena pairs can claim its bot. */
+			if (previous == BOTSOAK_RECOVER && soak.thr.state == BOTSOAK_IDLE)
+			{
+				soak.throwers[i] = soak.thr;
+				G_BotSoakThrowStep();
+			}
+		}
 		else
 			G_BotSoakThrowStop();
 		soak.throwers[i] = soak.thr;
@@ -1726,9 +1780,9 @@ void G_BotSoakFrame(void)
 	if (bot_soakprogram.integer & (BOTSOAK_ARENA_LABS | BOTSOAK_PROGRAM_THROW))
 		G_BotSoakLoad();
 	humans = G_BotSoakHumanPlaying();
-	/* arena pairs claim bots first; throwers and the route soak get the rest */
-	G_BotSoakArenaFrame(humans);
+	/* Throwers claim bots first; arena pairs and route soak use the remainder. */
 	G_BotSoakThrowFrame(humans);
+	G_BotSoakArenaFrame(humans);
 	G_BotSoakStatus();
 	G_BotSoakSightFrame();
 	for (i = 0; i < BOTSOAK_MAX_PAIRS; i++)

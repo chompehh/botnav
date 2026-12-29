@@ -9,6 +9,16 @@ static int OptionFor(int approach, int delayIndex, int lateralIndex)
 	return (approach * BOTSOAK_DELAYS + delayIndex) * BOTSOAK_LATERALS + lateralIndex;
 }
 
+BOOST_AUTO_TEST_CASE(arena_lab_scheduling_balances_active_pairs_and_alternates_ties)
+{
+	BOOST_CHECK_EQUAL(BotSoak_PreferSaber(0, 0, 0), 0);
+	BOOST_CHECK_EQUAL(BotSoak_PreferSaber(0, 0, 1), 1);
+	BOOST_CHECK_EQUAL(BotSoak_PreferSaber(1, 0, 0), 1);
+	BOOST_CHECK_EQUAL(BotSoak_PreferSaber(0, 1, 1), 0);
+	BOOST_CHECK_EQUAL(BotSoak_PreferSaber(2, 1, 0), 1);
+	BOOST_CHECK_EQUAL(BotSoak_PreferSaber(1, 2, 1), 0);
+}
+
 BOOST_AUTO_TEST_CASE(spawn_distance_stays_in_its_bin)
 {
 	for (int bin = 0; bin < BOTSOAK_DIST_BINS; bin++)
