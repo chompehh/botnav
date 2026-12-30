@@ -31681,6 +31681,8 @@ static void NewBotAI_DebugMotorPreference(bot_state_t *bs, int kind,
 		profile->pitchRate);
 }
 
+#define NEWBOTAI_THROW_ISOLATION_RAISE 5.0f	/* degrees */
+
 static qboolean NewBotAI_SaberThrowCorridor(bot_state_t *bs, const vec3_t origin,
 	const vec3_t mins, const vec3_t maxs, const vec3_t preferred, vec3_t direction)
 {
@@ -31960,8 +31962,16 @@ static void NewBotAI_AdjustSaberThrowLead(bot_state_t *bs)
 				eye, bs->saberThrowLane, aim);
 		if (NewBotAI_SaberThrowSteeringRay(eye, saber->r.currentOrigin, aim, direction))
 		{
+			qboolean raised;
+
 			vectoangles(direction, angles);
-			if (NewBotAI_SaberThrowTrace(bs, angles,
+			/* fly a little high to spare the ground far away, unless that path is blocked */
+			angles[PITCH] -= NEWBOTAI_THROW_ISOLATION_RAISE;
+			raised = NewBotAI_SaberThrowTrace(bs, angles,
+				(newbotai_throw_phase_t)bs->saberThrowPhase, endpoint);
+			if (!raised)
+				angles[PITCH] += NEWBOTAI_THROW_ISOLATION_RAISE;
+			if (raised || NewBotAI_SaberThrowTrace(bs, angles,
 				(newbotai_throw_phase_t)bs->saberThrowPhase, endpoint))
 			{
 				bs->saberThrowIsolationCandidate = advancing && bs->saberThrowIsolationMode >= 0 &&
