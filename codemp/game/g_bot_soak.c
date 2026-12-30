@@ -49,6 +49,7 @@ All learn into botsoak.db.
 #define BOTSOAK_LOS_REGAIN_MS		5000	/* hidden longer than this is an escape */
 #define BOTSOAK_LOS_RANGE			2048.0f
 #define BOTSOAK_ARENA_LABS			(BOTSOAK_PROGRAM_FLIPKICK | BOTSOAK_PROGRAM_SABER)
+#define BOTSOAK_MATCH_QUEUE			128
 
 extern void saberBackToOwner(gentity_t *saberent);
 extern bot_state_t *botstates[MAX_CLIENTS];
@@ -61,6 +62,17 @@ typedef enum {
 	BOTSOAK_RECOVER,
 	BOTSOAK_FIGHT		/* a player joined: the pair finishes its duel unscripted */
 } botSoakState_t;
+
+typedef struct {
+	sqlite3_int64 runId;
+	int time, saber, controlled, bin, ctx, attacker;
+	int option[2], style[2], damage[2];
+	float distance;
+	int fps, flipKick, duelFlipKick, saberDuelDamage, settingsChanged;
+	int bot[2], gametype;
+	vec3_t arena;
+	char flipScale[32], saberScale[32];
+} botSoakMatch_t;
 
 typedef struct {
 	botSoakState_t state;
@@ -104,6 +116,7 @@ typedef struct {
 	int saberOption;
 	int attack;			/* attacker footing/aim code */
 	botSoakSaber_t reply;
+	botSoakMatch_t match;
 } botSoakPair_t;
 
 typedef struct {
@@ -132,6 +145,10 @@ static struct {
 	qboolean nextSaber;
 	int unflushed;
 	int statusTime;
+	sqlite3_int64 runId;
+	int matchCount;
+	qboolean matchQueueWarned;
+	botSoakMatch_t matches[BOTSOAK_MATCH_QUEUE];
 	botSoakThrowStat_t throwStats[BOTSOAK_THROW_WIDTHS][BOTSOAK_THROW_OPTIONS];
 	qboolean throwDirty[BOTSOAK_THROW_WIDTHS][BOTSOAK_THROW_OPTIONS];
 	botSoakThrowRun_t throwers[BOTSOAK_MAX_THROWERS];
@@ -257,6 +274,20 @@ static qboolean G_BotSoakOpen(void)
 		"PRIMARY KEY(map, sx, sy, sz, hop, ctx, option))");
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS los(map TEXT, cx INTEGER, cy INTEGER, cz INTEGER, "
 		"octant INTEGER, n INTEGER, regained INTEGER, regain_ms INTEGER, PRIMARY KEY(map, cx, cy, cz, octant))");
+	if (!G_BotSoakExec("CREATE TABLE IF NOT EXISTS matchup_run("
+		"id INTEGER PRIMARY KEY, map TEXT NOT NULL, started_utc TEXT NOT NULL)") ||
+		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS matchup("
+		"run_id INTEGER NOT NULL, time_ms INTEGER, saber INTEGER, controlled INTEGER, "
+		"bin INTEGER, distance REAL, ctx INTEGER, attacker INTEGER, option0 INTEGER, option1 INTEGER, "
+		"style0 INTEGER, style1 INTEGER, damage0 INTEGER, damage1 INTEGER, fps INTEGER, "
+		"flipkick INTEGER, duel_flipkick INTEGER, flip_scale TEXT, saber_scale TEXT, "
+		"saber_duel_damage INTEGER, settings_changed INTEGER, bot0 INTEGER, bot1 INTEGER, "
+		"arena_x REAL, arena_y REAL, arena_z REAL, gametype INTEGER)"))
+	{
+		sqlite3_close(soak.db);
+		soak.db = NULL;
+		return qfalse;
+	}
 	G_BotSoakExec(va("PRAGMA user_version=%d", BOTSOAK_SCHEMA));
 	return qtrue;
 }
@@ -356,6 +387,20 @@ static void G_BotSoakLoad(void)
 	sqlite3_finalize(stmt);
 	stmt = NULL;
 	trap->Cvar_VariableStringBuffer("mapname", map, sizeof(map));
+	if (sqlite3_prepare_v2(soak.db, "INSERT INTO matchup_run(map, started_utc) VALUES (?, datetime('now'))",
+		-1, &stmt, NULL) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 1, map, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+		sqlite3_step(stmt) != SQLITE_DONE)
+	{
+		trap->Print("botsoak: could not start matchup recording: %s\n", sqlite3_errmsg(soak.db));
+		sqlite3_finalize(stmt);
+		sqlite3_close(soak.db);
+		soak.db = NULL;
+		return;
+	}
+	soak.runId = sqlite3_last_insert_rowid(soak.db);
+	sqlite3_finalize(stmt);
+	stmt = NULL;
 	if (sqlite3_prepare_v2(soak.db, "SELECT x, y, z FROM arenas WHERE map = ? ORDER BY rowid",
 		-1, &stmt, NULL) == SQLITE_OK)
 	{
@@ -382,10 +427,7 @@ static void G_BotSoakFlush(void)
 		return;
 	if (sqlite3_prepare_v2(soak.db, "INSERT OR REPLACE INTO flipkick VALUES (?, ?, ?, ?, ?, ?, ?)",
 		-1, &stmt, NULL) != SQLITE_OK)
-	{
-		G_BotSoakExec("ROLLBACK");
-		return;
-	}
+		goto failed;
 	for (bin = 0; bin < BOTSOAK_DIST_BINS; bin++)
 	{
 		for (option = 0; option < BOTSOAK_OPTIONS; option++)
@@ -401,7 +443,8 @@ static void G_BotSoakFlush(void)
 			sqlite3_bind_int(stmt, 5, stat->losses);
 			sqlite3_bind_int(stmt, 6, stat->dealt);
 			sqlite3_bind_int(stmt, 7, stat->taken);
-			sqlite3_step(stmt);
+			if (sqlite3_step(stmt) != SQLITE_DONE)
+				goto failed;
 			sqlite3_reset(stmt);
 		}
 	}
@@ -409,10 +452,7 @@ static void G_BotSoakFlush(void)
 	stmt = NULL;
 	if (sqlite3_prepare_v2(soak.db, "INSERT OR REPLACE INTO throwiso VALUES (?, ?, ?, ?, ?, ?, ?)",
 		-1, &stmt, NULL) != SQLITE_OK)
-	{
-		G_BotSoakExec("ROLLBACK");
-		return;
-	}
+		goto failed;
 	for (bin = 0; bin < BOTSOAK_THROW_WIDTHS; bin++)
 	{
 		for (option = 0; option < BOTSOAK_THROW_OPTIONS; option++)
@@ -428,7 +468,8 @@ static void G_BotSoakFlush(void)
 			sqlite3_bind_int(stmt, 5, stat->aliveMs);
 			sqlite3_bind_int(stmt, 6, stat->progress);
 			sqlite3_bind_int(stmt, 7, stat->early);
-			sqlite3_step(stmt);
+			if (sqlite3_step(stmt) != SQLITE_DONE)
+				goto failed;
 			sqlite3_reset(stmt);
 		}
 	}
@@ -436,10 +477,7 @@ static void G_BotSoakFlush(void)
 	stmt = NULL;
 	if (sqlite3_prepare_v2(soak.db, "INSERT OR REPLACE INTO saber VALUES (?, ?, ?, ?, ?, ?, ?)",
 		-1, &stmt, NULL) != SQLITE_OK)
-	{
-		G_BotSoakExec("ROLLBACK");
-		return;
-	}
+		goto failed;
 	for (bin = 0; bin < BOTSOAK_SABER_CTX; bin++)
 	{
 		for (option = 0; option < BOTSOAK_SABER_OPTIONS; option++)
@@ -455,7 +493,8 @@ static void G_BotSoakFlush(void)
 			sqlite3_bind_int(stmt, 5, stat->losses);
 			sqlite3_bind_int(stmt, 6, stat->dealt);
 			sqlite3_bind_int(stmt, 7, stat->taken);
-			sqlite3_step(stmt);
+			if (sqlite3_step(stmt) != SQLITE_DONE)
+				goto failed;
 			sqlite3_reset(stmt);
 		}
 	}
@@ -463,10 +502,7 @@ static void G_BotSoakFlush(void)
 	stmt = NULL;
 	if (sqlite3_prepare_v2(soak.db, "INSERT OR REPLACE INTO attack VALUES (?, ?, ?, ?, ?, ?, ?)",
 		-1, &stmt, NULL) != SQLITE_OK)
-	{
-		G_BotSoakExec("ROLLBACK");
-		return;
-	}
+		goto failed;
 	for (bin = 0; bin < BOTSOAK_SABER_CTX; bin++)
 	{
 		for (option = 0; option < BOTSOAK_ATTACKS; option++)
@@ -482,9 +518,50 @@ static void G_BotSoakFlush(void)
 			sqlite3_bind_int(stmt, 5, stat->losses);
 			sqlite3_bind_int(stmt, 6, stat->dealt);
 			sqlite3_bind_int(stmt, 7, stat->taken);
-			sqlite3_step(stmt);
+			if (sqlite3_step(stmt) != SQLITE_DONE)
+				goto failed;
 			sqlite3_reset(stmt);
 		}
+	}
+	sqlite3_finalize(stmt);
+	stmt = NULL;
+	if (sqlite3_prepare_v2(soak.db, "INSERT INTO matchup VALUES "
+		"(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &stmt, NULL) != SQLITE_OK)
+		goto failed;
+	for (option = 0; option < soak.matchCount; option++)
+	{
+		const botSoakMatch_t *m = &soak.matches[option];
+
+		sqlite3_bind_int64(stmt, 1, m->runId);
+		sqlite3_bind_int(stmt, 2, m->time);
+		sqlite3_bind_int(stmt, 3, m->saber);
+		sqlite3_bind_int(stmt, 4, m->controlled);
+		sqlite3_bind_int(stmt, 5, m->bin);
+		sqlite3_bind_double(stmt, 6, m->distance);
+		sqlite3_bind_int(stmt, 7, m->ctx);
+		sqlite3_bind_int(stmt, 8, m->attacker);
+		sqlite3_bind_int(stmt, 9, m->option[0]);
+		sqlite3_bind_int(stmt, 10, m->option[1]);
+		sqlite3_bind_int(stmt, 11, m->style[0]);
+		sqlite3_bind_int(stmt, 12, m->style[1]);
+		sqlite3_bind_int(stmt, 13, m->damage[0]);
+		sqlite3_bind_int(stmt, 14, m->damage[1]);
+		sqlite3_bind_int(stmt, 15, m->fps);
+		sqlite3_bind_int(stmt, 16, m->flipKick);
+		sqlite3_bind_int(stmt, 17, m->duelFlipKick);
+		sqlite3_bind_text(stmt, 18, m->flipScale, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_text(stmt, 19, m->saberScale, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int(stmt, 20, m->saberDuelDamage);
+		sqlite3_bind_int(stmt, 21, m->settingsChanged);
+		sqlite3_bind_int(stmt, 22, m->bot[0]);
+		sqlite3_bind_int(stmt, 23, m->bot[1]);
+		sqlite3_bind_double(stmt, 24, m->arena[0]);
+		sqlite3_bind_double(stmt, 25, m->arena[1]);
+		sqlite3_bind_double(stmt, 26, m->arena[2]);
+		sqlite3_bind_int(stmt, 27, m->gametype);
+		if (sqlite3_step(stmt) != SQLITE_DONE)
+			goto failed;
+		sqlite3_reset(stmt);
 	}
 	sqlite3_finalize(stmt);
 	if (G_BotSoakExec("COMMIT"))
@@ -494,9 +571,17 @@ static void G_BotSoakFlush(void)
 		memset(soak.attackDirty, 0, sizeof(soak.attackDirty));
 		memset(soak.throwDirty, 0, sizeof(soak.throwDirty));
 		soak.unflushed = 0;
+		soak.matchCount = 0;
+		soak.matchQueueWarned = qfalse;
 	}
 	else
 		G_BotSoakExec("ROLLBACK");
+	return;
+
+failed:
+	trap->Print("botsoak: failed to save trials: %s\n", sqlite3_errmsg(soak.db));
+	sqlite3_finalize(stmt);
+	G_BotSoakExec("ROLLBACK");
 }
 
 void G_BotSoakShutdown(void)
@@ -504,6 +589,8 @@ void G_BotSoakShutdown(void)
 	if (soak.db)
 	{
 		G_BotSoakFlush();
+		if (soak.matchCount)
+			trap->Print("botsoak: %d matchup trials could not be saved before shutdown\n", soak.matchCount);
 		sqlite3_close(soak.db);
 	}
 	memset(&soak, 0, sizeof(soak));
@@ -852,6 +939,53 @@ static void G_BotSoakCount(int *trials)
 		G_BotSoakFlush();
 }
 
+static void G_BotSoakMatchStart(botSoakPair_t *pair)
+{
+	botSoakMatch_t *m = &pair->match;
+	int slot;
+
+	m->runId = soak.runId;
+	m->time = level.time;
+	m->saber = pair->saberMode;
+	m->bin = pair->bin;
+	m->distance = pair->distance;
+	m->ctx = pair->saberMode ? pair->saberCtx : -1;
+	m->attacker = pair->saberMode || m->controlled ? pair->attacker : -1;
+	for (slot = 0; slot < 2; slot++)
+	{
+		m->option[slot] = pair->saberMode ?
+			(slot == pair->attacker ? pair->attack : pair->saberOption) : pair->option[slot];
+		m->style[slot] = g_entities[pair->bot[slot]].client->ps.fd.saberAnimLevel;
+		m->bot[slot] = pair->bot[slot];
+	}
+	VectorCopy(pair->arena, m->arena);
+	m->gametype = level.gametype;
+	m->fps = sv_fps.integer;
+	m->flipKick = g_flipKick.integer;
+	m->duelFlipKick = g_saberduelflipkick.integer;
+	m->saberDuelDamage = g_saberDuelSPDamage.integer;
+	Q_strncpyz(m->flipScale, g_flipKickDamageScale.string, sizeof(m->flipScale));
+	Q_strncpyz(m->saberScale, g_saberDamageScale.string, sizeof(m->saberScale));
+	m->settingsChanged = 0;
+}
+
+static void G_BotSoakMatchCheckSettings(botSoakMatch_t *m)
+{
+	if (m->fps != sv_fps.integer || m->flipKick != g_flipKick.integer ||
+		m->duelFlipKick != g_saberduelflipkick.integer ||
+		m->saberDuelDamage != g_saberDuelSPDamage.integer ||
+		Q_stricmp(m->flipScale, g_flipKickDamageScale.string) ||
+		Q_stricmp(m->saberScale, g_saberDamageScale.string))
+		m->settingsChanged = 1;
+}
+
+static void G_BotSoakMatchFinish(botSoakPair_t *pair, const int damage[2])
+{
+	pair->match.damage[0] = damage[0];
+	pair->match.damage[1] = damage[1];
+	soak.matches[soak.matchCount++] = pair->match;
+}
+
 static void G_BotSoakFinish(botSoakPair_t *pair)
 {
 	int slot, damage[2];
@@ -866,7 +1000,8 @@ static void G_BotSoakFinish(botSoakPair_t *pair)
 			g_entities[pair->bot[slot]].client->lasthurt_mod != MOD_MELEE))
 			return;
 	}
-	for (slot = 0; slot < 2; slot++)
+	G_BotSoakMatchFinish(pair, damage);
+	for (slot = 0; slot < 2 && !pair->match.controlled; slot++)
 	{
 		BotSoak_Record(&soak.stats[pair->bin][pair->option[slot]], damage[!slot], damage[slot]);
 		soak.dirty[pair->bin][pair->option[slot]] = qtrue;
@@ -907,6 +1042,12 @@ static void G_BotSoakSaberStart(botSoakPair_t *pair)
 	style = G_BotSoakStyle(pair->bot[pair->attacker]);
 	pair->saberCtx = (BotSoak_SaberDistanceBin(pair->distance) * BOTSOAK_SABER_SWINGS + pair->swing) *
 		BOTSOAK_SABER_STYLES + style;
+	if (pair->match.controlled)
+	{
+		pair->saberOption = BotSoak_ControlledReply(Q_irand(0, BOTSOAK_CONTROLLED_DELAYS - 1),
+			pair->swing);
+	}
+	else
 	{
 		const float explore = Q_flrand(0.0f, 1.0f);
 
@@ -916,7 +1057,7 @@ static void G_BotSoakSaberStart(botSoakPair_t *pair)
 	BotSoak_SaberOption(pair->saberOption, &pair->reply);
 	for (slot = 0; slot < 2 * BOTSOAK_ATK_FACTORS; slot++)
 		unit[slot] = Q_flrand(0.0f, 1.0f);
-	pair->attack = BotSoak_PickAttack(soak.attackStats[pair->saberCtx], unit);
+	pair->attack = pair->match.controlled ? 1 : BotSoak_PickAttack(soak.attackStats[pair->saberCtx], unit);
 	for (slot = 0; slot < 2; slot++)
 	{
 		gentity_t *ent = &g_entities[pair->bot[slot]];
@@ -942,12 +1083,16 @@ static void G_BotSoakSaberFinish(botSoakPair_t *pair)
 			return;
 	}
 	/* the reply is scored for the defender, the footing and aim for the attacker */
-	BotSoak_Record(&soak.saberStats[pair->saberCtx][pair->saberOption],
-		damage[pair->attacker], damage[!pair->attacker]);
-	soak.saberDirty[pair->saberCtx][pair->saberOption] = qtrue;
-	BotSoak_Record(&soak.attackStats[pair->saberCtx][pair->attack],
-		damage[!pair->attacker], damage[pair->attacker]);
-	soak.attackDirty[pair->saberCtx][pair->attack] = qtrue;
+	G_BotSoakMatchFinish(pair, damage);
+	if (!pair->match.controlled)
+	{
+		BotSoak_Record(&soak.saberStats[pair->saberCtx][pair->saberOption],
+			damage[pair->attacker], damage[!pair->attacker]);
+		soak.saberDirty[pair->saberCtx][pair->saberOption] = qtrue;
+		BotSoak_Record(&soak.attackStats[pair->saberCtx][pair->attack],
+			damage[!pair->attacker], damage[pair->attacker]);
+		soak.attackDirty[pair->saberCtx][pair->attack] = qtrue;
+	}
 	G_BotSoakCount(&soak.saberTrials);
 }
 
@@ -995,6 +1140,16 @@ static void G_BotSoakPairFrame(botSoakPair_t *pair, int index, qboolean humans)
 		G_BotSoakNextTrial(pair, index);
 		break;
 	case BOTSOAK_SETTLE:
+		if (!BotSoak_MatchQueueCanStart(soak.matchCount, BOTSOAK_MATCH_QUEUE, BOTSOAK_MAX_PAIRS))
+		{
+			if (!soak.matchQueueWarned)
+			{
+				trap->Print("botsoak: arena trials paused until matchup records can be saved\n");
+				soak.matchQueueWarned = qtrue;
+			}
+			pair->stateTime = level.time;
+			break;
+		}
 		for (slot = 0; slot < 2; slot++)
 		{
 			const playerState_t *ps = &g_entities[pair->bot[slot]].client->ps;
@@ -1009,6 +1164,9 @@ static void G_BotSoakPairFrame(botSoakPair_t *pair, int index, qboolean humans)
 			pair->stillTime = level.time + BOTSOAK_SETTLE_MS + Q_irand(0, BOTSOAK_SETTLE_MS);
 		else if (level.time >= pair->stillTime)
 		{
+			pair->match.controlled = Q_irand(0, 4) == 0;
+			if (!pair->saberMode && pair->match.controlled)
+				pair->attacker = Q_irand(0, 1);
 			for (slot = 0; slot < 2; slot++)
 			{
 				gentity_t *ent = &g_entities[pair->bot[slot]];
@@ -1017,8 +1175,9 @@ static void G_BotSoakPairFrame(botSoakPair_t *pair, int index, qboolean humans)
 				{
 					const float explore = Q_flrand(0.0f, 1.0f);
 
-					pair->option[slot] = BotSoak_PickKick(soak.stats[pair->bin], explore,
-						Q_flrand(0.0f, 1.0f));
+					pair->option[slot] = pair->match.controlled ?
+						BotSoak_ControlledKick(slot == pair->attacker ? Q_irand(0, 3) : 0) :
+						BotSoak_PickKick(soak.stats[pair->bin], explore, Q_flrand(0.0f, 1.0f));
 				}
 				pair->frame[slot] = 0;
 				ent->health = ent->client->ps.stats[STAT_HEALTH] = 100;
@@ -1026,6 +1185,7 @@ static void G_BotSoakPairFrame(botSoakPair_t *pair, int index, qboolean humans)
 			}
 			if (pair->saberMode)
 				G_BotSoakSaberStart(pair);
+			G_BotSoakMatchStart(pair);
 			pair->state = BOTSOAK_RUN;
 			pair->stateTime = level.time;
 			break;
@@ -1034,6 +1194,7 @@ static void G_BotSoakPairFrame(botSoakPair_t *pair, int index, qboolean humans)
 			G_BotSoakNextTrial(pair, index);
 		break;
 	case BOTSOAK_RUN:
+		G_BotSoakMatchCheckSettings(&pair->match);
 		if (level.time - pair->stateTime >= (pair->saberMode ? BOTSOAK_SABER_TRIAL_MS : BOTSOAK_TRIAL_MS))
 		{
 			if (pair->saberMode)
@@ -1995,7 +2156,7 @@ static void G_BotSoakExportQuery(const char *name, const char *header, const cha
 {
 	sqlite3_stmt *stmt = NULL;
 	fileHandle_t file = 0;
-	int rows = 0;
+	int rows = 0, rc;
 
 	if (!soak.db)
 		return;
@@ -2006,9 +2167,10 @@ static void G_BotSoakExportQuery(const char *name, const char *header, const cha
 		return;
 	}
 	trap->FS_Write(header, strlen(header), file);
-	if (sqlite3_prepare_v2(soak.db, sql, -1, &stmt, NULL) == SQLITE_OK)
+	rc = sqlite3_prepare_v2(soak.db, sql, -1, &stmt, NULL);
+	if (rc == SQLITE_OK)
 	{
-		while (sqlite3_step(stmt) == SQLITE_ROW)
+		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
 		{
 			const char *line = va("%s\n", (const char *)sqlite3_column_text(stmt, 0));
 
@@ -2018,7 +2180,10 @@ static void G_BotSoakExportQuery(const char *name, const char *header, const cha
 	}
 	sqlite3_finalize(stmt);
 	trap->FS_Close(file);
-	trap->Print("exportSoak: %d rows written to %s\n", rows, name);
+	if (rc != SQLITE_DONE)
+		trap->Print("exportSoak: query failed for %s: %s\n", name, sqlite3_errmsg(soak.db));
+	else
+		trap->Print("exportSoak: %d rows written to %s\n", rows, name);
 }
 
 /* soakMark [clientNum | x y z | list | clear]: each mark adds an arena */
@@ -2113,7 +2278,7 @@ void Svcmd_SoakMark_f(void)
 		floorOrigin[0], floorOrigin[1], floorOrigin[2]);
 }
 
-/* exportSoak: aggregate results only. */
+/* exportSoak: aggregates and individual arena matchups. */
 void Svcmd_ExportSoak_f(void)
 {
 	static const char *approach[BOTSOAK_APPROACHES] = { "W", "S>W", "W>S", "still" };
@@ -2127,6 +2292,8 @@ void Svcmd_ExportSoak_f(void)
 
 	G_BotSoakLoad();
 	G_BotSoakFlush();
+	if (soak.matchCount)
+		trap->Print("exportSoak: %d matchup trials are pending and excluded from the export\n", soak.matchCount);
 	trap->FS_Open("botsoak_flipkick.csv", &file, FS_WRITE);
 	if (!file)
 	{
@@ -2184,6 +2351,20 @@ void Svcmd_ExportSoak_f(void)
 	trap->Print("exportSoak: %d rows written to botsoak_throw.csv\n", rows);
 	G_BotSoakExportSaber();
 	G_BotSoakExportAttacks();
+	G_BotSoakExportQuery("botsoak_matchups.csv",
+		"run_id,map,started_utc,time_ms,saber,controlled,dist_bin,distance,ctx,attacker,"
+		"option0,option1,style0,style1,damage0,damage1,sv_fps,g_flipKick,g_saberduelflipkick,"
+		"g_flipKickDamageScale,g_saberDamageScale,g_saberDuelSPDamage,settings_changed,"
+		"bot0,bot1,arena_x,arena_y,arena_z,gametype\n",
+		"SELECT printf('%lld,\"%s\",%s,%d,%d,%d,%d,%.3f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
+		"\"%s\",\"%s\",%d,%d,%d,%d,%.3f,%.3f,%.3f,%d', "
+		"r.id, replace(r.map,'\"','\"\"'), r.started_utc, m.time_ms, "
+		"m.saber, m.controlled, m.bin, m.distance, m.ctx, m.attacker, m.option0, m.option1, "
+		"m.style0, m.style1, m.damage0, m.damage1, m.fps, m.flipkick, m.duel_flipkick, "
+		"replace(m.flip_scale,'\"','\"\"'), replace(m.saber_scale,'\"','\"\"'), "
+		"m.saber_duel_damage, m.settings_changed, m.bot0, m.bot1, m.arena_x, m.arena_y, "
+		"m.arena_z, m.gametype) FROM matchup m JOIN matchup_run r ON r.id=m.run_id "
+		"ORDER BY m.rowid");
 	G_BotSoakExportQuery("botsoak_routes.csv",
 		"map,start_x,start_y,start_z,node_x,node_y,entry,n,ok,mean_ms,mean_nodes\n",
 		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.2f', map, sx, sy, sz, nx, ny, option, n, ok, "

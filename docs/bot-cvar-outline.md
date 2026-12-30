@@ -1544,6 +1544,64 @@ higher. Server console / rcon commands:
 
 Use `bot_soak_observe 1` while first checking it, then `0` for unattended running.
 
+### Arena matchup comparisons
+
+`exportSoak` also writes `botsoak_matchups.csv`, one row per completed flipkick or saber arena
+trial recorded after this feature was added. Existing aggregate rows and database contents are
+preserved; earlier trials cannot be reconstructed. This file grows with trials, unlike the
+aggregate CSVs, whose `n` counts grow within existing rows. It includes a map-load `run_id`,
+UTC start time, map, trial start time, arena coordinates, gametype, initial distance, both bot
+client numbers, styles and options, damage taken by each slot, `sv_fps`, flipkick settings and
+saber damage settings. Client numbers are only meaningful within a run. `settings_changed=1` means
+one of those recorded settings changed during the trial; exclude it from controlled comparisons.
+Other settings and bot/loadout differences are not captured, so this is not complete provenance.
+Samples are flushed with the existing aggregates; the server pauses new arena trials if a
+database failure fills the pending matchup queue, and warns if unsaved trials remain on shutdown.
+
+Approximately 20% of arena trials are marked `controlled=1` and excluded from the adaptive
+aggregate tables. For flipkicks, `attacker` is a randomly selected slot whose forward kick delay
+is chosen uniformly from 0/100/200/300 ms; the other slot uses a 0 ms forward kick. For saber,
+the attacker advances with a plain swing and the defender uses the same swing direction with a
+uniformly chosen 0/50/100/200/350 ms delay. This concentrates trials on one counter per incoming
+swing rather than spreading them across all four. Other trials retain the existing adaptive selection. Controlled
+choices are randomized, not guaranteed to have identical counts, and each map, style, distance
+and incoming swing still needs enough samples. Delays are applied at server-frame granularity,
+so the actual input time may be later than requested. They are scripted offsets, not measured
+reaction times to a detected attack. `bot_soak_trials` and status counts include both controlled
+and adaptive completions. No arena lab result changes live combat behavior.
+
+`saber=0` means flipkick and `saber=1` means saber. Slots `0` and `1` are trial-local. For
+flipkicks `option0` and `option1` are the encoded options decoded by `BotSoak_Option*`; the
+controlled forward kick codes are 0, 3, 6 and 9. For saber, `attacker` identifies the attack
+slot; its option is the encoded attacker footing/strafe/yaw/motion/pitch, and the other slot's
+option is the reply code decoded by `BotSoak_SaberOption`. Controlled reply codes are
+`delay_index * 4 + swing_index`, with delay indices 0/1/2/3 for 0/100/200/350 ms and swing
+indices 0/1/2/3 for D/A/W+D/W+A. Codes 56–59 represent 50 ms with those same swing indices.
+`ctx` encodes distance, attack direction and attacker style;
+the raw style columns preserve distinctions within `other`. `damage0` and `damage1` are damage
+**taken** by those slots, not damage dealt.
+
+For example, after importing the CSV into a SQLite table named `matchups` with numeric columns:
+
+```sql
+WITH controlled AS (
+  SELECT *, CASE WHEN attacker=0 THEN option1 ELSE option0 END AS reply,
+    CASE WHEN attacker=0 THEN style1 ELSE style0 END AS defender_style,
+    CASE WHEN attacker=0 THEN damage0-damage1 ELSE damage1-damage0 END AS defender_net
+  FROM matchups WHERE saber=1 AND controlled=1 AND settings_changed=0
+)
+SELECT run_id, ctx, defender_style, reply % 4 AS counter_swing,
+  CASE WHEN reply >= 56 THEN 50
+       WHEN reply / 4 = 0 THEN 0 WHEN reply / 4 = 1 THEN 100
+       WHEN reply / 4 = 2 THEN 200 ELSE 350 END AS delay_ms,
+  COUNT(*) AS n, AVG(defender_net) AS net_damage
+FROM controlled GROUP BY run_id, ctx, defender_style, counter_swing, delay_ms;
+```
+
+Compare delays within a group, not total exported row counts. About 100 samples per option
+provides an initial screen; 400–800 can support finer comparisons if conditions are stable.
+These are rough targets, not proof of causality or a substitute for testing against humans.
+
 ## Miscellaneous
 
 | Cvar | Default | Description |

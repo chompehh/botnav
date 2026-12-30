@@ -33,6 +33,7 @@ static inline int BotSoak_PreferSaber(int kickPairs, int saberPairs, int nextSab
 #define BOTSOAK_SABER_SWINGS		4
 #define BOTSOAK_SABER_DELAYS		4
 #define BOTSOAK_SABER_OPTIONS		((3 * BOTSOAK_SABER_SWINGS + 2) * BOTSOAK_SABER_DELAYS)
+#define BOTSOAK_CONTROLLED_DELAYS	5
 #define BOTSOAK_SABER_STYLES		4
 #define BOTSOAK_SABER_CTX			(BOTSOAK_DIST_BINS * BOTSOAK_SABER_SWINGS * BOTSOAK_SABER_STYLES)
 #define BOTSOAK_SABER_ATTACK_MS		400	/* when the attacker swings */
@@ -637,6 +638,13 @@ static inline void BotSoak_SaberOption(int option, botSoakSaber_t *out)
 	static const int delays[BOTSOAK_SABER_DELAYS] = { 0, 100, 200, 350 };
 	int response;
 
+	if (option >= BOTSOAK_SABER_OPTIONS && option < BOTSOAK_SABER_OPTIONS + BOTSOAK_SABER_SWINGS)
+	{
+		out->response = BOTSOAK_SABER_COUNTER;
+		out->delayMs = 50;
+		out->swing = option - BOTSOAK_SABER_OPTIONS;
+		return;
+	}
 	for (response = 0; response < BOTSOAK_SABER_RESPONSES; response++)
 	{
 		const int swings = response == BOTSOAK_SABER_BACK || response == BOTSOAK_SABER_SIDE ?
@@ -684,6 +692,23 @@ static inline int BotSoak_PickReply(const botSoakStat_t *stats, float explore, f
 	}
 	return BotSoak_PickStaged(stats, BOTSOAK_SABER_OPTIONS,
 		trials < BOTSOAK_SABER_BASELINE ? counter : all, 0.5f, explore, unit);
+}
+
+/* Controlled trials compare delays against an unchanged forward opponent. */
+static inline int BotSoak_ControlledKick(int delay)
+{
+	return delay * BOTSOAK_LATERALS;
+}
+
+static inline int BotSoak_ControlledReply(int delay, int swing)
+{
+	return delay == BOTSOAK_SABER_DELAYS ? BOTSOAK_SABER_OPTIONS + swing :
+		delay * BOTSOAK_SABER_SWINGS + swing;
+}
+
+static inline int BotSoak_MatchQueueCanStart(int queued, int capacity, int maxPairs)
+{
+	return queued < capacity - maxPairs;
 }
 
 /*
