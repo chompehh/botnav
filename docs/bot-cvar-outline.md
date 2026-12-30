@@ -222,7 +222,7 @@ After a guard-break Push/Pull, alt-attack remains held through predicted contact
 
 Ready saber defense selects a bypass immediately; broken defense, knockdown, an unavailable blade or a different weapon selects direct interception. Rear placement is relative to the opponent's facing. During the first 450ms after launch, raised overhead lanes are tried before horizontal alternatives, except that airborne and recent-flipkick aim stays at or below torso height; the order then favors the horizontal lanes first. Bypass/rear steering aims along the saber-to-waypoint tangent rather than the eye-to-waypoint line, avoiding off-axis eye-parallax. The view ray can extend to its 4096-unit endpoint, but the saber hull's collision horizon is limited to the next steering interval plus a 48-unit margin; a distant wall beyond that horizon alone does not reject the waypoint. Bypass/rear waypoints also require hull-clear paths to the waypoint and cut-through endpoint. Unsafe or stale opportunities request recall.
 
-Enemy travel lead uses current distance divided by 500 units/s, bounded below by the steering cadence and capped at 450ms. If the target disappears, level-2/3 throws may reacquire for 600ms, extended to 2s while the last observed health and Force advantage remains and at least 40 FP remains, or for a recently observed low-health finisher. With `bot_saberthrowisolation 0`, the bot normally tries a hull-clear tangential isolation waypoint around the saber's position when sight was lost. With `1`, while safely advancing toward a nearby last-seen position it instead steers back and forth along a line whose center follows its progress, limited to 320 units and stopping before the bot reaches the original blade position; it then isolates around that center. `2` selects between these modes using local outcomes if `bot_learning` is enabled, or uses mode `1` otherwise. Neither mode tracks the hidden opponent's live position. Fallbacks also require a clear flight trace. When the observed advantage is lost, it normally holds only for a predicted contact within 900ms, with the bounded finisher exception below. A visible, nearby target may be flipkicked during a safe advantaged throw, and an eligible kick briefly protects the hold. Movement is converted to world direction before changing yaw. A deliberate bypass/rear detour can remain held when flight points away from the opponent, within bounded level-dependent budgets and safety gates. Once the saber is over 72 units behind a guarded target (or after 900ms in the rear phase), cut-through redirects it through the opponent, not farther behind them. Level 2 steering follows the engine's 400ms cadence and level 3 its 100ms cadence. Close committed interceptions and knockdown finishes receive a protected completion window independent of aggression soft recall. Force legality, unsafe routes, return state and lethal-danger recalls retain priority. These are control rules, not a measured guarantee against throw stalls or collisions.
+Enemy travel lead uses current distance divided by 500 units/s, bounded below by the steering cadence and capped at 450ms. If the target disappears, level-2/3 throws may reacquire for 600ms, extended to 2s while the last observed health and Force advantage remains and at least 40 FP remains, or for a recently observed low-health finisher. With `bot_saberthrowisolation 0`, the bot normally tries a hull-clear tangential isolation waypoint around the saber's position when sight was lost. With `1`, while safely advancing toward a nearby last-seen position it instead steers back and forth along a line whose center follows its progress, limited to 320 units and stopping before the bot reaches the original blade position; it then isolates around that center. `2` selects between these modes using local outcomes if `bot_learning` is enabled, or uses mode `1` otherwise. These lost-sight waypoints are flown 5 degrees higher unless that path is blocked. Neither mode tracks the hidden opponent's live position. Fallbacks also require a clear flight trace. When the observed advantage is lost, it normally holds only for a predicted contact within 900ms, with the bounded finisher exception below. A visible, nearby target may be flipkicked during a safe advantaged throw, and an eligible kick briefly protects the hold. Movement is converted to world direction before changing yaw. A deliberate bypass/rear detour can remain held when flight points away from the opponent, within bounded level-dependent budgets and safety gates. Once the saber is over 72 units behind a guarded target (or after 900ms in the rear phase), cut-through redirects it through the opponent, not farther behind them. Level 2 steering follows the engine's 400ms cadence and level 3 its 100ms cadence. Close committed interceptions and knockdown finishes receive a protected completion window independent of aggression soft recall. Force legality, unsafe routes, return state and lethal-danger recalls retain priority. These are control rules, not a measured guarantee against throw stalls or collisions.
 
 Steering collision checks use the engine's larger throw-compensation hull.
 Safe lost-sight movement can continue to within 32 units of the last-seen
@@ -1525,12 +1525,23 @@ Only Saber Throw level 3 bots are placed on paths they can travel without jumpin
 landings of a recorded strafe route, or a chain of waypoints. Each holds a throw while running
 the path (turning back at the end; never walking), with movement keys converted to whatever yaw
 the view is at. Each trial picks a view pattern (`hold` a line, `flip` 180 degrees, `sweep` either
-side, `triangle` of far points, `circle`), hold time (80-400 ms), offset from the path line
-(0-50 degrees) and yaw speed, keyed by corridor width (under 192 u, under 448 u, wider). Once an
-option averages 0.75 over 3 trials, it is retried with halting or reversing footing and with the
-view raised 5 degrees, then 10 after 5 succeeds. Score is mostly how long the saber stayed out
-(4 s is full marks) plus how fast the bot kept moving. No `soakMark` is needed. `exportSoak`
-writes `botsoak_throw.csv`. Results are recorded only.
+side, `triangle` of far points, `circle`), hold time (80-400 ms), offset from the travel heading
+(0, 25, 50, 90, 135 or 180 degrees, so sideways and backward isolation are learnable) and yaw
+speed, keyed by corridor width (under 192 u, under 448 u, wider). The view starts 5 degrees up;
+only after an option averages 0.75 over 3 trials with that normal aim is it retried with halting
+or reversing footing, and with the view raised to 10, then 20, then 30 degrees. A raised view
+applies only while the blade has 256 u of clear flight along it, otherwise it stays at 5 degrees
+(a low hallway) until there is room. Score is mostly how long the saber stayed out (4 s is full
+marks) plus how fast the bot kept moving.
+
+Before a turn of 40 degrees or more (including the turn back at the path's end) the bot looks
+directly away from the blade to pull it home, waits up to 600 ms at the corner if it is late, then
+redirects it down the new line. It does not reverse while doing so. Each corner (64 u cell plus
+entry and exit headings) learns how early to pull back (margin 150, 350, 600 or 900 ms); success
+is the blade still out 700 ms after the turn (or at the next close turn). No `soakMark` is needed.
+`exportSoak` writes `botsoak_throw.csv` and `botsoak_corners.csv`. Results are recorded only;
+combat does not use them yet. Throw scores are stored in `throwiso2`; the older `throwiso` table
+is left in place but no longer read, as its aim and pitch behaviour differ.
 
 ### Flipkick lab (`bot_soakprogram 8`)
 

@@ -317,6 +317,34 @@ BOOST_AUTO_TEST_CASE(throws_never_walk_and_raise_pitch_only_once_proven)
 	BOOST_CHECK_LT(t.pitch, 0.0f);	/* negative pitch looks up */
 }
 
+BOOST_AUTO_TEST_CASE(throw_aim_offsets_reach_sideways_and_behind)
+{
+	botSoakThrow_t t;
+	int behind = 0, side = 0, i;
+
+	for (i = 0; i < BOTSOAK_THROW_BASE; i++)
+		if (BotSoak_ThrowOption(i, &t) && t.pattern == BOTSOAK_THROW_HOLD)
+		{
+			behind += t.offset == 180.0f;
+			side += t.offset == 90.0f;
+		}
+	BOOST_CHECK_GT(behind, 0);
+	BOOST_CHECK_GT(side, 0);
+}
+
+BOOST_AUTO_TEST_CASE(throw_blade_is_pulled_home_before_corners)
+{
+	int n[BOTSOAK_CORNER_OPTIONS] = { 3, 3, 0, 3 };
+	int ok[BOTSOAK_CORNER_OPTIONS] = { 1, 3, 0, 2 };
+
+	BOOST_CHECK(!BotSoak_CornerRecall(600.0f, 300.0f, 350));
+	BOOST_CHECK(BotSoak_CornerRecall(200.0f, 300.0f, 350));
+
+	BOOST_CHECK_EQUAL(BotSoak_PickCorner(n, ok, 0.5f), 2);
+	n[2] = 3;
+	BOOST_CHECK_EQUAL(BotSoak_PickCorner(n, ok, 0.5f), 1);
+}
+
 BOOST_AUTO_TEST_CASE(throw_isolation_requires_exactly_the_requested_throw_level)
 {
 	BOOST_CHECK(!BotSoak_ThrowLevelAllowed(2, 3));

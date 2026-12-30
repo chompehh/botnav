@@ -20,6 +20,7 @@ All learn into botsoak.db.
 */
 
 #include "g_local.h"
+#include "w_saber.h"
 #include "botlib/botlib.h"
 #include "ai_main.h"
 #include "g_bot_soak.h"
@@ -43,6 +44,11 @@ All learn into botsoak.db.
 #define BOTSOAK_STUCK_MS			1000
 #define BOTSOAK_RECOVER_MS			4000
 #define BOTSOAK_FAR_MS				400
+#define BOTSOAK_CORNER_SIGHT		768.0f	/* how far ahead a turn is planned for */
+#define BOTSOAK_CORNER_HOME			128.0f	/* the blade is safe to redirect this close */
+#define BOTSOAK_CORNER_STOP			96.0f	/* wait here for a late blade */
+#define BOTSOAK_CORNER_WAIT_MS		600
+#define BOTSOAK_CORNER_CLEAR_MS		700		/* still out this long after the turn is a success */
 #define BOTSOAK_SABER_HEALTH		500		/* a trial never kills */
 #define BOTSOAK_LOS_SAMPLE_MS		100
 #define BOTSOAK_LOS_SEEN_MS			500		/* sight shorter than this is noise */
@@ -74,6 +80,13 @@ typedef struct {
 	char flipScale[32], saberScale[32];
 } botSoakMatch_t;
 
+typedef enum {
+	BOTSOAK_CORNER_NONE,
+	BOTSOAK_CORNER_APPROACH,
+	BOTSOAK_CORNER_PULL,	/* blade coming back to the body */
+	BOTSOAK_CORNER_CLEAR	/* redirected down the new line */
+} botSoakCornerState_t;
+
 typedef struct {
 	botSoakState_t state;
 	int bot;
@@ -90,7 +103,12 @@ typedef struct {
 	int commandTime;
 	int farTime;
 	float farYaw[3];
-	float axisFlip;
+	botSoakCornerState_t cornerState;
+	vec3_t corner;
+	int cornerKey[4];	/* position cell and in/out octants */
+	int cornerOption;
+	int cornerPassed;	/* when the body reached it */
+	int cornerWait;		/* halting for the blade until then */
 	float viewYaw;
 	int ctx;
 	int option;
@@ -259,8 +277,11 @@ static qboolean G_BotSoakOpen(void)
 		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(ctx, code))");
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS flipkick(dist_bin INTEGER, option INTEGER, n INTEGER, "
 		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(dist_bin, option))");
-	G_BotSoakExec("CREATE TABLE IF NOT EXISTS throwiso(width_bin INTEGER, option INTEGER, n INTEGER, "
+	/* throwiso2: the new offsets and pitch steps renumber the options of the older throwiso */
+	G_BotSoakExec("CREATE TABLE IF NOT EXISTS throwiso2(width_bin INTEGER, option INTEGER, n INTEGER, "
 		"score REAL, alive_ms INTEGER, progress INTEGER, early INTEGER, PRIMARY KEY(width_bin, option))");
+	G_BotSoakExec("CREATE TABLE IF NOT EXISTS throwcorner(map TEXT, cx INTEGER, cy INTEGER, cz INTEGER, "
+		"dir INTEGER, option INTEGER, n INTEGER, ok INTEGER, PRIMARY KEY(map, cx, cy, cz, dir, option))");
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS saber(ctx INTEGER, option INTEGER, n INTEGER, "
 		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(ctx, option))");
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS route_entry(map TEXT, sx INTEGER, sy INTEGER, sz INTEGER, "
@@ -323,7 +344,7 @@ static void G_BotSoakLoad(void)
 	}
 	sqlite3_finalize(stmt);
 	stmt = NULL;
-	if (sqlite3_prepare_v2(soak.db, "SELECT width_bin, option, n, score, alive_ms, progress, early FROM throwiso",
+	if (sqlite3_prepare_v2(soak.db, "SELECT width_bin, option, n, score, alive_ms, progress, early FROM throwiso2",
 		-1, &stmt, NULL) == SQLITE_OK)
 	{
 		while (sqlite3_step(stmt) == SQLITE_ROW)
@@ -450,7 +471,7 @@ static void G_BotSoakFlush(void)
 	}
 	sqlite3_finalize(stmt);
 	stmt = NULL;
-	if (sqlite3_prepare_v2(soak.db, "INSERT OR REPLACE INTO throwiso VALUES (?, ?, ?, ?, ?, ?, ?)",
+	if (sqlite3_prepare_v2(soak.db, "INSERT OR REPLACE INTO throwiso2 VALUES (?, ?, ?, ?, ?, ?, ?)",
 		-1, &stmt, NULL) != SQLITE_OK)
 		goto failed;
 	for (bin = 0; bin < BOTSOAK_THROW_WIDTHS; bin++)
@@ -1438,6 +1459,163 @@ static void G_BotSoakReversePath(void)
 	soak.thr.next = 1;
 }
 
+static void G_BotSoakCornerBind(sqlite3_stmt *stmt, const char *map)
+{
+	int i;
+
+	sqlite3_bind_text(stmt, 1, map, -1, SQLITE_TRANSIENT);
+	for (i = 0; i < 4; i++)
+		sqlite3_bind_int(stmt, 2 + i, soak.thr.cornerKey[i]);
+}
+
+static int G_BotSoakCornerPick(void)
+{
+	sqlite3_stmt *stmt = NULL;
+	char map[MAX_QPATH];
+	int n[BOTSOAK_CORNER_OPTIONS] = { 0 }, ok[BOTSOAK_CORNER_OPTIONS] = { 0 };
+
+	trap->Cvar_VariableStringBuffer("mapname", map, sizeof(map));
+	if (sqlite3_prepare_v2(soak.db, "SELECT option, n, ok FROM throwcorner WHERE map = ?1 AND cx = ?2 "
+		"AND cy = ?3 AND cz = ?4 AND dir = ?5", -1, &stmt, NULL) == SQLITE_OK)
+	{
+		G_BotSoakCornerBind(stmt, map);
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			const int option = sqlite3_column_int(stmt, 0);
+
+			if (option >= 0 && option < BOTSOAK_CORNER_OPTIONS)
+			{
+				n[option] = sqlite3_column_int(stmt, 1);
+				ok[option] = sqlite3_column_int(stmt, 2);
+			}
+		}
+	}
+	sqlite3_finalize(stmt);
+	return BotSoak_PickCorner(n, ok, Q_flrand(0.0f, 1.0f));
+}
+
+/* Did the blade survive this turn with the chosen timing? */
+static void G_BotSoakCornerRecord(qboolean ok)
+{
+	sqlite3_stmt *stmt = NULL;
+	char map[MAX_QPATH];
+	const char *sql[2] = {
+		"INSERT OR IGNORE INTO throwcorner VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0)",
+		"UPDATE throwcorner SET n = n + 1, ok = ok + ?7 "
+			"WHERE map = ?1 AND cx = ?2 AND cy = ?3 AND cz = ?4 AND dir = ?5 AND option = ?6"
+	};
+	int i;
+
+	trap->Cvar_VariableStringBuffer("mapname", map, sizeof(map));
+	for (i = 0; i < 2; i++)
+	{
+		if (sqlite3_prepare_v2(soak.db, sql[i], -1, &stmt, NULL) != SQLITE_OK)
+			return;
+		G_BotSoakCornerBind(stmt, map);
+		sqlite3_bind_int(stmt, 6, soak.thr.cornerOption);
+		if (i)
+			sqlite3_bind_int(stmt, 7, ok);
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+		stmt = NULL;
+	}
+}
+
+/* The next turn on the path, including the turn back at its end; returns the distance to it. */
+static float G_BotSoakNextCorner(const vec3_t origin, vec3_t corner, float *inYaw, float *outYaw)
+{
+	vec3_t delta;
+	float length;
+	int i;
+
+	if (soak.thr.next >= soak.thr.count)
+		return -1.0f;
+	*inYaw = G_BotSoakSegmentYaw();
+	length = G_BotSoakToNext(origin, delta);
+	for (i = soak.thr.next; i < soak.thr.count && length < BOTSOAK_CORNER_SIGHT; i++)
+	{
+		if (i == soak.thr.count - 1)
+			*outYaw = *inYaw + 180.0f;
+		else
+		{
+			VectorSubtract(soak.thr.path[i + 1], soak.thr.path[i], delta);
+			*outYaw = vectoyaw(delta);
+		}
+		if (fabsf(AngleNormalize180(*outYaw - *inYaw)) >= BOTSOAK_CORNER_TURN)
+		{
+			VectorCopy(soak.thr.path[i], corner);
+			return length;
+		}
+		if (i < soak.thr.count - 1)
+			length += sqrtf(delta[0] * delta[0] + delta[1] * delta[1]);
+	}
+	return -1.0f;
+}
+
+static float G_BotSoakBladeDistance(const playerState_t *ps)
+{
+	vec3_t eye;
+
+	VectorCopy(ps->origin, eye);
+	eye[2] += ps->viewheight;
+	return Distance(eye, g_entities[ps->saberEntityNum].r.currentOrigin);
+}
+
+/* Bring the blade home before a turn, then send it down the new line. */
+static void G_BotSoakCornerStep(const playerState_t *ps)
+{
+	const float blade = G_BotSoakBladeDistance(ps);
+	vec3_t corner, delta;
+	float distance, inYaw, outYaw;
+	int i;
+
+	if (soak.thr.cornerState == BOTSOAK_CORNER_NONE || soak.thr.cornerState == BOTSOAK_CORNER_CLEAR)
+	{
+		distance = G_BotSoakNextCorner(ps->origin, corner, &inYaw, &outYaw);
+		if (soak.thr.cornerState == BOTSOAK_CORNER_CLEAR)
+		{
+			/* a close following turn ends this one early */
+			if (level.time - soak.thr.cornerPassed < BOTSOAK_CORNER_CLEAR_MS &&
+				(distance < 0.0f || distance > 256.0f))
+				return;
+			G_BotSoakCornerRecord(qtrue);
+			soak.thr.cornerState = BOTSOAK_CORNER_NONE;
+		}
+		if (distance < 0.0f)
+			return;
+		VectorCopy(corner, soak.thr.corner);
+		for (i = 0; i < 3; i++)
+			soak.thr.cornerKey[i] = (int)floorf(corner[i] / 64.0f);
+		soak.thr.cornerKey[3] = BotSoak_Octant(inYaw) * 8 + BotSoak_Octant(outYaw);
+		soak.thr.cornerOption = G_BotSoakCornerPick();
+		soak.thr.cornerPassed = soak.thr.cornerWait = 0;
+		soak.thr.cornerState = BOTSOAK_CORNER_APPROACH;
+	}
+
+	if (!soak.thr.cornerPassed && VectorCompare(soak.thr.path[soak.thr.next - 1], soak.thr.corner))
+		soak.thr.cornerPassed = level.time;
+	VectorSubtract(soak.thr.corner, ps->origin, delta);
+	delta[2] = 0.0f;
+	distance = VectorLength(delta);
+	if (soak.thr.cornerState == BOTSOAK_CORNER_APPROACH)
+	{
+		if (!soak.thr.cornerPassed && !BotSoak_CornerRecall(distance, blade,
+			BotSoak_CornerMargin(soak.thr.cornerOption)))
+			return;
+		soak.thr.cornerState = BOTSOAK_CORNER_PULL;
+	}
+	if (soak.thr.cornerPassed)
+	{
+		if (blade <= BOTSOAK_CORNER_HOME || level.time - soak.thr.cornerPassed >= BOTSOAK_CORNER_WAIT_MS)
+			soak.thr.cornerState = BOTSOAK_CORNER_CLEAR;
+	}
+	else if (!soak.thr.cornerWait && distance < BOTSOAK_CORNER_STOP && blade > BOTSOAK_CORNER_HOME)
+	{
+		soak.thr.cornerWait = level.time + BOTSOAK_CORNER_WAIT_MS;
+		soak.thr.stuckTime += BOTSOAK_CORNER_WAIT_MS;
+	}
+}
+
 static void G_BotSoakThrowStart(void)
 {
 	int i, pass, candidate = -1;
@@ -1485,9 +1663,8 @@ static void G_BotSoakThrowLaunch(void)
 		G_BotSoakClearDistance(ent->client->ps.origin, yaw - 90.0f);
 
 	soak.thr.ctx = BotSoak_WidthBin(width);
-	/* aim down whichever end of the line has more room */
-	soak.thr.axisFlip = G_BotSoakClearDistance(ent->client->ps.origin, yaw + 180.0f) >
-		G_BotSoakClearDistance(ent->client->ps.origin, yaw) ? 180.0f : 0.0f;
+	/* aim offsets cover every side of the line; the learned scores pick what keeps the blade out */
+	soak.thr.cornerState = BOTSOAK_CORNER_NONE;
 	soak.thr.option = Q_irand(0, 4) ? BotSoak_PickThrow(soak.throwStats[soak.thr.ctx], Q_flrand(0.0f, 1.0f)) :
 		Q_irand(0, BOTSOAK_THROW_OPTIONS - 1);
 	while (!BotSoak_ThrowEligible(soak.throwStats[soak.thr.ctx], soak.thr.option))
@@ -1592,6 +1769,8 @@ static void G_BotSoakThrowStep(void)
 		{
 			const qboolean completed = elapsed >= BOTSOAK_RUN_MS - 100 ? qtrue : qfalse;
 
+			if (!completed && soak.thr.cornerState >= BOTSOAK_CORNER_PULL)
+				G_BotSoakCornerRecord(qfalse);
 			G_BotSoakThrowFinish(elapsed, completed, !completed);
 			break;
 		}
@@ -1608,6 +1787,7 @@ static void G_BotSoakThrowStep(void)
 			G_BotSoakThrowFinish(elapsed, qtrue, qfalse);
 			break;
 		}
+		G_BotSoakCornerStep(ps);
 		progress = G_BotSoakProgress(ps->origin);
 		if (progress > soak.thr.bestProgress + 16.0f)
 		{
@@ -1955,6 +2135,25 @@ void G_BotSoakFrame(void)
 		G_BotSoakFlush();
 }
 
+/* Whether the blade can rise along a raised view without meeting a ceiling or wall soon. */
+static qboolean G_BotSoakThrowHeadroom(const playerState_t *ps, float yaw, float pitch)
+{
+	vec3_t start, end, angles, forward, mins, maxs;
+	trace_t tr;
+
+	VectorCopy(ps->origin, start);
+	start[2] += ps->viewheight;
+	if (ps->saberInFlight && ps->saberEntityNum > 0)
+		VectorCopy(g_entities[ps->saberEntityNum].r.currentOrigin, start);
+	VectorSet(mins, SABERMINS_X, SABERMINS_Y, SABERMINS_Z);
+	VectorSet(maxs, SABERMAXS_X, SABERMAXS_Y, SABERMAXS_Z);
+	VectorSet(angles, pitch, yaw, 0.0f);
+	AngleVectors(angles, forward, NULL, NULL);
+	VectorMA(start, 256.0f, forward, end);
+	trap->Trace(&tr, start, mins, maxs, end, ps->clientNum, MASK_PLAYERSOLID & ~CONTENTS_BODY, qfalse, 0, 0);
+	return !tr.startsolid && tr.fraction >= 1.0f;
+}
+
 static void G_BotSoakThrowCommand(usercmd_t *cmd, int time)
 {
 	const playerState_t *self = &g_entities[soak.thr.bot].client->ps;
@@ -1967,13 +2166,43 @@ static void G_BotSoakThrowCommand(usercmd_t *cmd, int time)
 		dt = 0;
 	if ((soak.thr.state == BOTSOAK_LAUNCH || soak.thr.state == BOTSOAK_RUN) && soak.thr.next < soak.thr.count)
 	{
+		const float travel = G_BotSoakSegmentYaw();
+		float pitch = soak.thr.params.pitch, turnRate = soak.thr.params.turnRate;
+		qboolean cornering;
+
 		elapsed = soak.thr.state == BOTSOAK_RUN ? level.time - soak.thr.stateTime : 0;
-		desired = BotSoak_ThrowAimYaw(&soak.thr.params, elapsed,
-			G_BotSoakSegmentYaw() + soak.thr.axisFlip, soak.thr.farYaw);
-		soak.thr.viewYaw = BotSoak_TurnToward(soak.thr.viewYaw, desired, soak.thr.params.turnRate * dt * 0.001f);
+		cornering = (soak.thr.state == BOTSOAK_RUN && soak.thr.cornerState >= BOTSOAK_CORNER_PULL) ?
+			qtrue : qfalse;
+		desired = BotSoak_ThrowAimYaw(&soak.thr.params, elapsed, travel, soak.thr.farYaw);
+		if (cornering)
+			turnRate = 3600.0f;
+		if (cornering && soak.thr.cornerState == BOTSOAK_CORNER_PULL && self->saberInFlight)
+		{
+			/* the blade flies along the view ray, so looking directly away from it pulls it home */
+			vec3_t eye, away, angles;
+
+			VectorCopy(self->origin, eye);
+			eye[2] += self->viewheight;
+			VectorSubtract(eye, g_entities[self->saberEntityNum].r.currentOrigin, away);
+			desired = soak.thr.viewYaw;
+			if (VectorLengthSquared(away) > 32.0f * 32.0f)
+			{
+				vectoangles(away, angles);
+				desired = angles[YAW];
+				pitch = AngleNormalize180(angles[PITCH]);
+			}
+		}
+		soak.thr.viewYaw = BotSoak_TurnToward(soak.thr.viewYaw, desired, turnRate * dt * 0.001f);
+		/* a learned raise waits for headroom, e.g. until a low hallway opens into a room */
+		if (!(cornering && soak.thr.cornerState == BOTSOAK_CORNER_PULL) &&
+			pitch < BOTSOAK_THROW_BASE_PITCH && !G_BotSoakThrowHeadroom(self, soak.thr.viewYaw, pitch))
+			pitch = BOTSOAK_THROW_BASE_PITCH;
 		cmd->buttons |= BUTTON_ALT_ATTACK;
-		cmd->angles[PITCH] = ANGLE2SHORT(soak.thr.params.pitch) - self->delta_angles[PITCH];
+		cmd->angles[PITCH] = ANGLE2SHORT(pitch) - self->delta_angles[PITCH];
 		step = BotSoak_ThrowStep(&soak.thr.params, elapsed);
+		if (cornering)	/* never back away with the blade round a turn; wait for it instead */
+			step = level.time < soak.thr.cornerWait && !soak.thr.cornerPassed &&
+				soak.thr.cornerState == BOTSOAK_CORNER_PULL ? 0 : 1;
 		if (step && G_BotSoakToNext(self->origin, delta) > 1.0f)
 		{
 			VectorNormalize(delta);
@@ -2383,4 +2612,10 @@ void Svcmd_ExportSoak_f(void)
 		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d', map, cx * 128 + 64, cy * 128 + 64, cz * 128 + 64, "
 		"octant, n, regained, CASE WHEN regained THEN regain_ms / regained ELSE 0 END) FROM los "
 		"ORDER BY map, n DESC");
+	G_BotSoakExportQuery("botsoak_corners.csv",
+		"map,x,y,z,in_octant,out_octant,margin_ms,n,ok\n",
+		/* margins follow BotSoak_CornerMargin */
+		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d,%d', map, cx * 64 + 32, cy * 64 + 32, cz * 64 + 32, "
+		"dir / 8, dir % 8, CASE option WHEN 0 THEN 150 WHEN 1 THEN 350 WHEN 2 THEN 600 ELSE 900 END, n, ok) "
+		"FROM throwcorner ORDER BY map, cx, cy, cz, dir, option");
 }

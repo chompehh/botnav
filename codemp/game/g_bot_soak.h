@@ -44,12 +44,15 @@ static inline int BotSoak_PreferSaber(int kickPairs, int saberPairs, int nextSab
 
 #define BOTSOAK_THROW_PATTERNS		5
 #define BOTSOAK_THROW_HOLDS			4
-#define BOTSOAK_THROW_OFFSETS		3
+#define BOTSOAK_THROW_OFFSETS		6	/* from straight ahead round to straight behind */
+#define BOTSOAK_THROW_BASE_PITCH	-5.0f	/* used where a learned raise has no headroom */
 #define BOTSOAK_THROW_TURNS			3
 #define BOTSOAK_THROW_GAITS			2	/* the walk gait is retired but keeps its stored indices */
 #define BOTSOAK_THROW_BASE			(BOTSOAK_THROW_PATTERNS * BOTSOAK_THROW_HOLDS * \
 									BOTSOAK_THROW_OFFSETS * BOTSOAK_THROW_TURNS * BOTSOAK_THROW_GAITS)
-#define BOTSOAK_THROW_PITCHES		3	/* level, then slightly raised */
+#define BOTSOAK_THROW_PITCHES		4	/* 5 degrees up, then 10, 20 and 30 */
+#define BOTSOAK_CORNER_OPTIONS		4	/* how early the blade is pulled back before a turn */
+#define BOTSOAK_CORNER_TURN			40.0f	/* a heading change this large is a corner */
 #define BOTSOAK_THROW_FOOTINGS		3	/* steady, halting, reversing */
 #define BOTSOAK_THROW_OPTIONS		(BOTSOAK_THROW_BASE * BOTSOAK_THROW_PITCHES * BOTSOAK_THROW_FOOTINGS)
 #define BOTSOAK_PROVEN_TRIALS		3
@@ -407,9 +410,9 @@ static inline int BotSoak_ThrowLevelAllowed(int level, int requiredLevel)
 static inline int BotSoak_ThrowOption(int option, botSoakThrow_t *out)
 {
 	static const int holds[BOTSOAK_THROW_HOLDS] = { 80, 130, 250, 400 };
-	static const float offsets[BOTSOAK_THROW_OFFSETS] = { 0.0f, 25.0f, 50.0f };
+	static const float offsets[BOTSOAK_THROW_OFFSETS] = { 0.0f, 25.0f, 50.0f, 90.0f, 135.0f, 180.0f };
 	static const float turns[BOTSOAK_THROW_TURNS] = { 360.0f, 900.0f, 3600.0f };
-	static const float pitches[BOTSOAK_THROW_PITCHES] = { 0.0f, -5.0f, -10.0f };
+	static const float pitches[BOTSOAK_THROW_PITCHES] = { BOTSOAK_THROW_BASE_PITCH, -10.0f, -20.0f, -30.0f };
 	const int variant = option / BOTSOAK_THROW_BASE;
 	const int base = option % BOTSOAK_THROW_BASE;
 	int gait, turn, offset, hold, pattern;
@@ -433,14 +436,14 @@ static inline int BotSoak_ThrowOption(int option, botSoakThrow_t *out)
 	{
 	case BOTSOAK_THROW_HOLD:
 		return hold == 0;
-	case BOTSOAK_THROW_SWEEP:
-		return offset != 0;
+	case BOTSOAK_THROW_SWEEP:	/* at 90 it is a flip, at 180 a hold */
+		return out->offset != 0.0f && out->offset != 90.0f && out->offset != 180.0f;
 	case BOTSOAK_THROW_TRIANGLE:
 		return offset == 0;
 	case BOTSOAK_THROW_CIRCLE:
 		return hold == 0 && offset == 0;
-	default:
-		return 1;
+	default:	/* a flip from 180 is the flip from 0 out of phase */
+		return out->offset != 180.0f;
 	}
 }
 
@@ -462,6 +465,36 @@ static inline float BotSoak_ThrowAimYaw(const botSoakThrow_t *t, int elapsed, fl
 	default:
 		return axisYaw + t->offset;
 	}
+}
+
+static inline int BotSoak_CornerMargin(int option)
+{
+	static const int margins[BOTSOAK_CORNER_OPTIONS] = { 150, 350, 600, 900 };
+
+	return option >= 0 && option < BOTSOAK_CORNER_OPTIONS ? margins[option] : margins[1];
+}
+
+/* The blade flies (500 u/s) about twice as fast as the body runs, so it can be home at the
+corner if it turns back once twice the body's distance fits its own plus the margin. */
+static inline int BotSoak_CornerRecall(float cornerDist, float saberDist, int marginMs)
+{
+	return cornerDist * 2.0f <= saberDist + 0.5f * marginMs;
+}
+
+/* Untried timings first, then the most reliable one with a little exploring. */
+static inline int BotSoak_PickCorner(const int *n, const int *ok, float unit)
+{
+	int i, best = 0;
+
+	for (i = 0; i < BOTSOAK_CORNER_OPTIONS; i++)
+		if (!n[i])
+			return i;
+	if (unit < 0.1f)
+		return (int)(unit * 10.0f * BOTSOAK_CORNER_OPTIONS) % BOTSOAK_CORNER_OPTIONS;
+	for (i = 1; i < BOTSOAK_CORNER_OPTIONS; i++)
+		if ((float)(ok[i] + 1) / (n[i] + 2) > (float)(ok[best] + 1) / (n[best] + 2))
+			best = i;
+	return best;
 }
 
 /* Direction along the path: 1 run on, 0 halt, -1 back off. */
