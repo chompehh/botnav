@@ -14,6 +14,11 @@ unit tested; the runner lives in g_bot_soak.c.
 #define BOTSOAK_PROGRAM_FLIPKICK	8
 #define BOTSOAK_PROGRAM_SABER		16
 
+static inline int BotSoak_IgnoreCombatHandicaps(int labOwns, int routeTrial, int unattendedSaber)
+{
+	return labOwns || routeTrial || unattendedSaber;
+}
+
 /* Prefer the lab with fewer active pairs; alternate starts when they are tied. */
 static inline int BotSoak_PreferSaber(int kickPairs, int saberPairs, int nextSaber)
 {
@@ -391,6 +396,11 @@ typedef struct {
 	int progress;
 	int early;		/* saber came back before the trial was over */
 } botSoakThrowStat_t;
+
+static inline int BotSoak_ThrowLevelAllowed(int level, int requiredLevel)
+{
+	return level == requiredLevel;
+}
 
 /* Returns 0 for options that would only repeat another one. */
 static inline int BotSoak_ThrowOption(int option, botSoakThrow_t *out)

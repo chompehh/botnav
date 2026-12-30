@@ -1465,6 +1465,11 @@ duel as a normal fight; throwers stop, and nothing new starts while the player i
 | `bot_soak_observe` | `0` | `0`: any connected human, even spectating or joining, counts as a player and ends the labs. `1`: spectators may watch (progress announced every 10 s); only a human on a team counts. |
 | `bot_soak_trials` | `0` | Trials per map load, counted separately for the arenas and for throws; `0` is unlimited. |
 
+Bots actively participating in a soak test ignore `bot_mistakebias`, `bot_gkmistakebias`,
+`bot_delay` and `bot_aimspeed`, regardless of skill level. This includes unattended saber
+soak duels (`bot_soakmode 1`, target mode `-5`, with no connected humans); normal play keeps
+the configured restrictions.
+
 ### Route entry lab (`bot_soakprogram 1`)
 
 Runs the recorded-route soak (needs `bot_strafejumps` and `bot_strafejumpfrequency`), even with
@@ -1516,7 +1521,7 @@ Factors are learned independently, so combinations are explored without trying a
 
 ### Throw isolation lab (`bot_soakprogram 4`)
 
-Saber bots with Saber Throw 2 or higher are placed on paths they can travel without jumping: the
+Only Saber Throw level 3 bots are placed on paths they can travel without jumping: the
 landings of a recorded strafe route, or a chain of waypoints. Each holds a throw while running
 the path (turning back at the end; never walking), with movement keys converted to whatever yaw
 the view is at. Each trial picks a view pattern (`hold` a line, `flip` 180 degrees, `sweep` either

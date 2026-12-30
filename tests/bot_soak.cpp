@@ -19,6 +19,14 @@ BOOST_AUTO_TEST_CASE(arena_lab_scheduling_balances_active_pairs_and_alternates_t
 	BOOST_CHECK_EQUAL(BotSoak_PreferSaber(1, 2, 1), 0);
 }
 
+BOOST_AUTO_TEST_CASE(soak_trials_ignore_combat_handicaps_only_while_active)
+{
+	BOOST_CHECK(BotSoak_IgnoreCombatHandicaps(1, 0, 0));
+	BOOST_CHECK(BotSoak_IgnoreCombatHandicaps(0, 1, 0));
+	BOOST_CHECK(BotSoak_IgnoreCombatHandicaps(0, 0, 1));
+	BOOST_CHECK(!BotSoak_IgnoreCombatHandicaps(0, 0, 0));
+}
+
 BOOST_AUTO_TEST_CASE(spawn_distance_stays_in_its_bin)
 {
 	for (int bin = 0; bin < BOTSOAK_DIST_BINS; bin++)
@@ -271,6 +279,13 @@ BOOST_AUTO_TEST_CASE(throws_never_walk_and_raise_pitch_only_once_proven)
 	BOOST_CHECK(!BotSoak_ThrowEligible(stats, raised + BOTSOAK_THROW_BASE));
 	BOOST_REQUIRE(BotSoak_ThrowOption(raised, &t));
 	BOOST_CHECK_LT(t.pitch, 0.0f);	/* negative pitch looks up */
+}
+
+BOOST_AUTO_TEST_CASE(throw_isolation_requires_exactly_the_requested_throw_level)
+{
+	BOOST_CHECK(!BotSoak_ThrowLevelAllowed(2, 3));
+	BOOST_CHECK(BotSoak_ThrowLevelAllowed(3, 3));
+	BOOST_CHECK(!BotSoak_ThrowLevelAllowed(4, 3));
 }
 
 BOOST_AUTO_TEST_CASE(run_keys_keep_full_speed_on_diagonals)
