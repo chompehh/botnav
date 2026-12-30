@@ -77,6 +77,56 @@ BOOST_AUTO_TEST_CASE(picker_tries_everything_then_prefers_the_winner)
 	BOOST_CHECK_EQUAL(BotSoak_PickOption(stats, 3, 0.5f), 1);
 }
 
+BOOST_AUTO_TEST_CASE(kicks_fill_forward_baselines_before_variations)
+{
+	static botSoakStat_t stats[BOTSOAK_OPTIONS];
+	const int direct = OptionFor(BOTSOAK_APPROACH_W, 0, 0);
+	int i, trial;
+
+	for (trial = 0; trial < 4 * BOTSOAK_BASELINE_TRIALS; trial++)
+	{
+		const int picked = BotSoak_PickKick(stats, 0.0f, (trial % 7) / 7.0f);
+
+		BOOST_REQUIRE_EQUAL(BotSoak_KickStage(picked), 0);
+		BotSoak_Record(&stats[picked], picked == direct ? 20 : 0, 0);
+	}
+	for (trial = 0; trial < 8 * BOTSOAK_BASELINE_TRIALS; trial++)
+	{
+		const int picked = BotSoak_PickKick(stats, 0.0f, (trial % 7) / 7.0f);
+
+		BOOST_REQUIRE_EQUAL(BotSoak_KickStage(picked), 1);
+		BotSoak_Record(&stats[picked], 0, 0);
+	}
+	/* past the baselines the proven kick wins over everything untried */
+	BOOST_CHECK_EQUAL(BotSoak_PickKick(stats, 0.5f, 0.5f), direct);
+	i = BotSoak_PickKick(stats, 0.0f, 0.99f);
+	BOOST_CHECK_EQUAL(stats[i].n, 0);
+}
+
+BOOST_AUTO_TEST_CASE(saber_starts_with_forward_attacks_and_plain_counters)
+{
+	static botSoakStat_t attacks[BOTSOAK_ATTACKS], replies[BOTSOAK_SABER_OPTIONS];
+	float unit[2 * BOTSOAK_ATK_FACTORS] = { 0.0f };	/* exploring */
+	int level[BOTSOAK_ATK_FACTORS], trial;
+	botSoakSaber_t reply;
+
+	BotSoak_AttackDecode(BotSoak_PickAttack(attacks, unit), level);
+	BOOST_CHECK_EQUAL(level[BOTSOAK_ATK_FOOTING], 0);
+	BotSoak_Record(&attacks[0], 0, 0);
+	BotSoak_AttackDecode(BotSoak_PickAttack(attacks, unit), level);
+	BOOST_CHECK_EQUAL(level[BOTSOAK_ATK_FOOTING], 1);
+	for (trial = 0; trial < BOTSOAK_SABER_BASELINE; trial++)
+	{
+		const int picked = BotSoak_PickReply(replies, 0.0f, 0.99f);
+
+		BotSoak_SaberOption(picked, &reply);
+		BOOST_REQUIRE_EQUAL(reply.response, BOTSOAK_SABER_COUNTER);
+		BotSoak_Record(&replies[picked], 0, 0);
+	}
+	BotSoak_SaberOption(BotSoak_PickReply(replies, 0.0f, 0.99f), &reply);
+	BOOST_CHECK_NE(reply.response, BOTSOAK_SABER_COUNTER);
+}
+
 BOOST_AUTO_TEST_CASE(wilson_bound_rewards_more_evidence)
 {
 	BOOST_CHECK_EQUAL(BotSoak_WilsonLower(0, 0), 0.0f);

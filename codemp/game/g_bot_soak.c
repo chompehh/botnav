@@ -907,8 +907,12 @@ static void G_BotSoakSaberStart(botSoakPair_t *pair)
 	style = G_BotSoakStyle(pair->bot[pair->attacker]);
 	pair->saberCtx = (BotSoak_SaberDistanceBin(pair->distance) * BOTSOAK_SABER_SWINGS + pair->swing) *
 		BOTSOAK_SABER_STYLES + style;
-	pair->saberOption = Q_irand(0, 4) ? BotSoak_PickOption(soak.saberStats[pair->saberCtx],
-		BOTSOAK_SABER_OPTIONS, Q_flrand(0.0f, 1.0f)) : Q_irand(0, BOTSOAK_SABER_OPTIONS - 1);
+	{
+		const float explore = Q_flrand(0.0f, 1.0f);
+
+		pair->saberOption = BotSoak_PickReply(soak.saberStats[pair->saberCtx], explore,
+			Q_flrand(0.0f, 1.0f));
+	}
 	BotSoak_SaberOption(pair->saberOption, &pair->reply);
 	for (slot = 0; slot < 2 * BOTSOAK_ATK_FACTORS; slot++)
 		unit[slot] = Q_flrand(0.0f, 1.0f);

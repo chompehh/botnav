@@ -1439,9 +1439,13 @@ Notes:
 
 Two bots are reset on a marked arena, each runs one scripted footing/kick option (approach `W`,
 `S>W`, `W>S` or still; kick after 0-300 ms or never; strafe left, none or right) from 64-240 u,
-and damage dealt and taken is learned into `botsoak.db`. Once a base option has 3 trials, footing
-changes are layered on it: a later or earlier W/S switch, halting or reversing just before the kick,
-halting or retreating after it, or reversing the strafe (`footing_change` column).
+and damage dealt and taken is learned into `botsoak.db`. Each distance bin first fills the direct
+forward kicks (`W`, no strafe, 0-300 ms) to 10 trials each, then the unstrafed footing changes.
+Only then do strafing, still, never-kick and modified kicks open; after that about 80% of picks
+reuse the best tried options and 20% try something new. A footing change (a later or earlier W/S
+switch, halting or reversing just before the kick, halting or retreating after it, or reversing
+the strafe; `footing_change` column) also needs 3 trials of its base option. Only coming out ahead
+on damage scores, so never making contact earns nothing. Saved results are kept.
 **Results are recorded only; live bot combat does not use them yet.**
 
 **Parallel soaks and isolation.** Each `soakMark` adds an arena. Pairs can share a mark: set
@@ -1493,16 +1497,18 @@ back within 5 s. `exportSoak` writes `botsoak_los.csv`. Results are recorded onl
 Uses the `soakMark` arenas, with padded health so nobody dies. One bot swings (left, right or a
 forward diagonal; no vertical or jump attack) from 48-180 u in a blue, yellow or red stance. The
 other counters, evades back or sideways, or evades then counters, after 0-350 ms. `exportSoak`
-writes `botsoak_saber.csv` (the reply, scored for the defender).
+writes `botsoak_saber.csv` (the reply, scored for the defender). Replies start with plain
+counters until a context has 12 of them; a no-damage dodge counts as half a win for the defender.
 
-The attacker also varies, scored for the attacker in `botsoak_saber_attack.csv`. Factors unlock as
+The attacker also varies, scored for the attacker in `botsoak_saber_attack.csv`; only coming out
+ahead on damage scores. It starts with stepping or advancing into the swing. Factors unlock as
 a distance/swing/stance context gains trials:
 
 | Column | Values (0 = plain) | Unlocks at |
 |--------|--------------------|------------|
-| `footing` | 0 step in, 1 advance, 2-4 retreat 100/300/500 ms after the swing starts, 5-7 back then in (switch at 300/200/100 ms), 8 retreat, 9 halt before the swing, 10 halt after, 11 reverse out and back, 12 feint, 13 stand | 0 |
-| `strafe` | 0 none, 1 toward the swing key, 2 away, 3 reverse mid-swing | 12 |
-| `aim_yaw` | 0, +20, -20, +45, -45 degrees (mirrored for left swings) | 12 |
+| `footing` | 0 step in, 1 advance, 2-4 retreat 100/300/500 ms after the swing starts, 5-7 back then in (switch at 300/200/100 ms), 8 retreat, 9 halt before the swing, 10 halt after, 11 reverse out and back, 12 feint, 13 stand | 12 (0-1 before) |
+| `strafe` | 0 none, 1 toward the swing key, 2 away, 3 reverse mid-swing | 24 |
+| `aim_yaw` | 0, +20, -20, +45, -45 degrees (mirrored for left swings) | 24 |
 | `motion` | 0 still, 1-2 sweep in/out (35 degrees), 3-5 wiggle 8/20/40 degrees at 100/150/200 ms | 36 |
 | `aim_pitch` | 0, -12 (up), +12 degrees | 72 |
 

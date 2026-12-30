@@ -224,10 +224,13 @@ static inline void BotSoak_OptionInput(int option, int elapsed, botSoakInput_t *
 	}
 }
 
-/* UCB1 over win=1, draw=0.5, loss=0. Untried options go first, chosen by unit.
+#define BOTSOAK_BASELINE_TRIALS		10	/* per baseline kick before the next stage */
+#define BOTSOAK_UCB_EXPLORE			0.2f	/* small, so results outweigh novelty */
+
+/* UCB1 over win=1, draw=drawValue, loss=0. Untried options go first, chosen by unit.
 eligible may be NULL. */
 static inline int BotSoak_PickEligible(const botSoakStat_t *stats, int count,
-	const unsigned char *eligible, float unit)
+	const unsigned char *eligible, float drawValue, float unit)
 {
 	int i, untried = 0, total = 0, best = 0;
 	float bestScore = -1.0f;
@@ -256,8 +259,8 @@ static inline int BotSoak_PickEligible(const botSoakStat_t *stats, int count,
 			continue;
 		{
 		const float n = (float)stats[i].n;
-		const float mean = (stats[i].wins + 0.5f * (stats[i].n - stats[i].wins - stats[i].losses)) / n;
-		const float score = mean + 0.5f * sqrtf(logf((float)total) / n);
+		const float mean = (stats[i].wins + drawValue * (stats[i].n - stats[i].wins - stats[i].losses)) / n;
+		const float score = mean + BOTSOAK_UCB_EXPLORE * sqrtf(logf((float)total) / n);
 
 		if (score > bestScore)
 		{
@@ -269,38 +272,87 @@ static inline int BotSoak_PickEligible(const botSoakStat_t *stats, int count,
 	return best;
 }
 
+/* For attacks: only coming out ahead scores, so never making contact earns nothing. */
 static inline int BotSoak_PickOption(const botSoakStat_t *stats, int count, float unit)
 {
-	return BotSoak_PickEligible(stats, count, NULL, unit);
+	return BotSoak_PickEligible(stats, count, NULL, 0.0f, unit);
+}
+
+/* The unit'th of the set entries, or -1 when none are set. */
+static inline int BotSoak_PickSet(const unsigned char *set, int count, float unit)
+{
+	int i, total = 0, skip;
+
+	for (i = 0; i < count; i++)
+		total += set[i] != 0;
+	skip = (int)(unit * total);
+	if (skip >= total)
+		skip = total - 1;
+	for (i = 0; i < count; i++)
+		if (set[i] && !skip--)
+			return i;
+	return -1;
 }
 
 /*
- * Kick options: base options first; a footing change opens once its base has
- * enough trials. unit picks among untried ones; explore (in [0, 1]) below 0.2
- * takes any eligible option so the opponent keeps moving.
+ * After the baselines: mostly exploit what has been tried; explore (in [0, 1])
+ * below 0.2 takes an untried option, or any eligible one once all are tried.
+ */
+static inline int BotSoak_PickStaged(const botSoakStat_t *stats, int count,
+	const unsigned char *eligible, float drawValue, float explore, float unit)
+{
+	unsigned char set[BOTSOAK_OPTIONS];
+	int i, tried = 0, untried = 0;
+
+	for (i = 0; i < count; i++)
+	{
+		set[i] = eligible[i] && !stats[i].n;
+		untried += set[i];
+		tried += eligible[i] && stats[i].n;
+	}
+	if (explore < 0.2f || !tried)
+		return BotSoak_PickSet(untried ? set : eligible, count, unit);
+	for (i = 0; i < count; i++)
+		set[i] = eligible[i] && stats[i].n;
+	return BotSoak_PickEligible(stats, count, set, drawValue, unit);
+}
+
+/* 0: straight forward kick. 1: footing changes without strafe. 2: everything else. */
+static inline int BotSoak_KickStage(int option)
+{
+	const int approach = BotSoak_OptionApproach(option);
+
+	if (BotSoak_OptionLateral(option) || BotSoak_OptionKickDelay(option) < 0 ||
+		approach == BOTSOAK_APPROACH_STILL)
+		return 2;
+	return approach == BOTSOAK_APPROACH_W && !BotSoak_OptionMod(option) ? 0 : 1;
+}
+
+/*
+ * Each distance first fills the direct forward kicks, then the unstrafed footing
+ * changes. Only then do strafing, standing, never-kick and modified kicks open;
+ * a modifier also waits for its base to have trials.
  */
 static inline int BotSoak_PickKick(const botSoakStat_t *stats, float explore, float unit)
 {
-	unsigned char eligible[BOTSOAK_OPTIONS];
-	int i, count = 0;
+	unsigned char set[BOTSOAK_OPTIONS];
+	int i, stage;
 
-	for (i = 0; i < BOTSOAK_OPTIONS; i++)
+	for (stage = 0; stage < 2; stage++)
 	{
-		eligible[i] = BotSoak_KickValid(i) && (!BotSoak_OptionMod(i) ||
-			stats[i % BOTSOAK_KICK_BASE].n >= BOTSOAK_PROVEN_TRIALS);
-		count += eligible[i];
-	}
-	if (explore < 0.2f)
-	{
-		int skip = (int)(unit * count);
+		int pick;
 
-		if (skip >= count)
-			skip = count - 1;
 		for (i = 0; i < BOTSOAK_OPTIONS; i++)
-			if (eligible[i] && !skip--)
-				return i;
+			set[i] = i < BOTSOAK_KICK_BASE && BotSoak_KickValid(i) && BotSoak_KickStage(i) == stage &&
+				stats[i].n < BOTSOAK_BASELINE_TRIALS;
+		pick = BotSoak_PickSet(set, BOTSOAK_OPTIONS, unit);
+		if (pick >= 0)
+			return pick;
 	}
-	return BotSoak_PickEligible(stats, BOTSOAK_OPTIONS, eligible, unit);
+	for (i = 0; i < BOTSOAK_OPTIONS; i++)
+		set[i] = BotSoak_KickValid(i) && (!BotSoak_OptionMod(i) ||
+			stats[i % BOTSOAK_KICK_BASE].n >= BOTSOAK_PROVEN_TRIALS);
+	return BotSoak_PickStaged(stats, BOTSOAK_OPTIONS, set, 0.0f, explore, unit);
 }
 
 static inline void BotSoak_Record(botSoakStat_t *stat, int dealt, int taken)
@@ -600,6 +652,30 @@ static inline void BotSoak_SwingKeys(int swing, botSoakSaberInput_t *out)
 	out->forward = (swing & 2) ? 127 : 0;
 }
 
+#define BOTSOAK_SABER_BASELINE		12	/* plain trials per context before evades or retreats */
+
+/*
+ * Replies start with plain counters. Dodging a swing is a real result for the
+ * defender, so no contact still counts as a draw here.
+ */
+static inline int BotSoak_PickReply(const botSoakStat_t *stats, float explore, float unit)
+{
+	unsigned char counter[BOTSOAK_SABER_OPTIONS], all[BOTSOAK_SABER_OPTIONS];
+	botSoakSaber_t s;
+	int i, trials = 0;
+
+	for (i = 0; i < BOTSOAK_SABER_OPTIONS; i++)
+	{
+		BotSoak_SaberOption(i, &s);
+		counter[i] = s.response == BOTSOAK_SABER_COUNTER;
+		all[i] = 1;
+		if (counter[i])
+			trials += stats[i].n;
+	}
+	return BotSoak_PickStaged(stats, BOTSOAK_SABER_OPTIONS,
+		trials < BOTSOAK_SABER_BASELINE ? counter : all, 0.5f, explore, unit);
+}
+
 /*
  * The attacker varies five factors, learned one marginal at a time so combinations
  * emerge without an exhaustive grid. Level 0 of each is the plain step-in swing.
@@ -630,10 +706,11 @@ static inline int BotSoak_AttackLevels(int factor)
 	return levels[factor];
 }
 
-/* Trials in a context before a factor is varied: footing first, then aim and wiggle. */
+/* Trials in a context before a factor is varied: footing first, then aim and wiggle.
+Until the footing unlock only the forward baselines are used. */
 static inline int BotSoak_AttackUnlock(int factor)
 {
-	static const int trials[BOTSOAK_ATK_FACTORS] = { 0, 12, 12, 36, 72 };
+	static const int trials[BOTSOAK_ATK_FACTORS] = { BOTSOAK_SABER_BASELINE, 24, 24, 36, 72 };
 
 	return trials[factor];
 }
@@ -658,7 +735,8 @@ static inline int BotSoak_AttackEncode(const int level[BOTSOAK_ATK_FACTORS])
 	return code;
 }
 
-/* unit holds two values in [0, 1] per factor; a first value below 0.2 explores. */
+/* unit holds two values in [0, 1] per factor; a first value below 0.05 explores
+(low per factor, so most attacks keep the best known settings). */
 static inline int BotSoak_PickAttack(const botSoakStat_t *stats, const float *unit)
 {
 	botSoakStat_t marginal[BOTSOAK_ATK_FACTORS][BOTSOAK_ATK_MAX_LEVELS];
@@ -689,8 +767,12 @@ static inline int BotSoak_PickAttack(const botSoakStat_t *stats, const float *un
 		const int count = BotSoak_AttackLevels(f);
 
 		if (total < BotSoak_AttackUnlock(f))
+		{
 			level[f] = 0;
-		else if (unit[2 * f] < 0.2f)
+			if (f == BOTSOAK_ATK_FOOTING)	/* the less tried baseline */
+				level[f] = marginal[f][1].n < marginal[f][0].n;
+		}
+		else if (unit[2 * f] < 0.05f)
 		{
 			level[f] = (int)(unit[2 * f + 1] * count);
 			if (level[f] >= count)
