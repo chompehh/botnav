@@ -1182,7 +1182,8 @@ static qboolean G_BotSoakBuildPath(void)
 static qboolean G_BotSoakThrowFit(int clientNum)
 {
 	return (G_BotSoakFit(clientNum) &&
-		g_entities[clientNum].client->ps.fd.forcePowerLevel[FP_SABERTHROW] >= FORCE_LEVEL_2 &&
+		BotSoak_ThrowLevelAllowed(
+			g_entities[clientNum].client->ps.fd.forcePowerLevel[FP_SABERTHROW], FORCE_LEVEL_3) &&
 		g_entities[clientNum].client->ps.fd.saberAnimLevel != SS_STAFF &&	/* alt attack kicks */
 		!(g_entities[clientNum].client->saber[0].saberFlags & SFL_NOT_THROWABLE) &&
 		!(g_forcePowerDisable.integer & (1 << FP_SABERTHROW))) ? qtrue : qfalse;

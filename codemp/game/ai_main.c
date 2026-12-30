@@ -141,6 +141,7 @@ static float BotGetAimSpeedMaxChange(bot_state_t *bs, float legacyMaxChange);
 static float BotGetExtraPenaltyScaleForSkill(bot_state_t *bs);
 static int BotGetReflexScaledResponseDelayMs(bot_state_t *bs);
 static float BotGetChanceBiasPercent(float value);
+static qboolean BotIsSoakTestBot(bot_state_t *bs);
 static float BotGetMistakeBiasChance(bot_state_t *bs);
 static float BotGetGripMistakeBiasChance(bot_state_t *bs);
 static int NewBotAI_GetGripEscapeDelayMs(bot_state_t *bs);
@@ -828,6 +829,10 @@ static float BotGetAimSpeedFactor(bot_state_t *bs)
 	{
 		return -1.0f;
 	}
+	if (BotIsSoakTestBot(bs))
+	{
+		return 1.0f;
+	}
 	level = BotFakeClientEffectiveAimSpeed(bs->settings.skill, level);
 
 	if (level <= 0.0f)
@@ -846,6 +851,10 @@ static float BotGetAimSpeedMaxChange(bot_state_t *bs, float legacyMaxChange)
 	float t;
 
 	if (level <= 0.0f || !bs)
+	{
+		return legacyMaxChange;
+	}
+	if (BotIsSoakTestBot(bs))
 	{
 		return legacyMaxChange;
 	}
@@ -29098,6 +29107,10 @@ static int BotGetReflexScaledResponseDelayMs(bot_state_t *bs)
 	{
 		return delay;
 	}
+	if (BotIsSoakTestBot(bs))
+	{
+		return 0;
+	}
 
 	reflexScale = 100.0f / (float)((bs->skills.reflex > 0) ? bs->skills.reflex : 100);
 	delay = (int)((float)delay * reflexScale);
@@ -29327,6 +29340,12 @@ static qboolean BotUnattendedSaberSoak(int targetMode)
 			return qfalse;
 	}
 	return qtrue;
+}
+
+static qboolean BotIsSoakTestBot(bot_state_t *bs)
+{
+	return (bs && BotSoak_IgnoreCombatHandicaps(G_BotSoakOwns(bs->client),
+		bs->sfjSoakState, BotUnattendedSaberSoak(g_newBotAITarget.integer))) ? qtrue : qfalse;
 }
 
 //After bot_duelcountmax completed duels, -3/-4/-5 bots return to FFA: they stop issuing
@@ -29665,6 +29684,10 @@ static float BotScaleMistakeBiasForSkill(bot_state_t *bs, float biasValue)
 //General combat mistakes (timing, positioning, combos, pull aim) - bot_mistakebias.
 static float BotGetMistakeBiasChance(bot_state_t *bs)
 {
+	if (BotIsSoakTestBot(bs))
+	{
+		return 0.0f;
+	}
 	return BotScaleMistakeBiasForSkill(bs, bot_mistakebias.value);
 }
 
@@ -29675,6 +29698,8 @@ static float BotGetGripMistakeBiasChance(bot_state_t *bs)
 	float chance;
 
 	if (!bs)
+		return 0.0f;
+	if (BotIsSoakTestBot(bs))
 		return 0.0f;
 	chance = BotGetChanceBiasPercent(bot_gkmistakebias.value);
 	if (chance <= 0.0f)
@@ -30802,6 +30827,8 @@ static newbotai_swing_footing_t NewBotAI_GetCurrentSwingFooting(bot_state_t *bs,
 // reaches 0 at skill 10 for 7+.
 static int NewBotAI_GetDecisionMistakeChance(bot_state_t *bs)
 {
+	if (BotIsSoakTestBot(bs))
+		return 0;
 	return NewBotAI_GetSaberTacticMistakeChance((int)bs->settings.skill,
 		(int)BotGetChanceBiasPercent(bot_mistakebias.value));
 }
@@ -32045,7 +32072,8 @@ static void NewBotAI_AdjustSaberThrowLead(bot_state_t *bs)
 	useMotor = bs->saberThrowSteerTime > 0 &&
 		G_BotLearnMotorProfile(&g_entities[bs->client], bs->currentEnemy,
 			BOTLEARN_SPAN_KIND_THROW, bs->settings.skill, &motor);
-	aimScale = NewBotAI_CombatAimScale(bs->settings.skill, bot_aimspeed.value);
+	aimScale = BotIsSoakTestBot(bs) ? 1.0f :
+		NewBotAI_CombatAimScale(bs->settings.skill, bot_aimspeed.value);
 	VectorCopy(ps->origin, eye);
 	eye[2] += ps->viewheight;
 	for (i = 0; i < ((phase == NEWBOTAI_THROW_BYPASS || phase == NEWBOTAI_THROW_REAR) ? 4 : 1); ++i)
@@ -38068,7 +38096,8 @@ static void NewBotAI_RunSaberTechniques(bot_state_t *bs)
 	if (NewBotAI_SaberGradeShouldReroll(level.time, bs->saberTacticGradeUntil, context.selfAttacking))
 	{
 		bs->saberTacticGrade = NewBotAI_GetSaberChoiceGrade(context.skill,
-			(int)BotGetChanceBiasPercent(bot_mistakebias.value), Q_irand(1, 100));
+			(int)BotGetChanceBiasPercent(BotIsSoakTestBot(bs) ? 0.0f : bot_mistakebias.value),
+			Q_irand(1, 100));
 		bs->saberTacticGradeUntil = level.time;
 	}
 	if (!bs->saberDefenseActive && !NewBotAI_SaberFanCounterChain(context) &&
@@ -38566,7 +38595,8 @@ static void NewBotAI_ApplySaberTechniqueInput(bot_state_t *bs, bot_input_t *bi, 
 		return;
 	}
 	ps = &g_entities[bs->client].client->ps;
-	aimScale = NewBotAI_CombatAimScale(bs->settings.skill, bot_aimspeed.value);
+	aimScale = BotIsSoakTestBot(bs) ? 1.0f :
+		NewBotAI_CombatAimScale(bs->settings.skill, bot_aimspeed.value);
 	phase = NewBotAI_ObserveSaberAnimation(bs, ps);
 	actualDirection = (ps->saberMove == LS_A_L2R || ps->saberMove == LS_A_R2L) ?
 		bs->saberTechniqueActualDir : 0;
