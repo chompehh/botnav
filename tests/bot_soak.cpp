@@ -135,6 +135,42 @@ BOOST_AUTO_TEST_CASE(saber_starts_with_forward_attacks_and_plain_counters)
 	BOOST_CHECK_NE(reply.response, BOTSOAK_SABER_COUNTER);
 }
 
+BOOST_AUTO_TEST_CASE(controlled_comparisons_vary_only_the_requested_delay_and_swing)
+{
+	botSoakSaber_t reply;
+	botSoakInput_t input;
+	const int delays[] = { 0, 100, 200, 350, 50 };
+
+	for (int delay = 0; delay < BOTSOAK_CONTROLLED_DELAYS; delay++)
+	{
+		if (delay < BOTSOAK_SABER_DELAYS)
+		{
+			const int kick = BotSoak_ControlledKick(delay);
+
+			BOOST_CHECK(BotSoak_KickValid(kick));
+			BOOST_CHECK_EQUAL(BotSoak_OptionApproach(kick), BOTSOAK_APPROACH_W);
+			BOOST_CHECK_EQUAL(BotSoak_OptionLateral(kick), 0);
+			BOOST_CHECK_EQUAL(BotSoak_OptionKickDelay(kick), delay * 100);
+			BotSoak_OptionInput(kick, BOTSOAK_PRE_MS + delay * 100, &input);
+			BOOST_CHECK(input.kicking);
+		}
+		for (int swing = 0; swing < BOTSOAK_SABER_SWINGS; swing++)
+		{
+			BotSoak_SaberOption(BotSoak_ControlledReply(delay, swing), &reply);
+			BOOST_CHECK_EQUAL(reply.response, BOTSOAK_SABER_COUNTER);
+			BOOST_CHECK_EQUAL(reply.delayMs, delays[delay]);
+			BOOST_CHECK_EQUAL(reply.swing, swing);
+		}
+	}
+}
+
+BOOST_AUTO_TEST_CASE(match_queue_reserves_room_for_all_active_pairs)
+{
+	BOOST_CHECK(BotSoak_MatchQueueCanStart(119, 128, 8));
+	BOOST_CHECK(!BotSoak_MatchQueueCanStart(120, 128, 8));
+	BOOST_CHECK(!BotSoak_MatchQueueCanStart(128, 128, 8));
+}
+
 BOOST_AUTO_TEST_CASE(wilson_bound_rewards_more_evidence)
 {
 	BOOST_CHECK_EQUAL(BotSoak_WilsonLower(0, 0), 0.0f);
