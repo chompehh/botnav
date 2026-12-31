@@ -8624,3 +8624,21 @@ BOOST_AUTO_TEST_CASE( landing_error_misses_and_trims_after_the_bad_hop )
 		BOOST_CHECK_EQUAL( BotSFJ_UsableEnd(4, deaths, misses, good, 1), 3 );
 	}
 }
+
+BOOST_AUTO_TEST_CASE( throw_soak_flips_wide_corridors_and_holds_narrow_ones )
+{
+	BOOST_CHECK_CLOSE( NewBotAI_ThrowSoakAimYaw(300.0f, 0, 90.0f), 90.0f, 0.001f );
+	BOOST_CHECK_CLOSE( NewBotAI_ThrowSoakAimYaw(300.0f, 399, 90.0f), 90.0f, 0.001f );
+	BOOST_CHECK_CLOSE( NewBotAI_ThrowSoakAimYaw(300.0f, 400, 90.0f), 270.0f, 0.001f );
+	BOOST_CHECK_CLOSE( NewBotAI_ThrowSoakAimYaw(300.0f, 800, 90.0f), 90.0f, 0.001f );
+	BOOST_CHECK_CLOSE( NewBotAI_ThrowSoakAimYaw(150.0f, 450, 90.0f), 90.0f, 0.001f );
+}
+
+BOOST_AUTO_TEST_CASE( flipkick_soak_regains_approach_only_when_backing_off_alone )
+{
+	BOOST_CHECK( NewBotAI_FlipkickShouldRegainApproach(-200.0f, -100.0f, 0) );
+	BOOST_CHECK( !NewBotAI_FlipkickShouldRegainApproach(-200.0f, -100.0f, 1) );
+	BOOST_CHECK( !NewBotAI_FlipkickShouldRegainApproach(-200.0f, 150.0f, 0) );
+	BOOST_CHECK( !NewBotAI_FlipkickShouldRegainApproach(250.0f, 250.0f, 0) );
+	BOOST_CHECK( !NewBotAI_FlipkickShouldRegainApproach(0.0f, 0.0f, 0) );
+}

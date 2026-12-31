@@ -27,7 +27,18 @@ static inline int BotSoak_PreferSaber(int kickPairs, int saberPairs, int nextSab
 	return nextSaber;
 }
 
-#define BOTSOAK_ENTRY_OFFSETS		13	/* the exact start, then 4 distances x 3 sides */
+#define BOTSOAK_ENTRY_BASE_OFFSETS	13	/* the exact start, then 4 distances x 3 sides */
+#define BOTSOAK_ENTRY_OFFSETS		37	/* then a nearer and a farther, slightly turned neighbour of each side */
+#define BOTSOAK_ENTRY_TRIALS		3	/* trials of an entry before its rate is trusted */
+#define BOTSOAK_ENTRY_EXPLORE		0.2f
+
+/* why an entry trial earned nothing; stored beside the entry results */
+#define BOTSOAK_ENTRY_REACHED		0
+#define BOTSOAK_ENTRY_DIED			1
+#define BOTSOAK_ENTRY_TIMEOUT		2
+#define BOTSOAK_ENTRY_STALLED		3	/* the route ended before its first landing */
+#define BOTSOAK_ENTRY_NOSTART		4	/* the route never began from the entry point */
+#define BOTSOAK_ENTRY_REASONS		5
 #define BOTSOAK_LOS_CELL			128.0f
 
 #define BOTSOAK_SABER_SWINGS		4
@@ -67,7 +78,7 @@ static inline int BotSoak_PreferSaber(int kickPairs, int saberPairs, int nextSab
 #define BOTSOAK_DELAYS				5
 #define BOTSOAK_LATERALS			3
 #define BOTSOAK_KICK_BASE			(BOTSOAK_APPROACHES * BOTSOAK_DELAYS * BOTSOAK_LATERALS)
-#define BOTSOAK_KICK_MODS			9	/* one footing change on top of a base option */
+#define BOTSOAK_KICK_MODS			15	/* one footing change or response on top of a base option */
 #define BOTSOAK_OPTIONS				(BOTSOAK_KICK_BASE * BOTSOAK_KICK_MODS)
 
 #define BOTSOAK_PRE_MS				200	/* approach footing before a W/S switch */
@@ -85,8 +96,19 @@ typedef enum {
 	BOTSOAK_KICK_REVERSE_BEFORE,
 	BOTSOAK_KICK_RETREAT_AFTER,
 	BOTSOAK_KICK_HALT_AFTER,
-	BOTSOAK_KICK_STRAFE_REVERSE
+	BOTSOAK_KICK_STRAFE_REVERSE,
+	BOTSOAK_KICK_PK,			/* pull, then kick */
+	BOTSOAK_KICK_PTK,			/* pull, throw the saber, then kick */
+	BOTSOAK_KICK_PPK,			/* two pulls, then kick */
+	BOTSOAK_KICK_SABER,			/* swing instead of kicking */
+	BOTSOAK_KICK_SABER_KICK,	/* swing, then kick */
+	BOTSOAK_KICK_PK_PK			/* PK, then a second PK straight after the first kick */
 } botSoakKickMod_t;
+
+#define BOTSOAK_PULL_MS				50	/* one pull cast per window */
+#define BOTSOAK_RESPONSE_TRIALS		30	/* a base option is exhausted before responses open on it */
+#define BOTSOAK_CAP_PULL			1
+#define BOTSOAK_CAP_THROW			2
 
 typedef enum {
 	BOTSOAK_APPROACH_W,
@@ -107,6 +129,9 @@ typedef struct {
 	int forward;
 	int right;
 	int kicking;	/* caller pulses jump while set */
+	int pull;		/* cast Force Pull once per window */
+	int throwSaber;	/* hold alt attack */
+	int swing;		/* hold attack */
 } botSoakInput_t;
 
 static inline int BotSoak_DistanceBin(float distance)
@@ -179,7 +204,78 @@ static inline int BotSoak_KickValid(int option)
 		return approach == BOTSOAK_APPROACH_S_THEN_W || approach == BOTSOAK_APPROACH_W_THEN_S;
 	if (mod == BOTSOAK_KICK_STRAFE_REVERSE)
 		return BotSoak_OptionLateral(option) != 0;
+	if (mod >= BOTSOAK_KICK_PK)
+		return approach == BOTSOAK_APPROACH_W && BotSoak_OptionKickDelay(option) >= 0 &&
+			(mod != BOTSOAK_KICK_PK_PK || BotSoak_OptionKickDelay(option) == 0);
 	return mod == BOTSOAK_KICK_PLAIN || BotSoak_OptionKickDelay(option) >= 0;
+}
+
+static inline int BotSoak_InWindow(int elapsed, int start, int length)
+{
+	return start >= 0 && elapsed >= start && elapsed < start + length;
+}
+
+/* Pulls, throws, swings and kicks of the response mods; times are in ms from the trial start. */
+static inline void BotSoak_ResponseInput(int mod, int kickAt, int elapsed, botSoakInput_t *out)
+{
+	int pull[2] = { -1, -1 }, kick[2] = { -1, -1 }, throwAt = -1, swingAt = -1, i;
+
+	kick[0] = kickAt;
+	switch (mod)
+	{
+	case BOTSOAK_KICK_PK:
+		pull[0] = kickAt - 100;
+		break;
+	case BOTSOAK_KICK_PTK:
+		pull[0] = kickAt - 200;
+		throwAt = kickAt - 100;
+		break;
+	case BOTSOAK_KICK_PPK:
+		pull[0] = kickAt - 200;
+		pull[1] = kickAt - 100;
+		break;
+	case BOTSOAK_KICK_SABER:
+		kick[0] = -1;
+		swingAt = kickAt;
+		break;
+	case BOTSOAK_KICK_SABER_KICK:
+		swingAt = kickAt - 200;
+		break;
+	case BOTSOAK_KICK_PK_PK:
+		pull[0] = kickAt - 100;
+		pull[1] = kickAt + BOTSOAK_KICK_WINDOW_MS;
+		kick[1] = pull[1] + 100;
+		break;
+	}
+	for (i = 0; i < 2; i++)
+	{
+		if (BotSoak_InWindow(elapsed, pull[i], BOTSOAK_PULL_MS))
+			out->pull = 1;
+		if (BotSoak_InWindow(elapsed, kick[i], BOTSOAK_KICK_WINDOW_MS))
+		{	/* a front flipkick needs forward held and no strafe */
+			out->forward = 127;
+			out->right = 0;
+			out->kicking = 1;
+		}
+	}
+	out->throwSaber = BotSoak_InWindow(elapsed, throwAt, 100);
+	out->swing = BotSoak_InWindow(elapsed, swingAt, mod == BOTSOAK_KICK_SABER ? BOTSOAK_KICK_WINDOW_MS : 100);
+}
+
+/* Force powers a response mod needs. */
+static inline int BotSoak_ResponseCaps(int mod)
+{
+	switch (mod)
+	{
+	case BOTSOAK_KICK_PK:
+	case BOTSOAK_KICK_PPK:
+	case BOTSOAK_KICK_PK_PK:
+		return BOTSOAK_CAP_PULL;
+	case BOTSOAK_KICK_PTK:
+		return BOTSOAK_CAP_PULL | BOTSOAK_CAP_THROW;
+	default:
+		return 0;
+	}
 }
 
 static inline void BotSoak_OptionInput(int option, int elapsed, botSoakInput_t *out)
@@ -191,7 +287,7 @@ static inline void BotSoak_OptionInput(int option, int elapsed, botSoakInput_t *
 	const int kickAt = BOTSOAK_PRE_MS + delay;
 
 	out->right = BotSoak_OptionLateral(option) * 127;
-	out->kicking = 0;
+	out->kicking = out->pull = out->throwSaber = out->swing = 0;
 	if (mod == BOTSOAK_KICK_STRAFE_REVERSE && elapsed >= BOTSOAK_PRE_MS)
 		out->right = -out->right;
 	switch (approach)
@@ -211,6 +307,11 @@ static inline void BotSoak_OptionInput(int option, int elapsed, botSoakInput_t *
 	}
 	if (delay < 0)
 		return;
+	if (mod >= BOTSOAK_KICK_PK)
+	{
+		BotSoak_ResponseInput(mod, kickAt, elapsed, out);
+		return;
+	}
 	if (elapsed >= kickAt && elapsed < kickAt + BOTSOAK_KICK_WINDOW_MS)
 	{	/* a front flipkick needs forward held and no strafe */
 		out->forward = 127;
@@ -342,7 +443,20 @@ static inline int BotSoak_KickStage(int option)
  * changes. Only then do strafing, standing, never-kick and modified kicks open;
  * a modifier also waits for its base to have trials.
  */
-static inline int BotSoak_PickKick(const botSoakStat_t *stats, float explore, float unit)
+static inline int BotSoak_KickUnlocked(const botSoakStat_t *stats, int option, int caps)
+{
+	const int mod = BotSoak_OptionMod(option);
+	const int base = option % BOTSOAK_KICK_BASE;
+
+	if (mod < BOTSOAK_KICK_PK)
+		return !mod || stats[base].n >= BOTSOAK_PROVEN_TRIALS;
+	/* responses open once the plain kick is exhausted, chains once their single response is */
+	if ((BotSoak_ResponseCaps(mod) & ~caps) || stats[base].n < BOTSOAK_RESPONSE_TRIALS)
+		return 0;
+	return mod != BOTSOAK_KICK_PK_PK || stats[base + BOTSOAK_KICK_PK * BOTSOAK_KICK_BASE].n >= BOTSOAK_RESPONSE_TRIALS;
+}
+
+static inline int BotSoak_PickKickCaps(const botSoakStat_t *stats, int caps, float explore, float unit)
 {
 	unsigned char set[BOTSOAK_OPTIONS];
 	int i, stage;
@@ -359,9 +473,13 @@ static inline int BotSoak_PickKick(const botSoakStat_t *stats, float explore, fl
 			return pick;
 	}
 	for (i = 0; i < BOTSOAK_OPTIONS; i++)
-		set[i] = BotSoak_KickValid(i) && (!BotSoak_OptionMod(i) ||
-			stats[i % BOTSOAK_KICK_BASE].n >= BOTSOAK_PROVEN_TRIALS);
+		set[i] = BotSoak_KickValid(i) && BotSoak_KickUnlocked(stats, i, caps);
 	return BotSoak_PickStaged(stats, BOTSOAK_OPTIONS, set, 0.0f, explore, unit);
+}
+
+static inline int BotSoak_PickKick(const botSoakStat_t *stats, float explore, float unit)
+{
+	return BotSoak_PickKickCaps(stats, 0, explore, unit);
 }
 
 static inline void BotSoak_Record(botSoakStat_t *stat, int dealt, int taken)
@@ -621,14 +739,85 @@ static inline void BotSoak_EntryOffset(int option, float headingYaw, float *x, f
 	static const float dist[4] = { 48.0f, 96.0f, 160.0f, 224.0f };
 	static const float turn[3] = { 180.0f, 90.0f, -90.0f };
 	float yaw, d;
+	int base = option;
 
 	*x = *y = 0.0f;
 	if (option <= 0 || option >= BOTSOAK_ENTRY_OFFSETS)
 		return;
-	d = dist[(option - 1) / 3];
-	yaw = (headingYaw + turn[(option - 1) % 3]) * (3.14159265f / 180.0f);
+	yaw = 0.0f;
+	if (option >= BOTSOAK_ENTRY_BASE_OFFSETS)
+	{
+		/* neighbours of a working entry: nearer and turned one way, or farther and turned the other */
+		base = (option - BOTSOAK_ENTRY_BASE_OFFSETS) / 2 + 1;
+		d = dist[(base - 1) / 3];
+		if ((option - BOTSOAK_ENTRY_BASE_OFFSETS) & 1)
+		{
+			d *= 1.35f;
+			yaw = -20.0f;
+		}
+		else
+		{
+			d *= 0.65f;
+			yaw = 20.0f;
+		}
+	}
+	else
+		d = dist[(option - 1) / 3];
+	yaw = (headingYaw + turn[(base - 1) % 3] + yaw) * (3.14159265f / 180.0f);
 	*x = cosf(yaw) * d;
 	*y = sinf(yaw) * d;
+}
+
+/*
+ * Which entry to try next on a route. The exact start and the first-ring offsets are tried
+ * first; a neighbour of an offset opens once that offset has worked, so the search spreads
+ * from entries that succeed. Then the best rate wins, with some picks spent trying others.
+ * blocked entries (unsafe spots) are never chosen.
+ */
+static inline int BotSoak_PickEntry(const int *n, const int *ok, const unsigned char *blocked,
+	float unit, float explore, float unitExplore)
+{
+	unsigned char set[BOTSOAK_ENTRY_OFFSETS];
+	int i, best = -1, count = 0;
+	float bestRate = -1.0f;
+
+	for (i = 0; i < BOTSOAK_ENTRY_OFFSETS; i++)
+	{
+		set[i] = !blocked[i] && (i < BOTSOAK_ENTRY_BASE_OFFSETS ||
+			ok[(i - BOTSOAK_ENTRY_BASE_OFFSETS) / 2 + 1] > 0);
+		count += set[i];
+	}
+	if (!count)
+		return 0;
+	for (i = 0; i < BOTSOAK_ENTRY_OFFSETS; i++)
+		if (set[i] && n[i] < BOTSOAK_ENTRY_TRIALS)
+		{
+			unsigned char fresh[BOTSOAK_ENTRY_OFFSETS];
+			int j;
+
+			for (j = 0; j < BOTSOAK_ENTRY_OFFSETS; j++)
+				fresh[j] = set[j] && n[j] < BOTSOAK_ENTRY_TRIALS;
+			/* the exact start is the baseline, so it always goes first */
+			if (set[0] && n[0] < BOTSOAK_ENTRY_TRIALS)
+				return 0;
+			return BotSoak_PickSet(fresh, BOTSOAK_ENTRY_OFFSETS, unit);
+		}
+	if (unitExplore < explore)
+		return BotSoak_PickSet(set, BOTSOAK_ENTRY_OFFSETS, unit);
+	for (i = 0; i < BOTSOAK_ENTRY_OFFSETS; i++)
+	{
+		float rate;
+
+		if (!set[i])
+			continue;
+		rate = (float)ok[i] / (float)n[i];
+		if (rate > bestRate)
+		{
+			bestRate = rate;
+			best = i;
+		}
+	}
+	return best < 0 ? 0 : best;
 }
 
 static inline int BotSoak_Cell(float value)

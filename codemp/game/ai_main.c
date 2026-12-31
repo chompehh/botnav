@@ -11445,8 +11445,21 @@ static qboolean BotSFJ_SoakEntryPoint(bot_state_t *bs, const bot_sfj_track_route
 static void BotSFJ_SoakEntryFinish(bot_state_t *bs)
 {
 	if (bs->sfjSoakEntry)
+	{
+		int reason = BOTSOAK_ENTRY_REACHED;
+
+		if (!bs->sfjSoakEntryNodes)
+		{
+			if (g_entities[bs->client].health <= 0)
+				reason = BOTSOAK_ENTRY_DIED;
+			else if (level.time - bs->sfjSoakSince >= 60000)
+				reason = BOTSOAK_ENTRY_TIMEOUT;
+			else
+				reason = BOTSOAK_ENTRY_STALLED;
+		}
 		G_BotSoakEntryRecord(bs->sfjSoakEntryStart, bs->sfjSoakEntryNode, bs->sfjSoakEntry - 1,
-			bs->sfjSoakEntryNodes, bs->sfjSoakEntryMs);
+			bs->sfjSoakEntryNodes, bs->sfjSoakEntryMs, reason);
+	}
 	bs->sfjSoakEntry = 0;
 }
 
@@ -11554,13 +11567,23 @@ static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs)
 		bs->sfjSoakEntry = 0;
 		if (bot_soakprogram.integer & BOTSOAK_PROGRAM_ROUTE)
 		{
-			int option = Q_irand(0, BOTSOAK_ENTRY_OFFSETS - 1);
+			int n[BOTSOAK_ENTRY_OFFSETS], ok[BOTSOAK_ENTRY_OFFSETS], option, tries;
+			unsigned char blocked[BOTSOAK_ENTRY_OFFSETS];
 
-			if (option && !BotSFJ_SoakEntryPoint(bs, route, option, start))
+			memset(blocked, 0, sizeof(blocked));
+			G_BotSoakEntryStats(route->start, route->node[0], n, ok);
+			option = 0;
+			for (tries = 0; tries < 6; tries++)
 			{
+				option = BotSoak_PickEntry(n, ok, blocked, Q_flrand(0.0f, 1.0f),
+					BOTSOAK_ENTRY_EXPLORE, Q_flrand(0.0f, 1.0f));
+				if (!option || BotSFJ_SoakEntryPoint(bs, route, option, start))
+					break;
+				blocked[option] = 1;
 				option = 0;
-				VectorCopy(route->start, start);
 			}
+			if (!option)
+				VectorCopy(route->start, start);
 			bs->sfjSoakEntry = option + 1;
 			bs->sfjSoakEntryNodes = bs->sfjSoakEntryMs = 0;
 			VectorCopy(route->start, bs->sfjSoakEntryStart);
@@ -11574,6 +11597,10 @@ static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs)
 	if (bs->sfjSoakRoute <= 0 || bs->sfjSoakRoute > g_botSfjTrackRouteCount ||
 		level.time - bs->sfjSoakSince > 5000)
 	{
+		if (bs->sfjSoakEntry)
+			G_BotSoakEntryRecord(bs->sfjSoakEntryStart, bs->sfjSoakEntryNode, bs->sfjSoakEntry - 1,
+				0, 0, BOTSOAK_ENTRY_NOSTART);
+		bs->sfjSoakEntry = 0;
 		bs->sfjSoakState = 0;
 		return qtrue;
 	}
@@ -11593,6 +11620,10 @@ static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs)
 	route = &g_botSfjTrackRoutes[index];
 	if (!BotSFJ_HopAvailable(bs, ps, route, 0))
 	{
+		if (bs->sfjSoakEntry)
+			G_BotSoakEntryRecord(bs->sfjSoakEntryStart, bs->sfjSoakEntryNode, bs->sfjSoakEntry - 1,
+				0, 0, BOTSOAK_ENTRY_NOSTART);
+		bs->sfjSoakEntry = 0;
 		bs->sfjSoakState = 0;
 		return qtrue;
 	}
@@ -24071,6 +24102,23 @@ void NewBotAI_Flipkick(bot_state_t *bs)
 		return;
 	}
 
+	if (!isGripSequence && bot_flipkicksoak.integer && bs->currentEnemy && bs->currentEnemy->client)
+	{
+		vec3_t toEnemy, relative;
+		float own, relativeClosing;
+
+		VectorSubtract(bs->currentEnemy->client->ps.origin, bs->cur_ps.origin, toEnemy);
+		if (VectorNormalize(toEnemy) > 1.0f)
+		{
+			VectorSubtract(bs->cur_ps.velocity, bs->currentEnemy->client->ps.velocity, relative);
+			own = DotProduct(bs->cur_ps.velocity, toEnemy);
+			relativeClosing = DotProduct(relative, toEnemy);
+			if (NewBotAI_FlipkickShouldRegainApproach(own, relativeClosing,
+				NewBotAI_IsImmediateFlipkickContact(bs)))
+				return;
+		}
+	}
+
 	if (!isGripSequence && bs->frame_Enemy_Len < 160 && VectorLengthSquared(bs->cur_ps.velocity) < 4900)
 	{
 		if (!NewBotAI_IsImmediateFlipkickContact(bs))
@@ -31708,6 +31756,25 @@ static qboolean NewBotAI_SaberThrowCorridor(bot_state_t *bs, const vec3_t origin
 	return qtrue;
 }
 
+/* Open width across a corridor, measured sideways from the blade. */
+static float NewBotAI_SaberThrowCorridorWidth(bot_state_t *bs, const vec3_t origin,
+	const vec3_t mins, const vec3_t maxs, const vec3_t direction)
+{
+	vec3_t end;
+	trace_t tr;
+	float width = 0.0f;
+	int side;
+
+	for (side = -1; side <= 1; side += 2)
+	{
+		VectorSet(end, origin[0] - side * 256.0f * direction[1],
+			origin[1] + side * 256.0f * direction[0], origin[2]);
+		JP_Trace(&tr, origin, mins, maxs, end, bs->client, MASK_PLAYERSOLID, qfalse, 0, 0);
+		width += tr.startsolid || tr.allsolid ? 0.0f : 256.0f * tr.fraction;
+	}
+	return width;
+}
+
 static int NewBotAI_SaberThrowRiseTime(bot_state_t *bs, const vec3_t origin,
 	const vec3_t mins, const vec3_t maxs)
 {
@@ -31917,6 +31984,30 @@ static void NewBotAI_AdjustSaberThrowLead(bot_state_t *bs)
 						NewBotAI_SaberThrowSteerCadence(ps->fd.forcePowerLevel[FP_SABERTHROW]);
 					return;
 				}
+			}
+		}
+		/* Throw soak: a level 3 blade flips along the corridor on a fixed cadence (see
+		 * NewBotAI_ThrowSoakAimYaw); the flight trace still has to be clear. */
+		if (bot_saberthrowsoak.integer && ps->fd.forcePowerLevel[FP_SABERTHROW] >= 3 && haveCorridor)
+		{
+			const float width = NewBotAI_SaberThrowCorridorWidth(bs, saber->r.currentOrigin,
+				saber->r.mins, saber->r.maxs, corridor);
+
+			vectoangles(corridor, angles);
+			angles[YAW] = NewBotAI_ThrowSoakAimYaw(width,
+				level.time - bs->saberThrowLastVisibleTime, angles[YAW]);
+			angles[PITCH] = -NEWBOTAI_THROW_ISOLATION_RAISE;
+			if (NewBotAI_SaberThrowTrace(bs, angles,
+				(newbotai_throw_phase_t)bs->saberThrowPhase, endpoint) ||
+				(angles[PITCH] = 0.0f, NewBotAI_SaberThrowTrace(bs, angles,
+				(newbotai_throw_phase_t)bs->saberThrowPhase, endpoint)))
+			{
+				bs->saberThrowIsolationCandidate = qfalse;
+				VectorCopy(angles, bs->saberThrowAim);
+				VectorCopy(angles, bs->goalAngles);
+				bs->saberThrowSteerTime = level.time +
+					NewBotAI_SaberThrowSteerCadence(ps->fd.forcePowerLevel[FP_SABERTHROW]);
+				return;
 			}
 		}
 		distance = Distance(ps->origin, bs->lastEnemySpotted);

@@ -135,6 +135,8 @@ Chance weights are clamped to 0-100 by `BotGetChanceBiasPercent()`. Preference w
 | `bot_absorbFP` | `20` | Force threshold input for light-side recovery, clamped to 0–100. The retreat threshold is the average of this value and the Protect reserve (`50 - aggression*10`), so default neutral aggression retreats at 35 FP, defensive at 40 and aggressive at 30. This weights recovery, not permission to use a power. |
 | `bot_saberthrowbias` | `0` | Chance weight for saber throw decisions. Higher = more throws. Feeds into `NewBotAI_GetSaberthrow()`. |
 | `bot_saberthrowisolation` | `2` | Lost-sight throw comparison: `0` uses stationary isolation; `1` uses a traveling line while advancing, then isolates; `2` learns a preference per map area. Both retain world-space movement and collision/recall checks. |
+| `bot_saberthrowsoak` | `1` | Level 3 lost-sight throws steer with the throw-soak result: in a corridor 192 u or wider the view flips 180 degrees along it every 400 ms (5 degrees up, or level if blocked); narrower corridors hold the line. The flight trace must be clear; otherwise the older isolation steering runs. `0` always uses the older steering. |
+| `bot_flipkicksoak` | `1` | A bot backing away from an enemy that is not closing the gap, and not yet in contact range, regains its approach before starting a flipkick. The flipkick soak won 54% with an immediate forward kick and 5-11% after a late back-step. Gripkick sequences are unaffected. `0` disables. |
 | `bot_gripkickbias` | `0` | Chance weight for grip-kick combo initiation. Feeds into `NewBotAI_GetGrip()`. |
 | `bot_fanbias` | `0` | Chance weight for coordinated human-derived horizontal saber techniques in NewBotAI saber-only duels and general saber combat. Zero uses the legacy NewBotAI saber path at every skill; positive values enable the human-technique controller and favor L2R/R2L pressure, counters, finishing and burst-exit sequences with bounded swing-phase yaw. Skill does not replace the configured bias with 50. Diagonal/vertical attacks remain intentional alternatives. Blue and yellow never select T2B (vertical): forward-only selections become the forward diagonal and recipes containing T2B are skipped. In the duel tracks bots used yellow T2B for 27% of yellow swings vs 1-2% for humans, and it dealt about a third of the damage of the other yellow attacks. Red keeps T2B. The bot_duel_nostrafetime window still allows it. Legal force tactics remain separate. |
 | `bot_fan_debug` | `0` | Print selected fan package, direction, range, HP, and FP when a bot commits to a fan-pressure entry. |
@@ -1446,7 +1448,14 @@ reuse the best tried options and 20% try something new. A footing change (a late
 switch, halting or reversing just before the kick, halting or retreating after it, or reversing
 the strafe; `footing_change` column) also needs 3 trials of its base option. Only coming out ahead
 on damage scores, so never making contact earns nothing. Saved results are kept.
-**Results are recorded only; live bot combat does not use them yet.**
+Response kicks (`footing_change` column / kick mods `pk`, `ptk`, `ppk`, `saber`, `saber_kick`,
+`pk_pk`) open only with `W` approach and a delay of 0 or more, once the base option has 30 trials and
+the bot knows Force Pull (and Saber Throw for `ptk`/`ppk`). `pk` pulls then kicks, `ptk` pulls, throws
+the saber, then kicks, `ppk` pulls twice then kicks, `saber` swings, `saber_kick` swings then kicks,
+and `pk_pk` (delay 0 only) repeats pull+kick and waits for `pk` to have 30 trials. Longer chains and
+movement-input combinations are to be added the same way.
+Live bots use the results through `bot_flipkicksoak`: a flipkick is held back while the bot alone is
+backing off, so the approach is regained first. The soak results themselves are not read live.
 
 **Parallel soaks and isolation.** Each `soakMark` adds an arena. Pairs can share a mark: set
 `bot_soak_pairs` above the number of marks to overlap their isolated duels. Throwers claim eligible
@@ -1481,6 +1490,12 @@ the finish, on a stall or hazard, or after 60 s. This also applies to `bot_soakm
 Off-start attempts are left out of the route's trust statistics, attempts ended
 by a hit are dropped, and hazard checks stay on. `exportSoak` writes `botsoak_routes.csv`
 (`entry` 0 is the exact start; `ok` counts attempts that passed at least one landing).
+The entry is no longer picked uniformly: the exact start and the 12 first-ring offsets get 3 trials
+each, then the best success rate wins (20% of picks try another). Entries 13-36 are a nearer and a
+farther, slightly turned neighbour of each first-ring offset and open once that offset has worked,
+so the search spreads out from entries that succeed. Unsafe entry spots are skipped. Failed trials
+are counted by reason (`died`, `timeout`, `stalled` before the first landing, `not_started`) and
+exported as `botsoak_route_failures.csv`; `not_started` trials are not counted as entry results.
 
 Every live hop touchdown on a recorded route is also added to `botsoak.db` (even outside soak
 mode). `exportSoak` writes `botsoak_landings.csv`: per map, route start, hop and speed context,
@@ -1539,8 +1554,9 @@ directly away from the blade to pull it home, waits up to 600 ms at the corner i
 redirects it down the new line. It does not reverse while doing so. Each corner (64 u cell plus
 entry and exit headings) learns how early to pull back (margin 150, 350, 600 or 900 ms); success
 is the blade still out 700 ms after the turn (or at the next close turn). No `soakMark` is needed.
-`exportSoak` writes `botsoak_throw.csv` and `botsoak_corners.csv`. Results are recorded only;
-combat does not use them yet. Throw scores are stored in `throwiso2`; the older `throwiso` table
+`exportSoak` writes `botsoak_throw.csv` and `botsoak_corners.csv`. Live bots use the
+throw findings through `bot_saberthrowsoak` (flip the view 180 degrees every 400 ms in wide
+corridors, hold the axis in narrow ones); corner results are still recorded only. Throw scores are stored in `throwiso2`; the older `throwiso` table
 is left in place but no longer read, as its aim and pitch behaviour differ.
 
 ### Flipkick lab (`bot_soakprogram 8`)

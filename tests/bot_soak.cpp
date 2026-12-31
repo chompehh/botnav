@@ -417,4 +417,67 @@ BOOST_AUTO_TEST_CASE(attacker_aim_mirrors_with_the_swing_and_footing_can_reverse
 	BOOST_CHECK_EQUAL(BotSoak_AttackForward(11, 800), 127);
 }
 
+BOOST_AUTO_TEST_CASE(kick_responses_open_only_once_their_base_kick_is_exhausted)
+{
+	static botSoakStat_t stats[BOTSOAK_OPTIONS];
+	const int base = OptionFor(BOTSOAK_APPROACH_W, 0, 0);
+	const int pk = base + BOTSOAK_KICK_PK * BOTSOAK_KICK_BASE;
+	const int ptk = base + BOTSOAK_KICK_PTK * BOTSOAK_KICK_BASE;
+	const int chain = base + BOTSOAK_KICK_PK_PK * BOTSOAK_KICK_BASE;
+
+	BOOST_CHECK(BotSoak_KickValid(pk));
+	BOOST_CHECK(BotSoak_KickValid(chain));
+	BOOST_CHECK(!BotSoak_KickValid(base + BOTSOAK_KICK_PK_PK * BOTSOAK_KICK_BASE + BOTSOAK_LATERALS));
+	stats[base].n = BOTSOAK_RESPONSE_TRIALS - 1;
+	BOOST_CHECK(!BotSoak_KickUnlocked(stats, pk, BOTSOAK_CAP_PULL | BOTSOAK_CAP_THROW));
+	stats[base].n = BOTSOAK_RESPONSE_TRIALS;
+	BOOST_CHECK(BotSoak_KickUnlocked(stats, pk, BOTSOAK_CAP_PULL));
+	BOOST_CHECK(!BotSoak_KickUnlocked(stats, pk, 0));
+	BOOST_CHECK(!BotSoak_KickUnlocked(stats, ptk, BOTSOAK_CAP_PULL));
+	BOOST_CHECK(BotSoak_KickUnlocked(stats, ptk, BOTSOAK_CAP_PULL | BOTSOAK_CAP_THROW));
+	/* the chain waits for the single PK to be exhausted too */
+	BOOST_CHECK(!BotSoak_KickUnlocked(stats, chain, BOTSOAK_CAP_PULL));
+	stats[pk].n = BOTSOAK_RESPONSE_TRIALS;
+	BOOST_CHECK(BotSoak_KickUnlocked(stats, chain, BOTSOAK_CAP_PULL));
+}
+
+BOOST_AUTO_TEST_CASE(pk_pulls_once_before_the_kick_and_the_chain_pulls_again)
+{
+	const int base = OptionFor(BOTSOAK_APPROACH_W, 0, 0);
+	botSoakInput_t in;
+
+	BotSoak_OptionInput(base + BOTSOAK_KICK_PK * BOTSOAK_KICK_BASE, 100, &in);
+	BOOST_CHECK(in.pull && !in.kicking);
+	BotSoak_OptionInput(base + BOTSOAK_KICK_PK * BOTSOAK_KICK_BASE, 200, &in);
+	BOOST_CHECK(!in.pull && in.kicking);
+	BotSoak_OptionInput(base + BOTSOAK_KICK_PK_PK * BOTSOAK_KICK_BASE, 500, &in);
+	BOOST_CHECK(in.pull && !in.kicking);
+	BotSoak_OptionInput(base + BOTSOAK_KICK_PK_PK * BOTSOAK_KICK_BASE, 650, &in);
+	BOOST_CHECK(in.kicking);
+	BotSoak_OptionInput(base + BOTSOAK_KICK_SABER * BOTSOAK_KICK_BASE, 250, &in);
+	BOOST_CHECK(in.swing && !in.kicking);
+}
+
+BOOST_AUTO_TEST_CASE(route_entries_try_the_exact_start_then_spread_from_working_offsets)
+{
+	int n[BOTSOAK_ENTRY_OFFSETS] = { 0 }, ok[BOTSOAK_ENTRY_OFFSETS] = { 0 };
+	unsigned char blocked[BOTSOAK_ENTRY_OFFSETS] = { 0 };
+	int i;
+
+	BOOST_CHECK_EQUAL(BotSoak_PickEntry(n, ok, blocked, 0.9f, 0.2f, 0.9f), 0);
+	n[0] = BOTSOAK_ENTRY_TRIALS;
+	for (i = 0; i < 1000; i++)
+		BOOST_REQUIRE(BotSoak_PickEntry(n, ok, blocked, (i % 97) / 97.0f, 0.2f, 0.9f) < BOTSOAK_ENTRY_BASE_OFFSETS);
+	for (i = 0; i < BOTSOAK_ENTRY_BASE_OFFSETS; i++)
+		n[i] = BOTSOAK_ENTRY_TRIALS;
+	ok[4] = 2;
+	ok[0] = 1;
+	/* neighbours of option 4 (13 + 2 * 3, +1) open once it has worked */
+	BOOST_CHECK_EQUAL(BotSoak_PickEntry(n, ok, blocked, 0.0f, 0.2f, 0.9f), 19);
+	blocked[19] = 1;
+	BOOST_CHECK_EQUAL(BotSoak_PickEntry(n, ok, blocked, 0.0f, 0.2f, 0.9f), 20);
+	n[19] = n[20] = BOTSOAK_ENTRY_TRIALS;
+	BOOST_CHECK_EQUAL(BotSoak_PickEntry(n, ok, blocked, 0.0f, 0.2f, 0.9f), 4);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

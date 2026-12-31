@@ -121,6 +121,7 @@ typedef struct {
 	int option[2];
 	int frame[2];
 	int lastPulseTime[2];
+	qboolean pullFired[2];
 	int bin;
 	float distance;
 	vec3_t arena;
@@ -287,6 +288,9 @@ static qboolean G_BotSoakOpen(void)
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS route_entry(map TEXT, sx INTEGER, sy INTEGER, sz INTEGER, "
 		"nx INTEGER, ny INTEGER, option INTEGER, n INTEGER, ok INTEGER, ms INTEGER, nodes INTEGER, "
 		"PRIMARY KEY(map, sx, sy, sz, nx, ny, option))");
+	G_BotSoakExec("CREATE TABLE IF NOT EXISTS route_entry_fail(map TEXT, sx INTEGER, sy INTEGER, sz INTEGER, "
+		"nx INTEGER, ny INTEGER, option INTEGER, reason INTEGER, n INTEGER, "
+		"PRIMARY KEY(map, sx, sy, sz, nx, ny, option, reason))");
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS route_landing(map TEXT, sx INTEGER, sy INTEGER, sz INTEGER, "
 		"hop INTEGER, ctx INTEGER, n INTEGER, misses INTEGER, forward REAL, lateral REAL, vertical REAL, "
 		"speed REAL, heading REAL, PRIMARY KEY(map, sx, sy, sz, hop, ctx))");
@@ -766,6 +770,21 @@ static qboolean G_BotSoakArenaFit(int clientNum, qboolean saberMode)
 		g_entities[clientNum].client->ps.fd.forcePowerLevel[FP_LEVITATION] > FORCE_LEVEL_1)) ? qtrue : qfalse;
 }
 
+/* Which kick responses this bot can actually perform. */
+static int G_BotSoakResponseCaps(int clientNum)
+{
+	const playerState_t *ps = &g_entities[clientNum].client->ps;
+	int caps = 0;
+
+	if (!(g_forcePowerDisable.integer & (1 << FP_PULL)) && (ps->fd.forcePowersKnown & (1 << FP_PULL)) &&
+		ps->fd.forcePowerLevel[FP_PULL] > 0)
+		caps |= BOTSOAK_CAP_PULL;
+	if (!(g_forcePowerDisable.integer & (1 << FP_SABERTHROW)) &&
+		(ps->fd.forcePowersKnown & (1 << FP_SABERTHROW)) && ps->fd.forcePowerLevel[FP_SABERTHROW] > 0)
+		caps |= BOTSOAK_CAP_THROW;
+	return caps;
+}
+
 static botSoakPair_t *G_BotSoakPairOf(int clientNum)
 {
 	int i;
@@ -1198,7 +1217,8 @@ static void G_BotSoakPairFrame(botSoakPair_t *pair, int index, qboolean humans)
 
 					pair->option[slot] = pair->match.controlled ?
 						BotSoak_ControlledKick(slot == pair->attacker ? Q_irand(0, 3) : 0) :
-						BotSoak_PickKick(soak.stats[pair->bin], explore, Q_flrand(0.0f, 1.0f));
+						BotSoak_PickKickCaps(soak.stats[pair->bin], G_BotSoakResponseCaps(pair->bot[slot]),
+							explore, Q_flrand(0.0f, 1.0f));
 				}
 				pair->frame[slot] = 0;
 				ent->health = ent->client->ps.stats[STAT_HEALTH] = 100;
@@ -1849,15 +1869,51 @@ static void G_BotSoakThrowFrame(qboolean humans)
 	}
 }
 
-/* Result of one route entry trial. */
-void G_BotSoakEntryRecord(const vec3_t start, const vec3_t node, int option, int nodes, int ms)
+/* Trials and successes of every entry tried so far from this route start. */
+void G_BotSoakEntryStats(const vec3_t start, const vec3_t node, int *n, int *ok)
 {
 	sqlite3_stmt *stmt = NULL;
 	char map[MAX_QPATH];
-	const char *sql[2] = {
+
+	memset(n, 0, sizeof(int) * BOTSOAK_ENTRY_OFFSETS);
+	memset(ok, 0, sizeof(int) * BOTSOAK_ENTRY_OFFSETS);
+	G_BotSoakLoad();
+	if (!soak.db)
+		return;
+	trap->Cvar_VariableStringBuffer("mapname", map, sizeof(map));
+	if (sqlite3_prepare_v2(soak.db, "SELECT option, n, ok FROM route_entry WHERE map = ?1 AND sx = ?2 "
+		"AND sy = ?3 AND sz = ?4 AND nx = ?5 AND ny = ?6", -1, &stmt, NULL) != SQLITE_OK)
+		return;
+	sqlite3_bind_text(stmt, 1, map, -1, SQLITE_TRANSIENT);
+	sqlite3_bind_int(stmt, 2, (int)start[0]);
+	sqlite3_bind_int(stmt, 3, (int)start[1]);
+	sqlite3_bind_int(stmt, 4, (int)start[2]);
+	sqlite3_bind_int(stmt, 5, (int)node[0]);
+	sqlite3_bind_int(stmt, 6, (int)node[1]);
+	while (sqlite3_step(stmt) == SQLITE_ROW)
+	{
+		const int option = sqlite3_column_int(stmt, 0);
+
+		if (option >= 0 && option < BOTSOAK_ENTRY_OFFSETS)
+		{
+			n[option] = sqlite3_column_int(stmt, 1);
+			ok[option] = sqlite3_column_int(stmt, 2);
+		}
+	}
+	sqlite3_finalize(stmt);
+}
+
+/* Result of one route entry trial; reason says why it earned nothing. */
+void G_BotSoakEntryRecord(const vec3_t start, const vec3_t node, int option, int nodes, int ms, int reason)
+{
+	sqlite3_stmt *stmt = NULL;
+	char map[MAX_QPATH];
+	const char *sql[3] = {
 		"INSERT OR IGNORE INTO route_entry VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 0, 0)",
 		"UPDATE route_entry SET n = n + 1, ok = ok + (?8 > 0), ms = ms + ?9, nodes = nodes + ?8 "
-			"WHERE map = ?1 AND sx = ?2 AND sy = ?3 AND sz = ?4 AND nx = ?5 AND ny = ?6 AND option = ?7"
+			"WHERE map = ?1 AND sx = ?2 AND sy = ?3 AND sz = ?4 AND nx = ?5 AND ny = ?6 AND option = ?7",
+		"INSERT INTO route_entry_fail VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1) "
+			"ON CONFLICT(map, sx, sy, sz, nx, ny, option, reason) DO UPDATE SET n = n + 1"
 	};
 	int i;
 
@@ -1865,8 +1921,13 @@ void G_BotSoakEntryRecord(const vec3_t start, const vec3_t node, int option, int
 	if (!soak.db)
 		return;
 	trap->Cvar_VariableStringBuffer("mapname", map, sizeof(map));
-	for (i = 0; i < 2; i++)
+	for (i = 0; i < 3; i++)
 	{
+		/* a route that never began is no evidence about the entry point */
+		if (i < 2 && reason == BOTSOAK_ENTRY_NOSTART)
+			continue;
+		if (i == 2 && reason == BOTSOAK_ENTRY_REACHED)
+			break;
 		if (sqlite3_prepare_v2(soak.db, sql[i], -1, &stmt, NULL) != SQLITE_OK)
 			return;
 		sqlite3_bind_text(stmt, 1, map, -1, SQLITE_TRANSIENT);
@@ -1876,11 +1937,13 @@ void G_BotSoakEntryRecord(const vec3_t start, const vec3_t node, int option, int
 		sqlite3_bind_int(stmt, 5, (int)node[0]);
 		sqlite3_bind_int(stmt, 6, (int)node[1]);
 		sqlite3_bind_int(stmt, 7, option);
-		if (i)
+		if (i == 1)
 		{
 			sqlite3_bind_int(stmt, 8, nodes);
 			sqlite3_bind_int(stmt, 9, ms);
 		}
+		else if (i == 2)
+			sqlite3_bind_int(stmt, 8, reason);
 		sqlite3_step(stmt);
 		sqlite3_finalize(stmt);
 		stmt = NULL;
@@ -2282,6 +2345,18 @@ qboolean G_BotSoakCommand(int clientNum, usercmd_t *cmd, int time)
 		BotSoak_OptionInput(pair->option[slot], time - pair->stateTime, &input);
 		cmd->forwardmove = input.forward;
 		cmd->rightmove = input.right;
+		if (input.pull)
+		{
+			if (!pair->pullFired[slot])
+				cmd->generic_cmd = GENCMD_FORCE_PULL;
+			pair->pullFired[slot] = qtrue;
+		}
+		else
+			pair->pullFired[slot] = qfalse;
+		if (input.throwSaber)
+			cmd->buttons |= BUTTON_ALT_ATTACK;
+		if (input.swing)
+			cmd->buttons |= BUTTON_ATTACK;
 		/* a flipkick needs fresh jump presses, so alternate once per server frame */
 		if (input.kicking)
 		{
@@ -2513,7 +2588,8 @@ void Svcmd_ExportSoak_f(void)
 	static const char *approach[BOTSOAK_APPROACHES] = { "W", "S>W", "W>S", "still" };
 	static const char *pattern[BOTSOAK_THROW_PATTERNS] = { "hold", "flip", "sweep", "triangle", "circle" };
 	static const char *mod[BOTSOAK_KICK_MODS] = { "none", "switch100", "switch300", "switch450",
-		"halt_before", "reverse_before", "retreat_after", "halt_after", "strafe_reverse" };
+		"halt_before", "reverse_before", "retreat_after", "halt_after", "strafe_reverse",
+		"pk", "ptk", "ppk", "saber", "saber_kick", "pk_pk" };
 	static const char *footing[BOTSOAK_THROW_FOOTINGS] = { "steady", "halt", "reverse" };
 	fileHandle_t file = 0;
 	const char *line;
@@ -2598,6 +2674,12 @@ void Svcmd_ExportSoak_f(void)
 		"map,start_x,start_y,start_z,node_x,node_y,entry,n,ok,mean_ms,mean_nodes\n",
 		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.2f', map, sx, sy, sz, nx, ny, option, n, ok, "
 		"CASE WHEN ok THEN ms / ok ELSE 0 END, nodes * 1.0 / n) FROM route_entry WHERE n > 0 ORDER BY map, sx, sy, sz, option");
+	G_BotSoakExportQuery("botsoak_route_failures.csv",
+		"map,start_x,start_y,start_z,node_x,node_y,entry,reason,n\n",
+		/* reasons follow BOTSOAK_ENTRY_* */
+		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%s,%d', map, sx, sy, sz, nx, ny, option, "
+		"CASE reason WHEN 1 THEN 'died' WHEN 2 THEN 'timeout' WHEN 3 THEN 'stalled' ELSE 'not_started' END, n) "
+		"FROM route_entry_fail ORDER BY map, sx, sy, sz, option, reason");
 	G_BotSoakExportQuery("botsoak_landings.csv",
 		"map,start_x,start_y,start_z,hop,speed_ctx,n,misses,mean_forward,mean_lateral,mean_vertical,mean_speed,mean_heading\n",
 		"SELECT printf('%s,%d,%d,%d,%d,%d,%d,%d,%.1f,%.1f,%.1f,%.1f,%.1f', map, sx, sy, sz, hop, ctx, n, misses, "
