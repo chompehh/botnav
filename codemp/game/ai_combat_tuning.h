@@ -4598,6 +4598,36 @@ static inline int NewBotAI_SaberThrowSteerCadence(int throwLevel)
 	return throwLevel >= 3 ? 100 : throwLevel == 2 ? 400 : 0;
 }
 
+/* Lost-sight throw steering learned by the throw soak (botsoak_throw.csv, ~43k trials): in
+ * corridors of 192 u or more the blade stays out longest when the view flips 180 degrees along
+ * the corridor every 400 ms (score 0.66 against 0.44-0.55 for sweeps, triangles and holds);
+ * offsets of 25+ degrees scored 0.38-0.45. In narrower ones a plain hold along the line won. */
+#define NEWBOTAI_THROW_SOAK_FLIP_MS 400
+#define NEWBOTAI_THROW_SOAK_NARROW_WIDTH 192.0f
+
+static inline int NewBotAI_ThrowSoakNarrow(float corridorWidth)
+{
+	return corridorWidth < NEWBOTAI_THROW_SOAK_NARROW_WIDTH;
+}
+
+static inline float NewBotAI_ThrowSoakAimYaw(float corridorWidth, int elapsedMs, float axisYaw)
+{
+	if (NewBotAI_ThrowSoakNarrow(corridorWidth) || elapsedMs < 0)
+		return axisYaw;
+	return axisYaw + (((elapsedMs / NEWBOTAI_THROW_SOAK_FLIP_MS) & 1) ? 180.0f : 0.0f);
+}
+
+/* Flipkick soak (botsoak_flipkick.csv): kicking while still advancing and straight away won
+ * 54% (W, 0 ms) and each 100 ms of hesitation lowered that to 24% at 300 ms; a late back-step
+ * (W>S at 200+ ms) won only 5-11%, and S>W or standing still won 6-17%. A bot that is backing
+ * away from an enemy who is not rushing it should keep advancing first; it kicks at once when
+ * the enemy is already in contact range or is closing the gap itself. */
+static inline int NewBotAI_FlipkickShouldRegainApproach(float ownClosing, float relativeClosing,
+	int immediateContact)
+{
+	return !immediateContact && ownClosing < -60.0f && relativeClosing < 60.0f;
+}
+
 static inline int NewBotAI_SaberThrowConfiguredLevel(float skill, int configuredLevel,
 	int disabled, int forceAllowed)
 {
