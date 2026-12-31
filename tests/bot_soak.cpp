@@ -423,11 +423,8 @@ BOOST_AUTO_TEST_CASE(kick_responses_open_only_once_their_base_kick_is_exhausted)
 	const int base = OptionFor(BOTSOAK_APPROACH_W, 0, 0);
 	const int pk = base + BOTSOAK_KICK_PK * BOTSOAK_KICK_BASE;
 	const int ptk = base + BOTSOAK_KICK_PTK * BOTSOAK_KICK_BASE;
-	const int chain = base + BOTSOAK_KICK_PK_PK * BOTSOAK_KICK_BASE;
 
 	BOOST_CHECK(BotSoak_KickValid(pk));
-	BOOST_CHECK(BotSoak_KickValid(chain));
-	BOOST_CHECK(!BotSoak_KickValid(base + BOTSOAK_KICK_PK_PK * BOTSOAK_KICK_BASE + BOTSOAK_LATERALS));
 	stats[base].n = BOTSOAK_RESPONSE_TRIALS - 1;
 	BOOST_CHECK(!BotSoak_KickUnlocked(stats, pk, BOTSOAK_CAP_PULL | BOTSOAK_CAP_THROW));
 	stats[base].n = BOTSOAK_RESPONSE_TRIALS;
@@ -435,13 +432,9 @@ BOOST_AUTO_TEST_CASE(kick_responses_open_only_once_their_base_kick_is_exhausted)
 	BOOST_CHECK(!BotSoak_KickUnlocked(stats, pk, 0));
 	BOOST_CHECK(!BotSoak_KickUnlocked(stats, ptk, BOTSOAK_CAP_PULL));
 	BOOST_CHECK(BotSoak_KickUnlocked(stats, ptk, BOTSOAK_CAP_PULL | BOTSOAK_CAP_THROW));
-	/* the chain waits for the single PK to be exhausted too */
-	BOOST_CHECK(!BotSoak_KickUnlocked(stats, chain, BOTSOAK_CAP_PULL));
-	stats[pk].n = BOTSOAK_RESPONSE_TRIALS;
-	BOOST_CHECK(BotSoak_KickUnlocked(stats, chain, BOTSOAK_CAP_PULL));
 }
 
-BOOST_AUTO_TEST_CASE(pk_pulls_once_before_the_kick_and_the_chain_pulls_again)
+BOOST_AUTO_TEST_CASE(pk_pulls_once_before_the_kick)
 {
 	const int base = OptionFor(BOTSOAK_APPROACH_W, 0, 0);
 	botSoakInput_t in;
@@ -450,10 +443,6 @@ BOOST_AUTO_TEST_CASE(pk_pulls_once_before_the_kick_and_the_chain_pulls_again)
 	BOOST_CHECK(in.pull && !in.kicking);
 	BotSoak_OptionInput(base + BOTSOAK_KICK_PK * BOTSOAK_KICK_BASE, 200, &in);
 	BOOST_CHECK(!in.pull && in.kicking);
-	BotSoak_OptionInput(base + BOTSOAK_KICK_PK_PK * BOTSOAK_KICK_BASE, 500, &in);
-	BOOST_CHECK(in.pull && !in.kicking);
-	BotSoak_OptionInput(base + BOTSOAK_KICK_PK_PK * BOTSOAK_KICK_BASE, 650, &in);
-	BOOST_CHECK(in.kicking);
 	BotSoak_OptionInput(base + BOTSOAK_KICK_SABER * BOTSOAK_KICK_BASE, 250, &in);
 	BOOST_CHECK(in.swing && !in.kicking);
 }
@@ -480,34 +469,104 @@ BOOST_AUTO_TEST_CASE(route_entries_try_the_exact_start_then_spread_from_working_
 	BOOST_CHECK_EQUAL(BotSoak_PickEntry(n, ok, blocked, 0.0f, 0.2f, 0.9f), 4);
 }
 
-BOOST_AUTO_TEST_CASE(pk_chains_grow_to_eight_steps_and_stretch_the_trial)
+static void FillChain(botSoakChain_t *table, int bin, const int *tokens, int length, int n, int dealt, int taken)
 {
-	static botSoakStat_t stats[BOTSOAK_OPTIONS];
-	const int base = OptionFor(BOTSOAK_APPROACH_W, 0, 0);
-	const int chain8 = base + BOTSOAK_KICK_PK_CHAIN8 * BOTSOAK_KICK_BASE;
-	const int chain3 = base + BOTSOAK_KICK_PK_CHAIN3 * BOTSOAK_KICK_BASE;
-	botSoakInput_t in;
-	int pulls = 0, t;
+	botSoakChain_t *chain = BotSoak_ChainFind(table, bin, BotSoak_ChainCode(tokens, length), 1);
 
-	BOOST_CHECK_EQUAL(BotSoak_ChainSteps(BOTSOAK_KICK_PK), 0);
-	BOOST_CHECK_EQUAL(BotSoak_ChainSteps(BOTSOAK_KICK_PK_PK), 2);
-	BOOST_CHECK_EQUAL(BotSoak_ChainSteps(BOTSOAK_KICK_PK_CHAIN8), 8);
-	BOOST_CHECK_EQUAL(BotSoak_KickTrialMs(base), BOTSOAK_TRIAL_MS);
-	BOOST_CHECK(BotSoak_KickTrialMs(base + BOTSOAK_KICK_PK_PK * BOTSOAK_KICK_BASE) >= BOTSOAK_TRIAL_MS);
-	BOOST_CHECK(BotSoak_KickTrialMs(chain8) > 3 * BOTSOAK_TRIAL_MS);
-	for (t = 0; t < BotSoak_KickTrialMs(chain8); t += 10)
+	BOOST_REQUIRE(chain);
+	chain->stat.n = n;
+	chain->stat.dealt = dealt;
+	chain->stat.taken = taken;
+}
+
+BOOST_AUTO_TEST_CASE(chain_codes_round_trip_for_every_length_up_to_eight)
+{
+	int tokens[BOTSOAK_CHAIN_MAX], back[BOTSOAK_CHAIN_MAX], length, i, last = -1;
+
+	for (length = 1; length <= BOTSOAK_CHAIN_MAX; length++)
 	{
-		BotSoak_OptionInput(chain8, t, &in);
-		pulls += in.pull;
+		for (i = 0; i < length; i++)
+			tokens[i] = (i * 3 + length) % BOTSOAK_CHAIN_TOKENS;
+		const int code = BotSoak_ChainCode(tokens, length);
+
+		BOOST_CHECK(code > last);
+		last = code;
+		BOOST_REQUIRE_EQUAL(BotSoak_ChainTokens(code, back), length);
+		for (i = 0; i < length; i++)
+			BOOST_CHECK_EQUAL(back[i], tokens[i]);
 	}
-	BOOST_CHECK_EQUAL(pulls * 10, 8 * BOTSOAK_PULL_MS);
-	/* the last kick still falls inside the trial */
-	BotSoak_OptionInput(chain8, BotSoak_KickTrialMs(chain8) - BOTSOAK_TRIAL_SETTLE_MS - 10, &in);
-	BOOST_CHECK(in.kicking);
-	stats[base].n = stats[base + BOTSOAK_KICK_PK * BOTSOAK_KICK_BASE].n = BOTSOAK_RESPONSE_TRIALS;
-	BOOST_CHECK(!BotSoak_KickUnlocked(stats, chain3, BOTSOAK_CAP_PULL));
-	stats[base + BOTSOAK_KICK_PK_PK * BOTSOAK_KICK_BASE].n = BOTSOAK_RESPONSE_TRIALS;
-	BOOST_CHECK(BotSoak_KickUnlocked(stats, chain3, BOTSOAK_CAP_PULL));
+	BOOST_CHECK_EQUAL(BotSoak_ChainTokens(BotSoak_ChainOffset(BOTSOAK_CHAIN_MAX + 1), back), 0);
+}
+
+BOOST_AUTO_TEST_CASE(chain_inputs_play_each_step_in_order_and_the_trial_covers_them)
+{
+	const int tokens[8] = { BOTSOAK_STEP_PULLKICK, BOTSOAK_STEP_PUSHKICK, BOTSOAK_STEP_PTK,
+		BOTSOAK_STEP_THROW, BOTSOAK_STEP_SWING, BOTSOAK_STEP_SWING_KICK, BOTSOAK_STEP_FLIPKICK,
+		BOTSOAK_STEP_PULLKICK };
+	const int code = BotSoak_ChainCode(tokens, 8);
+	botSoakInput_t in;
+	int pulls = 0, pushes = 0, throws = 0, swings = 0, kicks = 0, t;
+
+	BOOST_CHECK_EQUAL(BotSoak_ChainCaps(code), BOTSOAK_CAP_PULL | BOTSOAK_CAP_PUSH | BOTSOAK_CAP_THROW);
+	BOOST_CHECK(BotSoak_ChainUsesSaber(code));
+	BOOST_CHECK(!BotSoak_ChainUsesSaber(BotSoak_ChainCode(tokens, 2)));
+	BOOST_CHECK(BotSoak_ChainTrialMs(code) > 3 * BOTSOAK_TRIAL_MS);
+	BOOST_CHECK_EQUAL(BotSoak_ChainTrialMs(BotSoak_ChainCode(tokens, 1)), BOTSOAK_TRIAL_MS);
+	for (t = 0; t < BotSoak_ChainTrialMs(code); t += 10)
+	{
+		BotSoak_OptionInput(BOTSOAK_OPTIONS + code, t, &in);
+		pulls += in.pull;
+		pushes += in.push;
+		throws += in.throwSaber;
+		swings += in.swing;
+		kicks += in.kicking;
+	}
+	BOOST_CHECK_EQUAL(pulls * 10, 3 * BOTSOAK_PULL_MS);	/* pullkick, ptk, pullkick */
+	BOOST_CHECK_EQUAL(pushes * 10, BOTSOAK_PULL_MS);
+	BOOST_CHECK_EQUAL(throws * 10, 2 * 100);			/* ptk, throw */
+	BOOST_CHECK(swings > 0 && kicks > 0);
+	/* the final step is still scripted inside the trial */
+	BotSoak_OptionInput(BOTSOAK_OPTIONS + code, BotSoak_ChainTrialMs(code) - BOTSOAK_TRIAL_SETTLE_MS - 10, &in);
+	BOOST_CHECK(in.pull || in.kicking);
+}
+
+BOOST_AUTO_TEST_CASE(chains_lengthen_only_from_exhausted_viable_chains_and_respect_caps)
+{
+	static botSoakChain_t table[BOTSOAK_CHAIN_SLOTS];
+	static botSoakStat_t kick[BOTSOAK_OPTIONS];
+	const int all = BOTSOAK_CAP_PULL | BOTSOAK_CAP_PUSH | BOTSOAK_CAP_THROW;
+	const int pk[1] = { BOTSOAK_STEP_PULLKICK };
+	const int pkpk[2] = { BOTSOAK_STEP_PULLKICK, BOTSOAK_STEP_PULLKICK };
+	int tokens[BOTSOAK_CHAIN_MAX], i, code;
+
+	BOOST_CHECK_EQUAL(BotSoak_PickChain(table, kick, 0, all, 0.0f), -1);
+	kick[0].n = BOTSOAK_RESPONSE_TRIALS;
+	/* with no pull, push or throw only flipkick, saber and saber+flipkick are open */
+	for (i = 0; i < 20; i++)
+	{
+		code = BotSoak_PickChain(table, kick, 0, 0, i / 20.0f);
+		BOOST_REQUIRE(code >= 0 && code < BOTSOAK_CHAIN_TOKENS);
+		BOOST_CHECK(!BotSoak_StepCaps(code));
+	}
+	for (i = 0; i < BOTSOAK_CHAIN_TOKENS; i++)
+		FillChain(table, 0, &i, 1, i == BOTSOAK_STEP_PULLKICK ? BOTSOAK_CHAIN_TRIALS : BOTSOAK_CHAIN_TRIALS - 1,
+			10, 5);
+	/* unfinished chains come first */
+	code = BotSoak_PickChain(table, kick, 0, all, 0.0f);
+	BOOST_REQUIRE_EQUAL(BotSoak_ChainTokens(code, tokens), 1);
+	BOOST_CHECK(tokens[0] != BOTSOAK_STEP_PULLKICK);
+	for (i = 0; i < BOTSOAK_CHAIN_TOKENS; i++)
+		FillChain(table, 0, &i, 1, BOTSOAK_CHAIN_TRIALS, i == BOTSOAK_STEP_PULLKICK ? 10 : 0, 5);
+	/* only the viable pullkick is extended, by every step */
+	for (i = 0; i < 40; i++)
+	{
+		code = BotSoak_PickChain(table, kick, 0, all, i / 40.0f);
+		BOOST_REQUIRE_EQUAL(BotSoak_ChainTokens(code, tokens), 2);
+		BOOST_CHECK_EQUAL(tokens[0], BOTSOAK_STEP_PULLKICK);
+	}
+	FillChain(table, 0, pkpk, 2, BOTSOAK_CHAIN_TRIALS, 10, 5);
+	BOOST_CHECK(BotSoak_ChainFind(table, 0, BotSoak_ChainCode(pk, 1), 0));
+	BOOST_CHECK(!BotSoak_ChainFind(table, 1, BotSoak_ChainCode(pk, 1), 0));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

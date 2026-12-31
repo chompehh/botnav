@@ -153,6 +153,8 @@ static struct {
 	vec3_t arenas[BOTSOAK_MAX_ARENAS];	/* player origin standing at each centre */
 	botSoakStat_t stats[BOTSOAK_DIST_BINS][BOTSOAK_OPTIONS];
 	qboolean dirty[BOTSOAK_DIST_BINS][BOTSOAK_OPTIONS];
+	botSoakChain_t chains[BOTSOAK_CHAIN_SLOTS];	/* reaction chains tried so far */
+	unsigned char chainDirty[BOTSOAK_CHAIN_SLOTS];
 
 	botSoakPair_t pairs[BOTSOAK_MAX_PAIRS];
 	int partner[MAX_CLIENTS];	/* opponent + 1 while a soak duel is on; a thrower has itself */
@@ -278,6 +280,8 @@ static qboolean G_BotSoakOpen(void)
 		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(ctx, code))");
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS flipkick(dist_bin INTEGER, option INTEGER, n INTEGER, "
 		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(dist_bin, option))");
+	G_BotSoakExec("CREATE TABLE IF NOT EXISTS flipkick_chain(dist_bin INTEGER, code INTEGER, n INTEGER, "
+		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(dist_bin, code))");
 	/* throwiso2: the new offsets and pitch steps renumber the options of the older throwiso */
 	G_BotSoakExec("CREATE TABLE IF NOT EXISTS throwiso2(width_bin INTEGER, option INTEGER, n INTEGER, "
 		"score REAL, alive_ms INTEGER, progress INTEGER, early INTEGER, PRIMARY KEY(width_bin, option))");
@@ -344,6 +348,26 @@ static void G_BotSoakLoad(void)
 			stat->losses = sqlite3_column_int(stmt, 4);
 			stat->dealt = sqlite3_column_int(stmt, 5);
 			stat->taken = sqlite3_column_int(stmt, 6);
+		}
+	}
+	sqlite3_finalize(stmt);
+	stmt = NULL;
+	if (sqlite3_prepare_v2(soak.db, "SELECT dist_bin, code, n, wins, losses, dealt, taken FROM flipkick_chain",
+		-1, &stmt, NULL) == SQLITE_OK)
+	{
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			const int bin = sqlite3_column_int(stmt, 0);
+			botSoakChain_t *chain;
+
+			if (bin < 0 || bin >= BOTSOAK_DIST_BINS ||
+				!(chain = BotSoak_ChainFind(soak.chains, bin, sqlite3_column_int(stmt, 1), 1)))
+				continue;
+			chain->stat.n = sqlite3_column_int(stmt, 2);
+			chain->stat.wins = sqlite3_column_int(stmt, 3);
+			chain->stat.losses = sqlite3_column_int(stmt, 4);
+			chain->stat.dealt = sqlite3_column_int(stmt, 5);
+			chain->stat.taken = sqlite3_column_int(stmt, 6);
 		}
 	}
 	sqlite3_finalize(stmt);
@@ -475,6 +499,28 @@ static void G_BotSoakFlush(void)
 	}
 	sqlite3_finalize(stmt);
 	stmt = NULL;
+	if (sqlite3_prepare_v2(soak.db, "INSERT OR REPLACE INTO flipkick_chain VALUES (?, ?, ?, ?, ?, ?, ?)",
+		-1, &stmt, NULL) != SQLITE_OK)
+		goto failed;
+	for (option = 0; option < BOTSOAK_CHAIN_SLOTS; option++)
+	{
+		const botSoakChain_t *chain = &soak.chains[option];
+
+		if (!soak.chainDirty[option])
+			continue;
+		sqlite3_bind_int(stmt, 1, chain->bin);
+		sqlite3_bind_int(stmt, 2, chain->code);
+		sqlite3_bind_int(stmt, 3, chain->stat.n);
+		sqlite3_bind_int(stmt, 4, chain->stat.wins);
+		sqlite3_bind_int(stmt, 5, chain->stat.losses);
+		sqlite3_bind_int(stmt, 6, chain->stat.dealt);
+		sqlite3_bind_int(stmt, 7, chain->stat.taken);
+		if (sqlite3_step(stmt) != SQLITE_DONE)
+			goto failed;
+		sqlite3_reset(stmt);
+	}
+	sqlite3_finalize(stmt);
+	stmt = NULL;
 	if (sqlite3_prepare_v2(soak.db, "INSERT OR REPLACE INTO throwiso2 VALUES (?, ?, ?, ?, ?, ?, ?)",
 		-1, &stmt, NULL) != SQLITE_OK)
 		goto failed;
@@ -592,6 +638,7 @@ static void G_BotSoakFlush(void)
 	if (G_BotSoakExec("COMMIT"))
 	{
 		memset(soak.dirty, 0, sizeof(soak.dirty));
+		memset(soak.chainDirty, 0, sizeof(soak.chainDirty));
 		memset(soak.saberDirty, 0, sizeof(soak.saberDirty));
 		memset(soak.attackDirty, 0, sizeof(soak.attackDirty));
 		memset(soak.throwDirty, 0, sizeof(soak.throwDirty));
@@ -782,7 +829,22 @@ static int G_BotSoakResponseCaps(int clientNum)
 	if (!(g_forcePowerDisable.integer & (1 << FP_SABERTHROW)) &&
 		(ps->fd.forcePowersKnown & (1 << FP_SABERTHROW)) && ps->fd.forcePowerLevel[FP_SABERTHROW] > 0)
 		caps |= BOTSOAK_CAP_THROW;
+	if (!(g_forcePowerDisable.integer & (1 << FP_PUSH)) && (ps->fd.forcePowersKnown & (1 << FP_PUSH)) &&
+		ps->fd.forcePowerLevel[FP_PUSH] > 0)
+		caps |= BOTSOAK_CAP_PUSH;
 	return caps;
+}
+
+/* The longer of the two bots' scripted chains, at least the usual trial. */
+static int G_BotSoakTrialMs(const botSoakPair_t *pair)
+{
+	int ms = BOTSOAK_TRIAL_MS, slot;
+
+	for (slot = 0; slot < 2; slot++)
+		if (pair->option[slot] >= BOTSOAK_OPTIONS &&
+			BotSoak_ChainTrialMs(pair->option[slot] - BOTSOAK_OPTIONS) > ms)
+			ms = BotSoak_ChainTrialMs(pair->option[slot] - BOTSOAK_OPTIONS);
+	return ms;
 }
 
 static botSoakPair_t *G_BotSoakPairOf(int clientNum)
@@ -1035,14 +1097,27 @@ static void G_BotSoakFinish(botSoakPair_t *pair)
 		damage[slot] = 100 - g_entities[pair->bot[slot]].health;
 		if (damage[slot] < 0)
 			damage[slot] = 0;
-		/* only the opponent's kicks count */
+		/* only the opponent's kicks count, unless a chain also swings or throws the saber */
 		if (damage[slot] && (g_entities[pair->bot[slot]].client->lasthurt_client != pair->bot[!slot] ||
-			g_entities[pair->bot[slot]].client->lasthurt_mod != MOD_MELEE))
+			(g_entities[pair->bot[slot]].client->lasthurt_mod != MOD_MELEE &&
+			pair->option[!slot] < BOTSOAK_OPTIONS && pair->option[slot] < BOTSOAK_OPTIONS)))
 			return;
 	}
 	G_BotSoakMatchFinish(pair, damage);
 	for (slot = 0; slot < 2 && !pair->match.controlled; slot++)
 	{
+		if (pair->option[slot] >= BOTSOAK_OPTIONS)
+		{
+			botSoakChain_t *chain = BotSoak_ChainFind(soak.chains, pair->bin,
+				pair->option[slot] - BOTSOAK_OPTIONS, 1);
+
+			if (chain)
+			{
+				BotSoak_Record(&chain->stat, damage[!slot], damage[slot]);
+				soak.chainDirty[chain - soak.chains] = 1;
+			}
+			continue;
+		}
 		BotSoak_Record(&soak.stats[pair->bin][pair->option[slot]], damage[!slot], damage[slot]);
 		soak.dirty[pair->bin][pair->option[slot]] = qtrue;
 	}
@@ -1214,11 +1289,17 @@ static void G_BotSoakPairFrame(botSoakPair_t *pair, int index, qboolean humans)
 				if (!pair->saberMode)
 				{
 					const float explore = Q_flrand(0.0f, 1.0f);
+					const int caps = G_BotSoakResponseCaps(pair->bot[slot]);
+					const int chain = pair->match.controlled || Q_flrand(0.0f, 1.0f) >= BOTSOAK_CHAIN_SHARE ? -1 :
+						BotSoak_PickChain(soak.chains, soak.stats[pair->bin], pair->bin, caps,
+							Q_flrand(0.0f, 1.0f));
 
 					pair->option[slot] = pair->match.controlled ?
 						BotSoak_ControlledKick(slot == pair->attacker ? Q_irand(0, 3) : 0) :
-						BotSoak_PickKickCaps(soak.stats[pair->bin], G_BotSoakResponseCaps(pair->bot[slot]),
-							explore, Q_flrand(0.0f, 1.0f));
+						chain >= 0 ? BOTSOAK_OPTIONS + chain :
+						BotSoak_PickKickCaps(soak.stats[pair->bin], caps, explore, Q_flrand(0.0f, 1.0f));
+					if (chain >= 0 && BotSoak_ChainUsesSaber(chain))
+						ent->client->ps.saberHolstered = 0;
 				}
 				pair->frame[slot] = 0;
 				ent->health = ent->client->ps.stats[STAT_HEALTH] = 100;
@@ -1237,8 +1318,7 @@ static void G_BotSoakPairFrame(botSoakPair_t *pair, int index, qboolean humans)
 	case BOTSOAK_RUN:
 		G_BotSoakMatchCheckSettings(&pair->match);
 		if (level.time - pair->stateTime >= (pair->saberMode ? BOTSOAK_SABER_TRIAL_MS :
-			BotSoak_KickTrialMs(pair->option[0]) > BotSoak_KickTrialMs(pair->option[1]) ?
-			BotSoak_KickTrialMs(pair->option[0]) : BotSoak_KickTrialMs(pair->option[1])))
+			G_BotSoakTrialMs(pair)))
 		{
 			if (pair->saberMode)
 				G_BotSoakSaberFinish(pair);
@@ -2347,14 +2427,14 @@ qboolean G_BotSoakCommand(int clientNum, usercmd_t *cmd, int time)
 		BotSoak_OptionInput(pair->option[slot], time - pair->stateTime, &input);
 		cmd->forwardmove = input.forward;
 		cmd->rightmove = input.right;
-		if (input.pull)
+		if (input.pull || input.push)
 		{
 			if (!pair->pullFired[slot])
 			{
 				/* long chains would run out of force and stop being the combination under test */
 				g_entities[clientNum].client->ps.fd.forcePower =
 					g_entities[clientNum].client->ps.fd.forcePowerMax;
-				cmd->generic_cmd = GENCMD_FORCE_PULL;
+				cmd->generic_cmd = input.pull ? GENCMD_FORCE_PULL : GENCMD_FORCE_THROW;
 			}
 			pair->pullFired[slot] = qtrue;
 		}
@@ -2596,8 +2676,7 @@ void Svcmd_ExportSoak_f(void)
 	static const char *pattern[BOTSOAK_THROW_PATTERNS] = { "hold", "flip", "sweep", "triangle", "circle" };
 	static const char *mod[BOTSOAK_KICK_MODS] = { "none", "switch100", "switch300", "switch450",
 		"halt_before", "reverse_before", "retreat_after", "halt_after", "strafe_reverse",
-		"pk", "ptk", "ppk", "saber", "saber_kick", "pk_pk", "pk_chain3", "pk_chain4", "pk_chain5",
-		"pk_chain6", "pk_chain7", "pk_chain8" };
+		"pk", "ptk", "ppk", "saber", "saber_kick" };
 	static const char *footing[BOTSOAK_THROW_FOOTINGS] = { "steady", "halt", "reverse" };
 	fileHandle_t file = 0;
 	const char *line;
@@ -2633,6 +2712,37 @@ void Svcmd_ExportSoak_f(void)
 	}
 	trap->FS_Close(file);
 	trap->Print("exportSoak: %d rows written to botsoak_flipkick.csv\n", rows);
+
+	file = 0;
+	trap->FS_Open("botsoak_flipkick_chains.csv", &file, FS_WRITE);
+	if (file)
+	{
+		static const char *step[BOTSOAK_CHAIN_TOKENS] = { "flipkick", "pullkick", "pushkick", "ptk",
+			"throw", "saber", "saber_flipkick" };
+		int i;
+
+		line = "dist_bin,steps,chain,n,wins,losses,dealt,taken,wilson_win_lb\n";
+		trap->FS_Write(line, strlen(line), file);
+		rows = 0;
+		for (i = 0; i < BOTSOAK_CHAIN_SLOTS; i++)
+		{
+			const botSoakChain_t *chain = &soak.chains[i];
+			char text[256] = "";
+			int tokens[BOTSOAK_CHAIN_MAX], length, j;
+
+			if (!chain->used || !chain->stat.n || !(length = BotSoak_ChainTokens(chain->code, tokens)))
+				continue;
+			for (j = 0; j < length; j++)
+				Q_strcat(text, sizeof(text), va(j ? ">%s" : "%s", step[tokens[j]]));
+			line = va("%d,%d,%s,%d,%d,%d,%d,%d,%.4f\n", chain->bin, length, text, chain->stat.n,
+				chain->stat.wins, chain->stat.losses, chain->stat.dealt, chain->stat.taken,
+				BotSoak_WilsonLower(chain->stat.wins, chain->stat.n));
+			trap->FS_Write(line, strlen(line), file);
+			rows++;
+		}
+		trap->FS_Close(file);
+		trap->Print("exportSoak: %d rows written to botsoak_flipkick_chains.csv\n", rows);
+	}
 
 	file = 0;
 	trap->FS_Open("botsoak_throw.csv", &file, FS_WRITE);

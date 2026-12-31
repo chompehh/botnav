@@ -78,7 +78,7 @@ static inline int BotSoak_PreferSaber(int kickPairs, int saberPairs, int nextSab
 #define BOTSOAK_DELAYS				5
 #define BOTSOAK_LATERALS			3
 #define BOTSOAK_KICK_BASE			(BOTSOAK_APPROACHES * BOTSOAK_DELAYS * BOTSOAK_LATERALS)
-#define BOTSOAK_KICK_MODS			21	/* one footing change or response on top of a base option */
+#define BOTSOAK_KICK_MODS			14	/* one footing change or response on top of a base option */
 #define BOTSOAK_OPTIONS				(BOTSOAK_KICK_BASE * BOTSOAK_KICK_MODS)
 
 #define BOTSOAK_PRE_MS				200	/* approach footing before a W/S switch */
@@ -102,22 +102,15 @@ typedef enum {
 	BOTSOAK_KICK_PPK,			/* two pulls, then kick */
 	BOTSOAK_KICK_SABER,			/* swing instead of kicking */
 	BOTSOAK_KICK_SABER_KICK,	/* swing, then kick */
-	BOTSOAK_KICK_PK_PK,			/* PK, then a second PK straight after the first kick */
-	BOTSOAK_KICK_PK_CHAIN3,		/* then 3 to 8 PKs back to back */
-	BOTSOAK_KICK_PK_CHAIN4,
-	BOTSOAK_KICK_PK_CHAIN5,
-	BOTSOAK_KICK_PK_CHAIN6,
-	BOTSOAK_KICK_PK_CHAIN7,
-	BOTSOAK_KICK_PK_CHAIN8
 } botSoakKickMod_t;
 
-#define BOTSOAK_CHAIN_STEP_MS		400	/* from one kick of a chain to the next */
 #define BOTSOAK_TRIAL_SETTLE_MS		200	/* after the last scripted input, so its damage lands */
 
 #define BOTSOAK_PULL_MS				50	/* one pull cast per window */
 #define BOTSOAK_RESPONSE_TRIALS		30	/* a base option is exhausted before responses open on it */
 #define BOTSOAK_CAP_PULL			1
 #define BOTSOAK_CAP_THROW			2
+#define BOTSOAK_CAP_PUSH			4
 
 typedef enum {
 	BOTSOAK_APPROACH_W,
@@ -139,6 +132,7 @@ typedef struct {
 	int right;
 	int kicking;	/* caller pulses jump while set */
 	int pull;		/* cast Force Pull once per window */
+	int push;		/* cast Force Push once per window */
 	int throwSaber;	/* hold alt attack */
 	int swing;		/* hold attack */
 } botSoakInput_t;
@@ -204,12 +198,6 @@ static inline int BotSoak_OptionSwitchMs(int option)
 }
 
 /* Returns 0 for modifiers that would only repeat the base option. */
-/* Attacks/reactions in a PK chain, 0 for the other mods. */
-static inline int BotSoak_ChainSteps(int mod)
-{
-	return mod >= BOTSOAK_KICK_PK_PK ? 2 + mod - BOTSOAK_KICK_PK_PK : 0;
-}
-
 static inline int BotSoak_KickValid(int option)
 {
 	const int approach = BotSoak_OptionApproach(option);
@@ -220,8 +208,7 @@ static inline int BotSoak_KickValid(int option)
 	if (mod == BOTSOAK_KICK_STRAFE_REVERSE)
 		return BotSoak_OptionLateral(option) != 0;
 	if (mod >= BOTSOAK_KICK_PK)
-		return approach == BOTSOAK_APPROACH_W && BotSoak_OptionKickDelay(option) >= 0 &&
-			(!BotSoak_ChainSteps(mod) || BotSoak_OptionKickDelay(option) == 0);
+		return approach == BOTSOAK_APPROACH_W && BotSoak_OptionKickDelay(option) >= 0;
 	return mod == BOTSOAK_KICK_PLAIN || BotSoak_OptionKickDelay(option) >= 0;
 }
 
@@ -234,27 +221,7 @@ static inline int BotSoak_InWindow(int elapsed, int start, int length)
 static inline void BotSoak_ResponseInput(int mod, int kickAt, int elapsed, botSoakInput_t *out)
 {
 	int pull[2] = { -1, -1 }, kick[2] = { -1, -1 }, throwAt = -1, swingAt = -1, i;
-	const int steps = BotSoak_ChainSteps(mod);
 
-	if (steps)
-	{
-		/* each step is a pull 100 ms before its kick, one step every BOTSOAK_CHAIN_STEP_MS */
-		for (i = 0; i < steps; i++)
-		{
-			const int at = kickAt + i * BOTSOAK_CHAIN_STEP_MS;
-
-			if (BotSoak_InWindow(elapsed, at - 100, BOTSOAK_PULL_MS))
-				out->pull = 1;
-			if (BotSoak_InWindow(elapsed, at, BOTSOAK_KICK_WINDOW_MS))
-			{
-				out->forward = 127;
-				out->right = 0;
-				out->kicking = 1;
-			}
-		}
-		out->throwSaber = out->swing = 0;
-		return;
-	}
 	kick[0] = kickAt;
 	switch (mod)
 	{
@@ -295,8 +262,6 @@ static inline void BotSoak_ResponseInput(int mod, int kickAt, int elapsed, botSo
 /* Force powers a response mod needs. */
 static inline int BotSoak_ResponseCaps(int mod)
 {
-	if (BotSoak_ChainSteps(mod))
-		return BOTSOAK_CAP_PULL;
 	switch (mod)
 	{
 	case BOTSOAK_KICK_PK:
@@ -309,21 +274,299 @@ static inline int BotSoak_ResponseCaps(int mod)
 	}
 }
 
-/* A trial lasts long enough for the whole scripted chain to play out. */
-static inline int BotSoak_KickTrialMs(int option)
+/*
+ * Reaction chains: up to 8 steps back to back, each one of the seven tokens below, all from the
+ * plain W approach. A chain option is BOTSOAK_OPTIONS + its code (length-offset + base-7 digits,
+ * first step most significant) so it never collides with the dense kick options.
+ */
+#define BOTSOAK_CHAIN_TOKENS		7
+#define BOTSOAK_CHAIN_MAX			8
+#define BOTSOAK_CHAIN_TRIALS		BOTSOAK_RESPONSE_TRIALS	/* a chain is exhausted at this many trials */
+#define BOTSOAK_CHAIN_SLOTS			32768
+#define BOTSOAK_CHAIN_SHARE			0.5f	/* picks spent on the chain lab once it is open */
+
+typedef enum {
+	BOTSOAK_STEP_FLIPKICK,
+	BOTSOAK_STEP_PULLKICK,
+	BOTSOAK_STEP_PUSHKICK,	/* push (stun), then kick */
+	BOTSOAK_STEP_PTK,		/* pull, throw the saber, kick */
+	BOTSOAK_STEP_THROW,		/* saber throw */
+	BOTSOAK_STEP_SWING,		/* saber attack */
+	BOTSOAK_STEP_SWING_KICK	/* saber attack, then flipkick */
+} botSoakChainStep_t;
+
+static inline int BotSoak_ChainPow(int length)
 {
-	const int steps = BotSoak_ChainSteps(BotSoak_OptionMod(option));
-	int ms = BOTSOAK_TRIAL_MS;
+	int value = 1;
 
-	if (steps && BotSoak_OptionKickDelay(option) >= 0)
+	while (length-- > 0)
+		value *= BOTSOAK_CHAIN_TOKENS;
+	return value;
+}
+
+static inline int BotSoak_ChainOffset(int length)
+{
+	int offset = 0, l;
+
+	for (l = 1; l < length; l++)
+		offset += BotSoak_ChainPow(l);
+	return offset;
+}
+
+static inline int BotSoak_ChainCode(const int *tokens, int length)
+{
+	int value = 0, i;
+
+	for (i = 0; i < length; i++)
+		value = value * BOTSOAK_CHAIN_TOKENS + tokens[i];
+	return BotSoak_ChainOffset(length) + value;
+}
+
+/* Fills tokens and returns the chain length, 0 for an invalid code. */
+static inline int BotSoak_ChainTokens(int code, int *tokens)
+{
+	int length, value, i;
+
+	if (code < 0)
+		return 0;
+	for (length = 1; length <= BOTSOAK_CHAIN_MAX; length++)
+		if (code < BotSoak_ChainOffset(length + 1))
+			break;
+	if (length > BOTSOAK_CHAIN_MAX)
+		return 0;
+	value = code - BotSoak_ChainOffset(length);
+	for (i = length - 1; i >= 0; i--)
 	{
-		const int end = BOTSOAK_PRE_MS + BotSoak_OptionKickDelay(option) +
-			(steps - 1) * BOTSOAK_CHAIN_STEP_MS + BOTSOAK_KICK_WINDOW_MS + BOTSOAK_TRIAL_SETTLE_MS;
-
-		if (end > ms)
-			ms = end;
+		tokens[i] = value % BOTSOAK_CHAIN_TOKENS;
+		value /= BOTSOAK_CHAIN_TOKENS;
 	}
-	return ms;
+	return length;
+}
+
+/* Force powers a step needs. */
+static inline int BotSoak_StepCaps(int token)
+{
+	switch (token)
+	{
+	case BOTSOAK_STEP_PULLKICK:
+		return BOTSOAK_CAP_PULL;
+	case BOTSOAK_STEP_PUSHKICK:
+		return BOTSOAK_CAP_PUSH;
+	case BOTSOAK_STEP_PTK:
+		return BOTSOAK_CAP_PULL | BOTSOAK_CAP_THROW;
+	case BOTSOAK_STEP_THROW:
+		return BOTSOAK_CAP_THROW;
+	default:
+		return 0;
+	}
+}
+
+static inline int BotSoak_StepMs(int token)
+{
+	switch (token)
+	{
+	case BOTSOAK_STEP_THROW:
+		return 300;
+	case BOTSOAK_STEP_PTK:
+	case BOTSOAK_STEP_SWING_KICK:
+		return 500;
+	default:
+		return 400;
+	}
+}
+
+static inline int BotSoak_ChainCaps(int code)
+{
+	int tokens[BOTSOAK_CHAIN_MAX], length = BotSoak_ChainTokens(code, tokens), caps = 0, i;
+
+	for (i = 0; i < length; i++)
+		caps |= BotSoak_StepCaps(tokens[i]);
+	return caps;
+}
+
+static inline int BotSoak_ChainUsesSaber(int code)
+{
+	int tokens[BOTSOAK_CHAIN_MAX], length = BotSoak_ChainTokens(code, tokens), i;
+
+	for (i = 0; i < length; i++)
+		if (tokens[i] >= BOTSOAK_STEP_PTK)
+			return 1;
+	return 0;
+}
+
+/* Long enough for the whole chain to play out, at least the usual trial. */
+static inline int BotSoak_ChainTrialMs(int code)
+{
+	int tokens[BOTSOAK_CHAIN_MAX], length = BotSoak_ChainTokens(code, tokens);
+	int ms = BOTSOAK_PRE_MS + BOTSOAK_TRIAL_SETTLE_MS, i;
+
+	for (i = 0; i < length; i++)
+		ms += BotSoak_StepMs(tokens[i]);
+	return ms > BOTSOAK_TRIAL_MS ? ms : BOTSOAK_TRIAL_MS;
+}
+
+/* The scripted input of a chain; times are in ms from the trial start. */
+static inline void BotSoak_ChainInput(int code, int elapsed, botSoakInput_t *out)
+{
+	int tokens[BOTSOAK_CHAIN_MAX], length = BotSoak_ChainTokens(code, tokens);
+	int at = BOTSOAK_PRE_MS, kickAt, i;
+
+	out->forward = 127;
+	out->right = 0;
+	for (i = 0; i < length; i++)
+	{
+		kickAt = -1;
+		switch (tokens[i])
+		{
+		case BOTSOAK_STEP_FLIPKICK:
+			kickAt = at + 100;
+			break;
+		case BOTSOAK_STEP_PULLKICK:
+			if (BotSoak_InWindow(elapsed, at, BOTSOAK_PULL_MS))
+				out->pull = 1;
+			kickAt = at + 100;
+			break;
+		case BOTSOAK_STEP_PUSHKICK:
+			if (BotSoak_InWindow(elapsed, at, BOTSOAK_PULL_MS))
+				out->push = 1;
+			kickAt = at + 100;
+			break;
+		case BOTSOAK_STEP_PTK:
+			if (BotSoak_InWindow(elapsed, at, BOTSOAK_PULL_MS))
+				out->pull = 1;
+			if (BotSoak_InWindow(elapsed, at + 100, 100))
+				out->throwSaber = 1;
+			kickAt = at + 200;
+			break;
+		case BOTSOAK_STEP_THROW:
+			if (BotSoak_InWindow(elapsed, at, 100))
+				out->throwSaber = 1;
+			break;
+		case BOTSOAK_STEP_SWING:
+			if (BotSoak_InWindow(elapsed, at, BOTSOAK_KICK_WINDOW_MS))
+				out->swing = 1;
+			break;
+		case BOTSOAK_STEP_SWING_KICK:
+			if (BotSoak_InWindow(elapsed, at, 100))
+				out->swing = 1;
+			kickAt = at + 200;
+			break;
+		}
+		if (BotSoak_InWindow(elapsed, kickAt, BOTSOAK_KICK_WINDOW_MS))
+			out->kicking = 1;
+		at += BotSoak_StepMs(tokens[i]);
+	}
+}
+
+typedef struct {
+	int used;
+	int bin;
+	int code;
+	botSoakStat_t stat;
+} botSoakChain_t;
+
+/* Open-addressing lookup; NULL when absent (and not created) or the table is too crowded. */
+static inline botSoakChain_t *BotSoak_ChainFind(botSoakChain_t *table, int bin, int code, int create)
+{
+	unsigned int slot = ((unsigned int)code * 2654435761u + (unsigned int)bin * 40503u) &
+		(BOTSOAK_CHAIN_SLOTS - 1);
+	int probe;
+
+	for (probe = 0; probe < 64; probe++, slot = (slot + 1) & (BOTSOAK_CHAIN_SLOTS - 1))
+	{
+		botSoakChain_t *entry = &table[slot];
+
+		if (!entry->used)
+		{
+			if (!create)
+				return NULL;
+			entry->used = 1;
+			entry->bin = bin;
+			entry->code = code;
+			return entry;
+		}
+		if (entry->bin == bin && entry->code == code)
+			return entry;
+	}
+	return NULL;
+}
+
+/* A chain worth building on: exhausted, and it did damage without losing the exchange. */
+static inline int BotSoak_ChainViable(const botSoakStat_t *stat)
+{
+	return stat->n >= BOTSOAK_CHAIN_TRIALS && stat->dealt > 0 && stat->dealt >= stat->taken;
+}
+
+/*
+ * Counts (want < 0) or returns the want'th chain to test next. Stage 0 finishes chains that have
+ * fewer than BOTSOAK_CHAIN_TRIALS trials. Stage 1 starts new ones: every single step, then each
+ * viable chain extended by one more step, so longer chains only follow exhausted shorter ones.
+ */
+static inline int BotSoak_ChainWalk(botSoakChain_t *table, int bin, int caps, int stage, int want)
+{
+	int total = 0, i, t;
+
+	if (stage == 0)
+	{
+		for (i = 0; i < BOTSOAK_CHAIN_SLOTS; i++)
+		{
+			const botSoakChain_t *entry = &table[i];
+
+			if (entry->used && entry->bin == bin && entry->stat.n < BOTSOAK_CHAIN_TRIALS &&
+				!(BotSoak_ChainCaps(entry->code) & ~caps) && total++ == want)
+				return entry->code;
+		}
+		return want < 0 ? total : -1;
+	}
+	for (t = 0; t < BOTSOAK_CHAIN_TOKENS; t++)
+		if (!(BotSoak_StepCaps(t) & ~caps) && !BotSoak_ChainFind(table, bin, t, 0) && total++ == want)
+			return t;
+	for (i = 0; i < BOTSOAK_CHAIN_SLOTS; i++)
+	{
+		const botSoakChain_t *entry = &table[i];
+		int tokens[BOTSOAK_CHAIN_MAX], length;
+
+		if (!entry->used || entry->bin != bin || !BotSoak_ChainViable(&entry->stat))
+			continue;
+		length = BotSoak_ChainTokens(entry->code, tokens);
+		if (length < 1 || length >= BOTSOAK_CHAIN_MAX)
+			continue;
+		for (t = 0; t < BOTSOAK_CHAIN_TOKENS; t++)
+		{
+			int code;
+
+			if (BotSoak_StepCaps(t) & ~caps)
+				continue;
+			tokens[length] = t;
+			code = BotSoak_ChainCode(tokens, length + 1);
+			if (!BotSoak_ChainFind(table, bin, code, 0) && total++ == want)
+				return code;
+		}
+	}
+	return want < 0 ? total : -1;
+}
+
+/*
+ * The next chain to test, or -1 while the plain W kick has fewer than BOTSOAK_RESPONSE_TRIALS
+ * trials or nothing is left to try. unit is in [0, 1].
+ */
+static inline int BotSoak_PickChain(botSoakChain_t *table, const botSoakStat_t *kickStats, int bin,
+	int caps, float unit)
+{
+	int stage, count, want;
+
+	if (kickStats[0].n < BOTSOAK_RESPONSE_TRIALS)
+		return -1;
+	for (stage = 0; stage < 2; stage++)
+	{
+		count = BotSoak_ChainWalk(table, bin, caps, stage, -1);
+		if (count > 0)
+		{
+			want = (int)(unit * count);
+			return BotSoak_ChainWalk(table, bin, caps, stage, want >= count ? count - 1 : want);
+		}
+	}
+	return -1;
 }
 
 static inline void BotSoak_OptionInput(int option, int elapsed, botSoakInput_t *out)
@@ -334,8 +577,14 @@ static inline void BotSoak_OptionInput(int option, int elapsed, botSoakInput_t *
 	const int late = elapsed >= BotSoak_OptionSwitchMs(option);
 	const int kickAt = BOTSOAK_PRE_MS + delay;
 
+	if (option >= BOTSOAK_OPTIONS)
+	{
+		out->kicking = out->pull = out->push = out->throwSaber = out->swing = 0;
+		BotSoak_ChainInput(option - BOTSOAK_OPTIONS, elapsed, out);
+		return;
+	}
 	out->right = BotSoak_OptionLateral(option) * 127;
-	out->kicking = out->pull = out->throwSaber = out->swing = 0;
+	out->kicking = out->pull = out->push = out->throwSaber = out->swing = 0;
 	if (mod == BOTSOAK_KICK_STRAFE_REVERSE && elapsed >= BOTSOAK_PRE_MS)
 		out->right = -out->right;
 	switch (approach)
@@ -501,11 +750,7 @@ static inline int BotSoak_KickUnlocked(const botSoakStat_t *stats, int option, i
 	/* responses open once the plain kick is exhausted, chains once their single response is */
 	if ((BotSoak_ResponseCaps(mod) & ~caps) || stats[base].n < BOTSOAK_RESPONSE_TRIALS)
 		return 0;
-	if (!BotSoak_ChainSteps(mod))
-		return 1;
-	/* each chain waits for the next shorter one */
-	return stats[base + (mod == BOTSOAK_KICK_PK_PK ? BOTSOAK_KICK_PK : mod - 1) * BOTSOAK_KICK_BASE].n >=
-		BOTSOAK_RESPONSE_TRIALS;
+	return 1;
 }
 
 static inline int BotSoak_PickKickCaps(const botSoakStat_t *stats, int caps, float explore, float unit)
