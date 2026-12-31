@@ -1236,7 +1236,9 @@ static void G_BotSoakPairFrame(botSoakPair_t *pair, int index, qboolean humans)
 		break;
 	case BOTSOAK_RUN:
 		G_BotSoakMatchCheckSettings(&pair->match);
-		if (level.time - pair->stateTime >= (pair->saberMode ? BOTSOAK_SABER_TRIAL_MS : BOTSOAK_TRIAL_MS))
+		if (level.time - pair->stateTime >= (pair->saberMode ? BOTSOAK_SABER_TRIAL_MS :
+			BotSoak_KickTrialMs(pair->option[0]) > BotSoak_KickTrialMs(pair->option[1]) ?
+			BotSoak_KickTrialMs(pair->option[0]) : BotSoak_KickTrialMs(pair->option[1])))
 		{
 			if (pair->saberMode)
 				G_BotSoakSaberFinish(pair);
@@ -2348,7 +2350,12 @@ qboolean G_BotSoakCommand(int clientNum, usercmd_t *cmd, int time)
 		if (input.pull)
 		{
 			if (!pair->pullFired[slot])
+			{
+				/* long chains would run out of force and stop being the combination under test */
+				g_entities[clientNum].client->ps.fd.forcePower =
+					g_entities[clientNum].client->ps.fd.forcePowerMax;
 				cmd->generic_cmd = GENCMD_FORCE_PULL;
+			}
 			pair->pullFired[slot] = qtrue;
 		}
 		else
@@ -2589,7 +2596,8 @@ void Svcmd_ExportSoak_f(void)
 	static const char *pattern[BOTSOAK_THROW_PATTERNS] = { "hold", "flip", "sweep", "triangle", "circle" };
 	static const char *mod[BOTSOAK_KICK_MODS] = { "none", "switch100", "switch300", "switch450",
 		"halt_before", "reverse_before", "retreat_after", "halt_after", "strafe_reverse",
-		"pk", "ptk", "ppk", "saber", "saber_kick", "pk_pk" };
+		"pk", "ptk", "ppk", "saber", "saber_kick", "pk_pk", "pk_chain3", "pk_chain4", "pk_chain5",
+		"pk_chain6", "pk_chain7", "pk_chain8" };
 	static const char *footing[BOTSOAK_THROW_FOOTINGS] = { "steady", "halt", "reverse" };
 	fileHandle_t file = 0;
 	const char *line;

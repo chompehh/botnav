@@ -1452,8 +1452,12 @@ Response kicks (`footing_change` column / kick mods `pk`, `ptk`, `ppk`, `saber`,
 `pk_pk`) open only with `W` approach and a delay of 0 or more, once the base option has 30 trials and
 the bot knows Force Pull (and Saber Throw for `ptk`/`ppk`). `pk` pulls then kicks, `ptk` pulls, throws
 the saber, then kicks, `ppk` pulls twice then kicks, `saber` swings, `saber_kick` swings then kicks,
-and `pk_pk` (delay 0 only) repeats pull+kick and waits for `pk` to have 30 trials. Longer chains and
-movement-input combinations are to be added the same way.
+and `pk_pk` (delay 0 only) repeats pull+kick and waits for `pk` to have 30 trials. `pk_chain3` to
+`pk_chain8` repeat pull+kick up to 8 times, 400 ms apart; each waits for the next shorter chain to
+reach 30 trials. A trial lasts until the last scripted kick plus 200 ms (up to about 3.4 s for 8
+steps, otherwise 1 s), and Force is topped up at every pull so long chains are not cut short by an
+empty Force bar. Mixed chains (for example flipkick countered by PTK) and movement-input
+combinations are to be added the same way.
 Live bots use the results through `bot_flipkicksoak`: a flipkick is held back while the bot alone is
 backing off, so the approach is regained first. The soak results themselves are not read live.
 

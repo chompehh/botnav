@@ -78,7 +78,7 @@ static inline int BotSoak_PreferSaber(int kickPairs, int saberPairs, int nextSab
 #define BOTSOAK_DELAYS				5
 #define BOTSOAK_LATERALS			3
 #define BOTSOAK_KICK_BASE			(BOTSOAK_APPROACHES * BOTSOAK_DELAYS * BOTSOAK_LATERALS)
-#define BOTSOAK_KICK_MODS			15	/* one footing change or response on top of a base option */
+#define BOTSOAK_KICK_MODS			21	/* one footing change or response on top of a base option */
 #define BOTSOAK_OPTIONS				(BOTSOAK_KICK_BASE * BOTSOAK_KICK_MODS)
 
 #define BOTSOAK_PRE_MS				200	/* approach footing before a W/S switch */
@@ -102,8 +102,17 @@ typedef enum {
 	BOTSOAK_KICK_PPK,			/* two pulls, then kick */
 	BOTSOAK_KICK_SABER,			/* swing instead of kicking */
 	BOTSOAK_KICK_SABER_KICK,	/* swing, then kick */
-	BOTSOAK_KICK_PK_PK			/* PK, then a second PK straight after the first kick */
+	BOTSOAK_KICK_PK_PK,			/* PK, then a second PK straight after the first kick */
+	BOTSOAK_KICK_PK_CHAIN3,		/* then 3 to 8 PKs back to back */
+	BOTSOAK_KICK_PK_CHAIN4,
+	BOTSOAK_KICK_PK_CHAIN5,
+	BOTSOAK_KICK_PK_CHAIN6,
+	BOTSOAK_KICK_PK_CHAIN7,
+	BOTSOAK_KICK_PK_CHAIN8
 } botSoakKickMod_t;
+
+#define BOTSOAK_CHAIN_STEP_MS		400	/* from one kick of a chain to the next */
+#define BOTSOAK_TRIAL_SETTLE_MS		200	/* after the last scripted input, so its damage lands */
 
 #define BOTSOAK_PULL_MS				50	/* one pull cast per window */
 #define BOTSOAK_RESPONSE_TRIALS		30	/* a base option is exhausted before responses open on it */
@@ -195,6 +204,12 @@ static inline int BotSoak_OptionSwitchMs(int option)
 }
 
 /* Returns 0 for modifiers that would only repeat the base option. */
+/* Attacks/reactions in a PK chain, 0 for the other mods. */
+static inline int BotSoak_ChainSteps(int mod)
+{
+	return mod >= BOTSOAK_KICK_PK_PK ? 2 + mod - BOTSOAK_KICK_PK_PK : 0;
+}
+
 static inline int BotSoak_KickValid(int option)
 {
 	const int approach = BotSoak_OptionApproach(option);
@@ -206,7 +221,7 @@ static inline int BotSoak_KickValid(int option)
 		return BotSoak_OptionLateral(option) != 0;
 	if (mod >= BOTSOAK_KICK_PK)
 		return approach == BOTSOAK_APPROACH_W && BotSoak_OptionKickDelay(option) >= 0 &&
-			(mod != BOTSOAK_KICK_PK_PK || BotSoak_OptionKickDelay(option) == 0);
+			(!BotSoak_ChainSteps(mod) || BotSoak_OptionKickDelay(option) == 0);
 	return mod == BOTSOAK_KICK_PLAIN || BotSoak_OptionKickDelay(option) >= 0;
 }
 
@@ -219,7 +234,27 @@ static inline int BotSoak_InWindow(int elapsed, int start, int length)
 static inline void BotSoak_ResponseInput(int mod, int kickAt, int elapsed, botSoakInput_t *out)
 {
 	int pull[2] = { -1, -1 }, kick[2] = { -1, -1 }, throwAt = -1, swingAt = -1, i;
+	const int steps = BotSoak_ChainSteps(mod);
 
+	if (steps)
+	{
+		/* each step is a pull 100 ms before its kick, one step every BOTSOAK_CHAIN_STEP_MS */
+		for (i = 0; i < steps; i++)
+		{
+			const int at = kickAt + i * BOTSOAK_CHAIN_STEP_MS;
+
+			if (BotSoak_InWindow(elapsed, at - 100, BOTSOAK_PULL_MS))
+				out->pull = 1;
+			if (BotSoak_InWindow(elapsed, at, BOTSOAK_KICK_WINDOW_MS))
+			{
+				out->forward = 127;
+				out->right = 0;
+				out->kicking = 1;
+			}
+		}
+		out->throwSaber = out->swing = 0;
+		return;
+	}
 	kick[0] = kickAt;
 	switch (mod)
 	{
@@ -241,11 +276,6 @@ static inline void BotSoak_ResponseInput(int mod, int kickAt, int elapsed, botSo
 	case BOTSOAK_KICK_SABER_KICK:
 		swingAt = kickAt - 200;
 		break;
-	case BOTSOAK_KICK_PK_PK:
-		pull[0] = kickAt - 100;
-		pull[1] = kickAt + BOTSOAK_KICK_WINDOW_MS;
-		kick[1] = pull[1] + 100;
-		break;
 	}
 	for (i = 0; i < 2; i++)
 	{
@@ -265,17 +295,35 @@ static inline void BotSoak_ResponseInput(int mod, int kickAt, int elapsed, botSo
 /* Force powers a response mod needs. */
 static inline int BotSoak_ResponseCaps(int mod)
 {
+	if (BotSoak_ChainSteps(mod))
+		return BOTSOAK_CAP_PULL;
 	switch (mod)
 	{
 	case BOTSOAK_KICK_PK:
 	case BOTSOAK_KICK_PPK:
-	case BOTSOAK_KICK_PK_PK:
 		return BOTSOAK_CAP_PULL;
 	case BOTSOAK_KICK_PTK:
 		return BOTSOAK_CAP_PULL | BOTSOAK_CAP_THROW;
 	default:
 		return 0;
 	}
+}
+
+/* A trial lasts long enough for the whole scripted chain to play out. */
+static inline int BotSoak_KickTrialMs(int option)
+{
+	const int steps = BotSoak_ChainSteps(BotSoak_OptionMod(option));
+	int ms = BOTSOAK_TRIAL_MS;
+
+	if (steps && BotSoak_OptionKickDelay(option) >= 0)
+	{
+		const int end = BOTSOAK_PRE_MS + BotSoak_OptionKickDelay(option) +
+			(steps - 1) * BOTSOAK_CHAIN_STEP_MS + BOTSOAK_KICK_WINDOW_MS + BOTSOAK_TRIAL_SETTLE_MS;
+
+		if (end > ms)
+			ms = end;
+	}
+	return ms;
 }
 
 static inline void BotSoak_OptionInput(int option, int elapsed, botSoakInput_t *out)
@@ -453,7 +501,11 @@ static inline int BotSoak_KickUnlocked(const botSoakStat_t *stats, int option, i
 	/* responses open once the plain kick is exhausted, chains once their single response is */
 	if ((BotSoak_ResponseCaps(mod) & ~caps) || stats[base].n < BOTSOAK_RESPONSE_TRIALS)
 		return 0;
-	return mod != BOTSOAK_KICK_PK_PK || stats[base + BOTSOAK_KICK_PK * BOTSOAK_KICK_BASE].n >= BOTSOAK_RESPONSE_TRIALS;
+	if (!BotSoak_ChainSteps(mod))
+		return 1;
+	/* each chain waits for the next shorter one */
+	return stats[base + (mod == BOTSOAK_KICK_PK_PK ? BOTSOAK_KICK_PK : mod - 1) * BOTSOAK_KICK_BASE].n >=
+		BOTSOAK_RESPONSE_TRIALS;
 }
 
 static inline int BotSoak_PickKickCaps(const botSoakStat_t *stats, int caps, float explore, float unit)
