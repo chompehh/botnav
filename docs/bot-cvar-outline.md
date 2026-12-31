@@ -1464,7 +1464,21 @@ taking more is extended by every step (so `pullkick>pullkick`, `pullkick>ptk>sab
 Chains that lost or did nothing are not extended, which keeps the tree tractable. A trial lasts
 until the last scripted step plus 200 ms (up to about 4 s), Force is topped up at every pull or push,
 and chain trials count damage from the saber and thrown blade as well as kicks. Chains are stored in
-`flipkick_chain` and exported to `botsoak_flipkick_chains.csv` (`chain` like `pullkick>ptk>saber`).
+`flipkick_chain2` and exported to `botsoak_flipkick_chains.csv` (`chain` like `pullkick>ptk>saber`).
+Older `flipkick_chain` rows (base 7 codes) are recoded into it on load and then dropped.
+
+**Knockdown steps.** Five more steps test attacking a downed opponent: `push` (push alone, the
+knockdown originator), `down_swing_left`/`down_swing_right` (forward plus a strafe key and attack), `down_flipkick` and
+`down_throw`. The stab-down (plain forward attack) is deliberately not tested: it is slow and readable
+against skilled opponents, while ordinary swings at a downed opponent can work. The follow-ups act only while the opponent is knocked down and otherwise just keep
+closing in, so they never open a chain, and their swings aim straight down; they are tried after a step that can cause a knockdown
+(`push>down_swing_left`, `pullkick>push>down_flipkick`, ...) and so are covered at every point of the chains.
+**Knockdown recovery.** A bot knocked down in a trial gets up by one of `jump`, `jump_push` (the
+live default) or a sideways roll (`roll_left`/`roll_right`, last-ditch, only against a follow-up that
+attacks the ground). The pick is per follow-up type (`none`, `kick`, `throw`, `swing`) with
+UCB; a recovery with 40+ trials that lost more than it won and took more damage than it dealt is
+skipped while others remain. Controlled trials always jump. Results are in `flipkick_recovery` and
+`botsoak_flipkick_recovery.csv`.
 Live bots use the results through `bot_flipkicksoak`: a flipkick is held back while the bot alone is
 backing off, so the approach is regained first. The soak results themselves are not read live.
 

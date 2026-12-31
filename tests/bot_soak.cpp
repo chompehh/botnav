@@ -569,4 +569,83 @@ BOOST_AUTO_TEST_CASE(chains_lengthen_only_from_exhausted_viable_chains_and_respe
 	BOOST_CHECK(!BotSoak_ChainFind(table, 1, BotSoak_ChainCode(pk, 1), 0));
 }
 
+BOOST_AUTO_TEST_CASE(knockdown_followups_act_only_on_a_downed_enemy)
+{
+	const int tokens[3] = { BOTSOAK_STEP_PUSH, BOTSOAK_STEP_DOWN_SWING_R, BOTSOAK_STEP_DOWN_KICK };
+	const int code = BotSoak_ChainCode(tokens, 3);
+	botSoakInput_t up, down;
+	int upSwing = 0, downSwing = 0, upKick = 0, downKick = 0, pushes = 0, t;
+
+	BOOST_CHECK_EQUAL(BotSoak_ChainCaps(code), BOTSOAK_CAP_PUSH);
+	BOOST_CHECK(!BotSoak_ChainUsesSaber(BotSoak_ChainCode(tokens, 1)));
+	BOOST_CHECK(BotSoak_ChainUsesSaber(code));
+	for (t = 0; t < BotSoak_ChainTrialMs(code); t += 10)
+	{
+		memset(&up, 0, sizeof(up));
+		memset(&down, 0, sizeof(down));
+		down.enemyDown = 1;
+		BotSoak_OptionInput(BOTSOAK_OPTIONS + code, t, &up);
+		BotSoak_OptionInput(BOTSOAK_OPTIONS + code, t, &down);
+		pushes += up.push;
+		upSwing += up.swing;
+		downSwing += down.swing;
+		upKick += up.kicking;
+		downKick += down.kicking;
+	}
+	BOOST_CHECK(pushes > 0);
+	BOOST_CHECK_EQUAL(upSwing, 0);
+	BOOST_CHECK_EQUAL(upKick, 0);
+	BOOST_CHECK(downSwing > 0);
+	BOOST_CHECK(downKick > 0);
+}
+
+BOOST_AUTO_TEST_CASE(follow_ups_never_open_a_chain_and_legacy_codes_recode)
+{
+	static botSoakChain_t table[BOTSOAK_CHAIN_SLOTS];
+	static botSoakStat_t kick[BOTSOAK_OPTIONS];
+	const int legacy[3] = { BOTSOAK_STEP_PULLKICK, BOTSOAK_STEP_SWING, BOTSOAK_STEP_SWING_KICK };
+	int i, offset = 7 + 49, value = 0, back[BOTSOAK_CHAIN_MAX], code;
+
+	kick[0].n = BOTSOAK_RESPONSE_TRIALS;
+	for (i = 0; i < 200; i++)
+	{
+		code = BotSoak_PickChain(table, kick, 0, BOTSOAK_CAP_PULL | BOTSOAK_CAP_PUSH | BOTSOAK_CAP_THROW, i / 200.0f);
+		BOOST_REQUIRE(code >= 0);
+		if (code < BOTSOAK_CHAIN_TOKENS)
+			BOOST_CHECK(!BotSoak_StepIsFollowup(code));
+	}
+	for (i = 0; i < 3; i++)
+		value = value * 7 + legacy[i];
+	code = BotSoak_LegacyChainCode(offset + value);
+	BOOST_REQUIRE_EQUAL(BotSoak_ChainTokens(code, back), 3);
+	for (i = 0; i < 3; i++)
+		BOOST_CHECK_EQUAL(back[i], legacy[i]);
+	BOOST_CHECK_EQUAL(BotSoak_LegacyChainCode(-1), -1);
+}
+
+BOOST_AUTO_TEST_CASE(recoveries_follow_the_followup_and_drop_losers)
+{
+	botSoakStat_t stats[BOTSOAK_RECOVERIES] = {};
+	botSoakInput_t in;
+	const int swing[1] = { BOTSOAK_STEP_DOWN_SWING_L };
+	int i;
+
+	BOOST_CHECK_EQUAL(BotSoak_RecoveryContext(BOTSOAK_OPTIONS + BotSoak_ChainCode(swing, 1)), BOTSOAK_RCTX_SWING);
+	BOOST_CHECK_EQUAL(BotSoak_RecoveryContext(0), BOTSOAK_RCTX_NONE);
+	/* rolls need something to roll away from, and push needs the power */
+	BOOST_CHECK(!BotSoak_RecoveryEligible(BOTSOAK_RECOVER_ROLL_LEFT, BOTSOAK_RCTX_NONE, BOTSOAK_CAP_PUSH));
+	BOOST_CHECK(BotSoak_RecoveryEligible(BOTSOAK_RECOVER_ROLL_LEFT, BOTSOAK_RCTX_SWING, 0));
+	BOOST_CHECK(!BotSoak_RecoveryEligible(BOTSOAK_RECOVER_JUMP_PUSH, BOTSOAK_RCTX_SWING, 0));
+	BotSoak_RecoveryInput(BOTSOAK_RECOVER_JUMP_PUSH, &in);
+	BOOST_CHECK(in.jump && in.push);
+	for (i = 0; i < BOTSOAK_RECOVERIES; i++)
+		stats[i].n = 10;
+	stats[BOTSOAK_RECOVER_JUMP].n = BOTSOAK_RECOVERY_BAD_TRIALS;
+	stats[BOTSOAK_RECOVER_JUMP].losses = 30;
+	stats[BOTSOAK_RECOVER_JUMP].taken = 100;
+	for (i = 0; i < 50; i++)
+		BOOST_CHECK(BotSoak_PickRecovery(stats, BOTSOAK_RCTX_SWING, BOTSOAK_CAP_PUSH, i / 50.0f) !=
+			BOTSOAK_RECOVER_JUMP);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

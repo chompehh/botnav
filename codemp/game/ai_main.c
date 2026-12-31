@@ -44043,6 +44043,13 @@ void StandardBotAI(bot_state_t *bs, float thinktime)
 			bs->cur_ps.groundEntityNum != ENTITYNUM_NONE, bs->sfjPhase))
 			useTheForce = qfalse;
 	}
+	/* a swing at someone on the floor has to be aimed straight down to connect */
+	if (bs->doAttack && bs->cur_ps.weapon == WP_SABER && bs->currentEnemy && bs->currentEnemy->client &&
+		bs->cur_ps.groundEntityNum != ENTITYNUM_NONE && bs->frame_Enemy_Len < 164.0f &&
+		BG_InKnockDown(bs->currentEnemy->client->ps.legsAnim))
+	{
+		bs->ideal_viewangles[PITCH] = 89.0f;
+	}
 	if (bs->doAttack)
 	{
 		trap->EA_Attack(bs->client);

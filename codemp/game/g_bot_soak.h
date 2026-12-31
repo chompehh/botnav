@@ -135,6 +135,8 @@ typedef struct {
 	int push;		/* cast Force Push once per window */
 	int throwSaber;	/* hold alt attack */
 	int swing;		/* hold attack */
+	int jump;		/* hold jump (a knocked-down getup) */
+	int enemyDown;	/* in: the opponent is knocked down, which opens the follow-up steps */
 } botSoakInput_t;
 
 static inline int BotSoak_DistanceBin(float distance)
@@ -279,10 +281,11 @@ static inline int BotSoak_ResponseCaps(int mod)
  * plain W approach. A chain option is BOTSOAK_OPTIONS + its code (length-offset + base-7 digits,
  * first step most significant) so it never collides with the dense kick options.
  */
-#define BOTSOAK_CHAIN_TOKENS		7
+#define BOTSOAK_CHAIN_TOKENS		12
+#define BOTSOAK_LEGACY_CHAIN_TOKENS	7	/* flipkick_chain codes of the first seven steps; see BotSoak_LegacyChainCode */
 #define BOTSOAK_CHAIN_MAX			8
 #define BOTSOAK_CHAIN_TRIALS		BOTSOAK_RESPONSE_TRIALS	/* a chain is exhausted at this many trials */
-#define BOTSOAK_CHAIN_SLOTS			32768
+#define BOTSOAK_CHAIN_SLOTS			65536
 #define BOTSOAK_CHAIN_SHARE			0.5f	/* picks spent on the chain lab once it is open */
 
 typedef enum {
@@ -292,8 +295,20 @@ typedef enum {
 	BOTSOAK_STEP_PTK,		/* pull, throw the saber, kick */
 	BOTSOAK_STEP_THROW,		/* saber throw */
 	BOTSOAK_STEP_SWING,		/* saber attack */
-	BOTSOAK_STEP_SWING_KICK	/* saber attack, then flipkick */
+	BOTSOAK_STEP_SWING_KICK,	/* saber attack, then flipkick */
+	BOTSOAK_STEP_PUSH,			/* push alone: a deliberate knockdown */
+	/* the follow-ups act only while the opponent is knocked down and otherwise just keep closing in */
+	/* a plain forward attack would be the slow, readable stab-down, so these swing with a strafe key */
+	BOTSOAK_STEP_DOWN_SWING_L,	/* forward plus left, attack */
+	BOTSOAK_STEP_DOWN_SWING_R,	/* forward plus right, attack */
+	BOTSOAK_STEP_DOWN_KICK,		/* flipkick onto a downed opponent */
+	BOTSOAK_STEP_DOWN_THROW		/* saber throw at a downed opponent */
 } botSoakChainStep_t;
+
+static inline int BotSoak_StepIsFollowup(int token)
+{
+	return token >= BOTSOAK_STEP_DOWN_SWING_L && token <= BOTSOAK_STEP_DOWN_THROW;
+}
 
 static inline int BotSoak_ChainPow(int length)
 {
@@ -351,10 +366,12 @@ static inline int BotSoak_StepCaps(int token)
 	case BOTSOAK_STEP_PULLKICK:
 		return BOTSOAK_CAP_PULL;
 	case BOTSOAK_STEP_PUSHKICK:
+	case BOTSOAK_STEP_PUSH:
 		return BOTSOAK_CAP_PUSH;
 	case BOTSOAK_STEP_PTK:
 		return BOTSOAK_CAP_PULL | BOTSOAK_CAP_THROW;
 	case BOTSOAK_STEP_THROW:
+	case BOTSOAK_STEP_DOWN_THROW:
 		return BOTSOAK_CAP_THROW;
 	default:
 		return 0;
@@ -366,6 +383,7 @@ static inline int BotSoak_StepMs(int token)
 	switch (token)
 	{
 	case BOTSOAK_STEP_THROW:
+	case BOTSOAK_STEP_DOWN_THROW:
 		return 300;
 	case BOTSOAK_STEP_PTK:
 	case BOTSOAK_STEP_SWING_KICK:
@@ -389,9 +407,34 @@ static inline int BotSoak_ChainUsesSaber(int code)
 	int tokens[BOTSOAK_CHAIN_MAX], length = BotSoak_ChainTokens(code, tokens), i;
 
 	for (i = 0; i < length; i++)
-		if (tokens[i] >= BOTSOAK_STEP_PTK)
+		if (tokens[i] >= BOTSOAK_STEP_PTK && tokens[i] != BOTSOAK_STEP_PUSH && tokens[i] != BOTSOAK_STEP_DOWN_KICK)
 			return 1;
 	return 0;
+}
+
+/* The code of a chain saved when only the first seven steps (base 7) existed; -1 if invalid. */
+static inline int BotSoak_LegacyChainCode(int code)
+{
+	int tokens[BOTSOAK_CHAIN_MAX], length, offset = 0, pow = BOTSOAK_LEGACY_CHAIN_TOKENS, value, i;
+
+	if (code < 0)
+		return -1;
+	for (length = 1; length <= BOTSOAK_CHAIN_MAX; length++)
+	{
+		if (code < offset + pow)
+			break;
+		offset += pow;
+		pow *= BOTSOAK_LEGACY_CHAIN_TOKENS;
+	}
+	if (length > BOTSOAK_CHAIN_MAX)
+		return -1;
+	value = code - offset;
+	for (i = length - 1; i >= 0; i--)
+	{
+		tokens[i] = value % BOTSOAK_LEGACY_CHAIN_TOKENS;
+		value /= BOTSOAK_LEGACY_CHAIN_TOKENS;
+	}
+	return BotSoak_ChainCode(tokens, length);
 }
 
 /* Long enough for the whole chain to play out, at least the usual trial. */
@@ -450,6 +493,26 @@ static inline void BotSoak_ChainInput(int code, int elapsed, botSoakInput_t *out
 			if (BotSoak_InWindow(elapsed, at, 100))
 				out->swing = 1;
 			kickAt = at + 200;
+			break;
+		case BOTSOAK_STEP_PUSH:
+			if (BotSoak_InWindow(elapsed, at, BOTSOAK_PULL_MS))
+				out->push = 1;
+			break;
+		case BOTSOAK_STEP_DOWN_SWING_L:
+		case BOTSOAK_STEP_DOWN_SWING_R:
+			if (out->enemyDown && BotSoak_InWindow(elapsed, at, BOTSOAK_KICK_WINDOW_MS))
+			{
+				out->swing = 1;
+				out->right = tokens[i] == BOTSOAK_STEP_DOWN_SWING_L ? -127 : 127;
+			}
+			break;
+		case BOTSOAK_STEP_DOWN_KICK:
+			if (out->enemyDown)
+				kickAt = at + 100;
+			break;
+		case BOTSOAK_STEP_DOWN_THROW:
+			if (out->enemyDown && BotSoak_InWindow(elapsed, at, 100))
+				out->throwSaber = 1;
 			break;
 		}
 		if (BotSoak_InWindow(elapsed, kickAt, BOTSOAK_KICK_WINDOW_MS))
@@ -518,8 +581,10 @@ static inline int BotSoak_ChainWalk(botSoakChain_t *table, int bin, int caps, in
 		}
 		return want < 0 ? total : -1;
 	}
+	/* a follow-up does nothing until something has knocked the opponent down, so it never opens a chain */
 	for (t = 0; t < BOTSOAK_CHAIN_TOKENS; t++)
-		if (!(BotSoak_StepCaps(t) & ~caps) && !BotSoak_ChainFind(table, bin, t, 0) && total++ == want)
+		if (!BotSoak_StepIsFollowup(t) && !(BotSoak_StepCaps(t) & ~caps) &&
+			!BotSoak_ChainFind(table, bin, t, 0) && total++ == want)
 			return t;
 	for (i = 0; i < BOTSOAK_CHAIN_SLOTS; i++)
 	{
@@ -579,12 +644,12 @@ static inline void BotSoak_OptionInput(int option, int elapsed, botSoakInput_t *
 
 	if (option >= BOTSOAK_OPTIONS)
 	{
-		out->kicking = out->pull = out->push = out->throwSaber = out->swing = 0;
+		out->kicking = out->pull = out->push = out->throwSaber = out->swing = out->jump = 0;
 		BotSoak_ChainInput(option - BOTSOAK_OPTIONS, elapsed, out);
 		return;
 	}
 	out->right = BotSoak_OptionLateral(option) * 127;
-	out->kicking = out->pull = out->push = out->throwSaber = out->swing = 0;
+	out->kicking = out->pull = out->push = out->throwSaber = out->swing = out->jump = 0;
 	if (mod == BOTSOAK_KICK_STRAFE_REVERSE && elapsed >= BOTSOAK_PRE_MS)
 		out->right = -out->right;
 	switch (approach)
@@ -788,6 +853,117 @@ static inline void BotSoak_Record(botSoakStat_t *stat, int dealt, int taken)
 		stat->losses++;
 	stat->dealt += dealt;
 	stat->taken += taken;
+}
+
+/*
+ * Knockdown recovery, tried by the bot that was knocked down. The options follow the live getup
+ * logic: a jump getup, the jump with a push (the default defense), and the sideways roll that the
+ * bots keep for the last-ditch escape from an incoming attack. What is learned is which recovery
+ * answers each kind of follow-up best.
+ */
+#define BOTSOAK_RECOVERIES			4
+#define BOTSOAK_RECOVERY_CTX		4
+#define BOTSOAK_RECOVERY_BAD_TRIALS	40	/* a recovery this far behind is dropped while others are open */
+
+typedef enum {
+	BOTSOAK_RECOVER_JUMP,
+	BOTSOAK_RECOVER_JUMP_PUSH,
+	BOTSOAK_RECOVER_ROLL_LEFT,
+	BOTSOAK_RECOVER_ROLL_RIGHT
+} botSoakRecovery_t;
+
+/* What the opponent's script does to a knocked-down bot. */
+typedef enum {
+	BOTSOAK_RCTX_NONE,		/* nothing aimed at the ground */
+	BOTSOAK_RCTX_KICK,
+	BOTSOAK_RCTX_THROW,
+	BOTSOAK_RCTX_SWING
+} botSoakRecoveryCtx_t;
+
+static inline int BotSoak_RecoveryContext(int option)
+{
+	int tokens[BOTSOAK_CHAIN_MAX], length, i;
+
+	if (option < BOTSOAK_OPTIONS)
+	{
+		const int mod = BotSoak_OptionMod(option);
+
+		return mod == BOTSOAK_KICK_SABER || mod == BOTSOAK_KICK_SABER_KICK ?
+			BOTSOAK_RCTX_SWING : BOTSOAK_RCTX_NONE;
+	}
+	length = BotSoak_ChainTokens(option - BOTSOAK_OPTIONS, tokens);
+	for (i = 0; i < length; i++)
+	{
+		switch (tokens[i])
+		{
+		case BOTSOAK_STEP_DOWN_KICK:
+			return BOTSOAK_RCTX_KICK;
+		case BOTSOAK_STEP_DOWN_THROW:
+		case BOTSOAK_STEP_THROW:
+		case BOTSOAK_STEP_PTK:
+			return BOTSOAK_RCTX_THROW;
+		case BOTSOAK_STEP_SWING:
+		case BOTSOAK_STEP_SWING_KICK:
+		case BOTSOAK_STEP_DOWN_SWING_L:
+		case BOTSOAK_STEP_DOWN_SWING_R:
+			return BOTSOAK_RCTX_SWING;
+		}
+	}
+	return BOTSOAK_RCTX_NONE;
+}
+
+static inline int BotSoak_RecoveryCaps(int recovery)
+{
+	return recovery == BOTSOAK_RECOVER_JUMP_PUSH ? BOTSOAK_CAP_PUSH : 0;
+}
+
+/* Rolls are only the escape from an attack that is coming, never the default. */
+static inline int BotSoak_RecoveryEligible(int recovery, int ctx, int caps)
+{
+	if (BotSoak_RecoveryCaps(recovery) & ~caps)
+		return 0;
+	return recovery < BOTSOAK_RECOVER_ROLL_LEFT || ctx != BOTSOAK_RCTX_NONE;
+}
+
+/* Out: forward, right, jump and push for one recovery option. */
+static inline void BotSoak_RecoveryInput(int recovery, botSoakInput_t *out)
+{
+	out->forward = out->right = out->jump = out->push = 0;
+	switch (recovery)
+	{
+	case BOTSOAK_RECOVER_JUMP:
+		out->jump = 1;
+		break;
+	case BOTSOAK_RECOVER_JUMP_PUSH:
+		out->jump = out->push = 1;
+		break;
+	case BOTSOAK_RECOVER_ROLL_LEFT:
+		out->right = -127;
+		break;
+	case BOTSOAK_RECOVER_ROLL_RIGHT:
+		out->right = 127;
+		break;
+	}
+}
+
+static inline int BotSoak_RecoveryBad(const botSoakStat_t *stat)
+{
+	return stat->n >= BOTSOAK_RECOVERY_BAD_TRIALS && stat->losses > stat->wins && stat->taken > stat->dealt;
+}
+
+/* Untried recoveries go first, then UCB; ones that keep losing stay out while others remain. */
+static inline int BotSoak_PickRecovery(const botSoakStat_t *stats, int ctx, int caps, float unit)
+{
+	unsigned char eligible[BOTSOAK_RECOVERIES], good[BOTSOAK_RECOVERIES];
+	int i, open = 0;
+
+	for (i = 0; i < BOTSOAK_RECOVERIES; i++)
+	{
+		eligible[i] = (unsigned char)BotSoak_RecoveryEligible(i, ctx, caps);
+		good[i] = eligible[i] && !BotSoak_RecoveryBad(&stats[i]);
+		open += good[i];
+	}
+	return BotSoak_PickEligible(stats, BOTSOAK_RECOVERIES, open ? good : eligible, 0.5f, unit);
 }
 
 typedef enum {
