@@ -4,6 +4,22 @@
 
 BOOST_AUTO_TEST_SUITE(bot_soak)
 
+BOOST_AUTO_TEST_CASE(export_part_limits_include_headers_and_preserve_exact_boundaries)
+{
+	const size_t limit = BotSoak_ExportPartBytes(1);
+
+	BOOST_CHECK_EQUAL(limit, 1000000u);
+	BOOST_CHECK_EQUAL(BotSoak_ExportPartBytes(24), 24000000u);
+	BOOST_CHECK_EQUAL(BotSoak_ExportPartBytes(0), BotSoak_ExportPartBytes(2000));
+	BOOST_CHECK_EQUAL(BotSoak_ExportPartBytes(-1), BotSoak_ExportPartBytes(2000));
+	BOOST_CHECK_EQUAL(BotSoak_ExportPartBytes(2001), BotSoak_ExportPartBytes(2000));
+	BOOST_CHECK(!BotSoak_ExportNeedsPart(100, limit - 100, limit));
+	BOOST_CHECK(BotSoak_ExportNeedsPart(100, limit - 99, limit));
+	BOOST_CHECK(BotSoak_ExportNeedsPart(limit, 1, limit));
+	BOOST_CHECK(BotSoak_ExportNeedsPart(limit + 1, 0, limit));
+	BOOST_CHECK(BotSoak_ExportNeedsPart(100, (size_t)-1, limit));
+}
+
 static int OptionFor(int approach, int delayIndex, int lateralIndex)
 {
 	return (approach * BOTSOAK_DELAYS + delayIndex) * BOTSOAK_LATERALS + lateralIndex;
