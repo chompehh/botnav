@@ -59,6 +59,7 @@ All learn into botsoak.db.
 
 extern void saberBackToOwner(gentity_t *saberent);
 extern bot_state_t *botstates[MAX_CLIENTS];
+extern qboolean BG_InKnockDown(int anim);
 
 typedef enum {
 	BOTSOAK_IDLE,
