@@ -1448,11 +1448,10 @@ reuse the best tried options and 20% try something new. A footing change (a late
 switch, halting or reversing just before the kick, halting or retreating after it, or reversing
 the strafe; `footing_change` column) also needs 3 trials of its base option. Only coming out ahead
 on damage scores, so never making contact earns nothing. Saved results are kept.
-Response kicks (`footing_change` column / kick mods `pk`, `ptk`, `ppk`, `saber`, `saber_kick`,
-`pk_pk`) open only with `W` approach and a delay of 0 or more, once the base option has 30 trials and
+Response kicks (`footing_change` column / kick mods `pk`, `ptk`, `ppk`, `saber`, `saber_kick`)
+open only with `W` approach and a delay of 0 or more, once the base option has 30 trials and
 the bot knows Force Pull (and Saber Throw for `ptk`/`ppk`). `pk` pulls then kicks, `ptk` pulls, throws
-the saber, then kicks, `ppk` pulls twice then kicks, `saber` swings, `saber_kick` swings then kicks,
-and `saber_kick` swings then kicks.
+the saber, then kicks, `ppk` pulls twice then kicks, `saber` swings, and `saber_kick` swings then kicks.
 
 **Reaction chains.** Once the plain `W`, delay 0 kick has 30 trials in a distance bin, about half
 of the picks go to chains of up to 8 steps, played back to back from the plain `W` approach. Each
@@ -1462,10 +1461,19 @@ and/or Saber Throw as listed, and chains the bot cannot perform are skipped. The
 first: every single step is tried to 30 trials, then each exhausted chain that dealt damage without
 taking more is extended by every step (so `pullkick>pullkick`, `pullkick>ptk>saber`, ... up to 8).
 Chains that lost or did nothing are not extended, which keeps the tree tractable. A trial lasts
-until the last scripted step plus 200 ms (up to about 4 s), Force is topped up at every pull or push,
+until the last scripted step plus 200 ms, Force is topped up at every pull or push,
 and chain trials count damage from the saber and thrown blade as well as kicks. Chains are stored in
-`flipkick_chain2` and exported to `botsoak_flipkick_chains.csv` (`chain` like `pullkick>ptk>saber`).
-Older `flipkick_chain` rows (base 7 codes) are recoded into it on load and then dropped.
+`flipkick_chain_v2` and exported to `botsoak_flipkick_chains.csv` (`chain` like `pullkick>ptk>saber`).
+Historical chain tables are preserved separately and are not loaded into the new cohort.
+
+**Toss kick.** The `tosskick` chain step tries a steerable saber throw while advancing for a
+flipkick. It explores 27 combinations of range-dependent upward pitch, delay after an observed
+above-head crossing, and downward pitch speed toward the opponent's feet. It requires a throwable
+non-staff saber and Force Throw level 2 or higher. Launch headroom, movement hazards and blade
+flight traces are checked. `botsoak_tosskick.csv` groups selected variants by initial distance;
+`botsoak_actions.csv` records the selected variant and whether launch, a geometrically plausible
+bypass, or a safety block was observed. A bypass observation is not proof of avoiding defense or
+landing a hit, and aggregate damage is not attributed specifically to the throw or kick.
 
 **Knockdown steps.** Five more steps test attacking a downed opponent: `push` (push alone, the
 knockdown originator), `down_swing_left`/`down_swing_right` (forward plus a strafe key and attack), `down_flipkick` and
@@ -1477,7 +1485,7 @@ closing in, so they never open a chain, and their swings aim straight down; they
 live default) or a sideways roll (`roll_left`/`roll_right`, last-ditch, only against a follow-up that
 attacks the ground). The pick is per follow-up type (`none`, `kick`, `throw`, `swing`) with
 UCB; a recovery with 40+ trials that lost more than it won and took more damage than it dealt is
-skipped while others remain. Controlled trials always jump. Results are in `flipkick_recovery` and
+skipped while others remain. Controlled trials always jump. Results are in `flipkick_recovery_v2` and
 `botsoak_flipkick_recovery.csv`.
 Live bots use the results through `bot_flipkicksoak`: a flipkick is held back while the bot alone is
 backing off, so the approach is regained first. The soak results themselves are not read live.
@@ -1504,6 +1512,10 @@ rejected completed trials (damage attribution did not match), and settle timeout
 categories report whether either bot was airborne, moving, extending a hand or had a leg
 animation timer above the settle threshold when the timeout occurred; categories may overlap.
 These are per-map diagnostic counts, not a count of all aborts or evidence of accepted actions.
+The second status line counts adaptive kick option/distance cells and exact-style-pair saber
+contexts with at least 30 or 100 observations; controlled trials are excluded from those coverage
+counts. It also shows how many completed bot trials this map had at least three observed basic
+saber-move transitions. That count is not proof of a completed scripted chain.
 `exportSoak` also writes `botsoak_arena_settle.csv`, one row per recorded arena settle timeout,
 with the run, bot slots, squared speeds, leg timers and per-bot blocker masks: airborne `1`,
 moving `2`, hand extension `4`, and leg timer `8`. Masks may combine flags; zero means no
@@ -1546,6 +1558,13 @@ Hop variations (`bot_strafe_subroutes`) are counted in `botsoak.db` and exported
 `botsoak_variants.csv`. A soak trial with a changed hop does not count for or against the
 recording's own trim or trust evidence.
 
+`botsoak_connectors.csv` records resolved route-to-route outcomes using the existing chain
+controller's stable route IDs and recorded-at timestamps. A success means the destination route
+completed; a failure is a counted destination-route failure. Combat and other interruptions are
+excluded. `soak_active` is the soak flag at outcome time, not proof that the handoff did or did
+not originate in a soak. Entries, first landings and connectors are separate measurements;
+historical outcomes before this recording was added are unavailable.
+
 ### Line-of-sight lab (`bot_soakprogram 2`)
 
 Passive, so it runs during real play. For duel partners and bots' current enemies it records the
@@ -1555,7 +1574,7 @@ back within 5 s. `exportSoak` writes `botsoak_los.csv`. Results are recorded onl
 ### Saber lab (`bot_soakprogram 16`)
 
 Uses the `soakMark` arenas, with padded health so nobody dies. One bot swings (left, right or a
-forward diagonal; no vertical or jump attack) from 48-180 u in a blue, yellow or red stance. The
+forward diagonal; no vertical or jump attack) from 48-180 u in the bot's legal saber stance. The
 other counters, evades back or sideways, or evades then counters, after 0-350 ms. `exportSoak`
 writes `botsoak_saber.csv` (the reply, scored for the defender). Replies start with plain
 counters until a context has 12 of them; a no-damage dodge counts as half a win for the defender.
@@ -1573,6 +1592,16 @@ a distance/swing/stance context gains trials:
 | `aim_pitch` | 0, -12 (up), +12 degrees | 72 |
 
 Factors are learned independently, so combinations are explored without trying all 5040 per context.
+The new adaptive context distinguishes both exact saber styles as well as distance and incoming
+swing; staff, dual and special stances are no longer pooled as `other`. Legal single-saber
+selection weights red and yellow four times as often as blue for both participants. Staff and
+dual loadouts are not converted to single sabers.
+Controlled trials retain a single attack and reply. Adaptive trials run three 1.8-second phases,
+rotating their selected swing directions; counter-capable replies can act in each phase, while
+evasion-only replies remain defensive. Attack presses are retried in short windows while recovery
+permits and stop when a basic saber-move transition is observed. Scores cover the full exchange,
+but the context identifies its initial swing; these observations do not prove a specific scripted
+step connected or that three transitions formed a continuous combo.
 
 ### Throw isolation lab (`bot_soakprogram 4`)
 
@@ -1629,12 +1658,15 @@ saber damage settings. Client numbers are only meaningful within a run. `setting
 one of those recorded settings changed during the trial; exclude it from controlled comparisons.
 New runs also export `build` (Git hash), `compiled` (compile date/time), `chain_base`,
 `saber_context`, and `cohort`. These columns are blank for older runs whose provenance is
-unknown. `legacy-unverified` identifies the existing selector and its historical aggregates;
-it does not indicate that slot bias has been corrected or that the results are fair. The build
+unknown. `arena-v2-unverified` identifies the new isolated arena cohort; it does not indicate
+that client-processing bias has been corrected or that the results are fair. The build
 hash alone may not include local uncommitted changes. Other settings and bot/loadout differences
 are not captured, so this is not complete provenance.
-Legacy `flipkick_chain` rows are retained when their codes are copied to `flipkick_chain2`;
-rows deleted by earlier versions cannot be recovered.
+The new cohort does not load historical kick, chain, recovery, saber or attacker scores.
+Historical rows remain in their original tables and are exported as `*_legacy.csv`; chain codes
+are exported without assuming an encoding for mixed-build historical data. Rows deleted by
+earlier versions cannot be recovered. The current cohort must be versioned again if experiment
+rules change.
 Samples are flushed with the existing aggregates; the server pauses new arena trials if a
 database failure fills the pending matchup queue, and warns if unsaved trials remain on shutdown.
 
@@ -1649,6 +1681,19 @@ and incoming swing still needs enough samples. Delays are applied at server-fram
 so the actual input time may be later than requested. They are scripted offsets, not measured
 reaction times to a detected attack. `bot_soak_trials` and status counts include both controlled
 and adaptive completions. No arena lab result changes live combat behavior.
+Arena slots swap clients between placements, but client processing order still follows client
+number; this is a measurement control, not a proven correction for the observed asymmetry.
+During adaptive trials, a shorter option repeats if its opponent runs a longer chain; controlled
+trials retain their original fixed scripts.
+
+The flipkick lab's ordinary saber swings use the first two existing horizontal fan recipes,
+weighted by their live learned recipe bonus when available. They are not the full live combat
+controller. Airborne swing requests are suppressed to avoid jump attacks; the explicit downed
+swing directions are retained. `botsoak_actions.csv` records each completed matchup's recipe,
+requested swing and kick windows and observed basic-saber-move and forward-flip transitions for
+both slots. These sampled transitions can miss short actions and do not establish that a specific
+selected chain step was accepted or that a flip dealt kick damage. Match on run ID, trial time
+and both bot numbers; historical matchups have no action rows.
 
 `saber=0` means flipkick and `saber=1` means saber. Slots `0` and `1` are trial-local. For
 flipkicks `option0` and `option1` are the encoded options decoded by `BotSoak_Option*`; the
@@ -1657,8 +1702,9 @@ slot; its option is the encoded attacker footing/strafe/yaw/motion/pitch, and th
 option is the reply code decoded by `BotSoak_SaberOption`. Controlled reply codes are
 `delay_index * 4 + swing_index`, with delay indices 0/1/2/3 for 0/100/200/350 ms and swing
 indices 0/1/2/3 for D/A/W+D/W+A. Codes 56–59 represent 50 ms with those same swing indices.
-`ctx` encodes distance, attack direction and attacker style;
-the raw style columns preserve distinctions within `other`. `damage0` and `damage1` are damage
+For `saber_context=2`, `ctx` encodes distance, attack direction, exact attacker style and exact
+defender style, in that order. Historical contexts use the previous attacker-only `other` bucket
+and must not be interpreted as version 2. `damage0` and `damage1` are damage
 **taken** by those slots, not damage dealt.
 
 For example, after importing the CSV into a SQLite table named `matchups` with numeric columns:

@@ -71,13 +71,28 @@ static inline int BotSoak_PreferSaber(int kickPairs, int saberPairs, int nextSab
 #define BOTSOAK_SABER_DELAYS		4
 #define BOTSOAK_SABER_OPTIONS		((3 * BOTSOAK_SABER_SWINGS + 2) * BOTSOAK_SABER_DELAYS)
 #define BOTSOAK_CONTROLLED_DELAYS	5
-#define BOTSOAK_SABER_STYLES		4
-#define BOTSOAK_SABER_CTX			(BOTSOAK_DIST_BINS * BOTSOAK_SABER_SWINGS * BOTSOAK_SABER_STYLES)
+#define BOTSOAK_SABER_STYLES		8
+#define BOTSOAK_SABER_CTX			(BOTSOAK_DIST_BINS * BOTSOAK_SABER_SWINGS * \
+									BOTSOAK_SABER_STYLES * BOTSOAK_SABER_STYLES)
 #define BOTSOAK_SABER_ATTACK_MS		400	/* when the attacker swings */
 #define BOTSOAK_SABER_PRESS_MS		100
 #define BOTSOAK_SABER_EVADE_MS		300
 #define BOTSOAK_SABER_SWING_MS		500	/* wiggle and sweep while the blade is out */
 #define BOTSOAK_SABER_TRIAL_MS		1800
+#define BOTSOAK_SABER_ADAPTIVE_CYCLES 3
+#define BOTSOAK_SABER_ADAPTIVE_PRESS_MS 800
+
+static inline int BotSoak_AdaptiveSaberPress(int elapsed, int start, int observed, int blocked)
+{
+	return !observed && !blocked && elapsed >= start &&
+		elapsed < start + BOTSOAK_SABER_ADAPTIVE_PRESS_MS &&
+		(elapsed - start) % 200 < 100;
+}
+
+static inline int BotSoak_AdaptiveSaberSwing(int swing, int cycle)
+{
+	return (swing + cycle) % BOTSOAK_SABER_SWINGS;
+}
 
 #define BOTSOAK_THROW_PATTERNS		5
 #define BOTSOAK_THROW_HOLDS			4
@@ -111,6 +126,16 @@ static inline int BotSoak_PreferSaber(int kickPairs, int saberPairs, int nextSab
 #define BOTSOAK_DELAY_STEP_MS		100
 #define BOTSOAK_KICK_WINDOW_MS		300
 #define BOTSOAK_TRIAL_MS			1000
+
+static inline int BotSoak_SaberContext(int bin, int swing, int attackerStyle, int defenderStyle)
+{
+	if (bin < 0 || bin >= BOTSOAK_DIST_BINS || swing < 0 || swing >= BOTSOAK_SABER_SWINGS ||
+		attackerStyle < 0 || attackerStyle >= BOTSOAK_SABER_STYLES ||
+		defenderStyle < 0 || defenderStyle >= BOTSOAK_SABER_STYLES)
+		return -1;
+	return ((bin * BOTSOAK_SABER_SWINGS + swing) * BOTSOAK_SABER_STYLES + attackerStyle) *
+		BOTSOAK_SABER_STYLES + defenderStyle;
+}
 #define BOTSOAK_HALT_MS				100	/* footing released or reversed just before a kick */
 
 typedef enum {
@@ -137,6 +162,7 @@ typedef enum {
 #define BOTSOAK_CAP_PULL			1
 #define BOTSOAK_CAP_THROW			2
 #define BOTSOAK_CAP_PUSH			4
+#define BOTSOAK_CAP_STEER_THROW		8
 
 typedef enum {
 	BOTSOAK_APPROACH_W,
@@ -163,6 +189,8 @@ typedef struct {
 	int swing;		/* hold attack */
 	int jump;		/* hold jump (a knocked-down getup) */
 	int enemyDown;	/* in: the opponent is knocked down, which opens the follow-up steps */
+	int toss;		/* overhead throw while advancing for a kick */
+	int tossMs;		/* elapsed time within the toss step */
 } botSoakInput_t;
 
 static inline int BotSoak_DistanceBin(float distance)
@@ -170,6 +198,27 @@ static inline int BotSoak_DistanceBin(float distance)
 	if (distance < 100.0f)
 		return 0;
 	return distance < 160.0f ? 1 : 2;
+}
+
+static inline int BotSoak_PickSingleStyle(int legalMask, float unit)
+{
+	static const int weights[] = { 0, 1, 4, 4 };
+	int style, total = 0, pick;
+
+	for (style = 1; style <= 3; style++)
+		if (legalMask & (1 << style))
+			total += weights[style];
+	if (!total)
+		return -1;
+	pick = (int)(unit * total);
+	if (pick < 0)
+		pick = 0;
+	if (pick >= total)
+		pick = total - 1;
+	for (style = 1; style <= 3; style++)
+		if ((legalMask & (1 << style)) && (pick -= weights[style]) < 0)
+			return style;
+	return -1;
 }
 
 /* Start separation inside a bin; unit is in [0, 1]. */
@@ -307,7 +356,7 @@ static inline int BotSoak_ResponseCaps(int mod)
  * plain W approach. A chain option is BOTSOAK_OPTIONS + its code (length-offset + base-7 digits,
  * first step most significant) so it never collides with the dense kick options.
  */
-#define BOTSOAK_CHAIN_TOKENS		12
+#define BOTSOAK_CHAIN_TOKENS		13
 #define BOTSOAK_LEGACY_CHAIN_TOKENS	7	/* flipkick_chain codes of the first seven steps; see BotSoak_LegacyChainCode */
 #define BOTSOAK_CHAIN_MAX			8
 #define BOTSOAK_CHAIN_TRIALS		BOTSOAK_RESPONSE_TRIALS	/* a chain is exhausted at this many trials */
@@ -328,8 +377,56 @@ typedef enum {
 	BOTSOAK_STEP_DOWN_SWING_L,	/* forward plus left, attack */
 	BOTSOAK_STEP_DOWN_SWING_R,	/* forward plus right, attack */
 	BOTSOAK_STEP_DOWN_KICK,		/* flipkick onto a downed opponent */
-	BOTSOAK_STEP_DOWN_THROW		/* saber throw at a downed opponent */
+	BOTSOAK_STEP_DOWN_THROW,		/* saber throw at a downed opponent */
+	BOTSOAK_STEP_TOSSKICK		/* overhead guided throw while advancing for a kick */
 } botSoakChainStep_t;
+
+#define BOTSOAK_TOSS_OPTIONS 27
+#define BOTSOAK_TOSS_STEP_MS 2200
+
+static inline void BotSoak_TossParameters(int option, float distance, float *pitch, int *delay, float *speed)
+{
+	static const float raise[] = { 5.0f, 15.0f, 25.0f };
+	static const int delays[] = { 0, 100, 200 };
+	static const float speeds[] = { 120.0f, 240.0f, 480.0f };
+	float angle;
+
+	if (option < 0 || option >= BOTSOAK_TOSS_OPTIONS)
+		option = 0;
+	if (distance < 32.0f)
+		distance = 32.0f;
+	angle = atanf(32.0f / distance) * 57.2957795f + raise[option / 9];
+	*pitch = -(angle < 60.0f ? angle : 60.0f);
+	*delay = delays[(option / 3) % 3];
+	*speed = speeds[option % 3];
+}
+
+static inline int BotSoak_PickToss(const int *trials, float unit)
+{
+	int i, min = trials[0], count = 0, pick;
+
+	for (i = 1; i < BOTSOAK_TOSS_OPTIONS; i++)
+		if (trials[i] < min)
+			min = trials[i];
+	for (i = 0; i < BOTSOAK_TOSS_OPTIONS; i++)
+		count += trials[i] == min;
+	pick = (int)(unit * count);
+	if (pick < 0)
+		pick = 0;
+	if (pick >= count)
+		pick = count - 1;
+	for (i = 0; i < BOTSOAK_TOSS_OPTIONS; i++)
+		if (trials[i] == min && !pick--)
+			return i;
+	return 0;
+}
+
+static inline int BotSoak_TossBypassed(float pastTarget, float lateralDistance, float saberHeight, float targetHeadHeight)
+{
+	return pastTarget >= 0.0f && pastTarget <= 64.0f &&
+		lateralDistance >= -24.0f && lateralDistance <= 24.0f &&
+		saberHeight >= targetHeadHeight + 8.0f;
+}
 
 static inline int BotSoak_StepIsFollowup(int token)
 {
@@ -399,6 +496,8 @@ static inline int BotSoak_StepCaps(int token)
 	case BOTSOAK_STEP_THROW:
 	case BOTSOAK_STEP_DOWN_THROW:
 		return BOTSOAK_CAP_THROW;
+	case BOTSOAK_STEP_TOSSKICK:
+		return BOTSOAK_CAP_THROW | BOTSOAK_CAP_STEER_THROW;
 	default:
 		return 0;
 	}
@@ -414,6 +513,8 @@ static inline int BotSoak_StepMs(int token)
 	case BOTSOAK_STEP_PTK:
 	case BOTSOAK_STEP_SWING_KICK:
 		return 500;
+	case BOTSOAK_STEP_TOSSKICK:
+		return BOTSOAK_TOSS_STEP_MS;
 	default:
 		return 400;
 	}
@@ -434,6 +535,16 @@ static inline int BotSoak_ChainUsesSaber(int code)
 
 	for (i = 0; i < length; i++)
 		if (tokens[i] >= BOTSOAK_STEP_PTK && tokens[i] != BOTSOAK_STEP_PUSH && tokens[i] != BOTSOAK_STEP_DOWN_KICK)
+			return 1;
+	return 0;
+}
+
+static inline int BotSoak_ChainUsesToss(int code)
+{
+	int tokens[BOTSOAK_CHAIN_MAX], length = BotSoak_ChainTokens(code, tokens), i;
+
+	for (i = 0; i < length; i++)
+		if (tokens[i] == BOTSOAK_STEP_TOSSKICK)
 			return 1;
 	return 0;
 }
@@ -472,6 +583,18 @@ static inline int BotSoak_ChainTrialMs(int code)
 	for (i = 0; i < length; i++)
 		ms += BotSoak_StepMs(tokens[i]);
 	return ms > BOTSOAK_TRIAL_MS ? ms : BOTSOAK_TRIAL_MS;
+}
+
+static inline int BotSoak_AdaptiveElapsed(int option, int opponentOption, int controlled, int elapsed)
+{
+	const int ownMs = option >= BOTSOAK_OPTIONS ?
+		BotSoak_ChainTrialMs(option - BOTSOAK_OPTIONS) : BOTSOAK_TRIAL_MS;
+	const int opponentMs = opponentOption >= BOTSOAK_OPTIONS ?
+		BotSoak_ChainTrialMs(opponentOption - BOTSOAK_OPTIONS) : BOTSOAK_TRIAL_MS;
+
+	if (!controlled && elapsed >= 0 && opponentMs > ownMs)
+		return elapsed % ownMs;
+	return elapsed;
 }
 
 /* The scripted input of a chain; times are in ms from the trial start. */
@@ -539,6 +662,15 @@ static inline void BotSoak_ChainInput(int code, int elapsed, botSoakInput_t *out
 		case BOTSOAK_STEP_DOWN_THROW:
 			if (out->enemyDown && BotSoak_InWindow(elapsed, at, 100))
 				out->throwSaber = 1;
+			break;
+		case BOTSOAK_STEP_TOSSKICK:
+			if (BotSoak_InWindow(elapsed, at, BOTSOAK_TOSS_STEP_MS))
+			{
+				out->toss = 1;
+				out->tossMs = elapsed - at;
+				out->throwSaber = 1;
+				kickAt = at + 300;
+			}
 			break;
 		}
 		if (BotSoak_InWindow(elapsed, kickAt, BOTSOAK_KICK_WINDOW_MS))
@@ -670,12 +802,14 @@ static inline void BotSoak_OptionInput(int option, int elapsed, botSoakInput_t *
 
 	if (option >= BOTSOAK_OPTIONS)
 	{
-		out->kicking = out->pull = out->push = out->throwSaber = out->swing = out->jump = 0;
+		out->kicking = out->pull = out->push = out->throwSaber = out->swing = out->jump = out->toss = 0;
+		out->tossMs = 0;
 		BotSoak_ChainInput(option - BOTSOAK_OPTIONS, elapsed, out);
 		return;
 	}
 	out->right = BotSoak_OptionLateral(option) * 127;
-	out->kicking = out->pull = out->push = out->throwSaber = out->swing = out->jump = 0;
+	out->kicking = out->pull = out->push = out->throwSaber = out->swing = out->jump = out->toss = 0;
+	out->tossMs = 0;
 	if (mod == BOTSOAK_KICK_STRAFE_REVERSE && elapsed >= BOTSOAK_PRE_MS)
 		out->right = -out->right;
 	switch (approach)
@@ -927,6 +1061,7 @@ static inline int BotSoak_RecoveryContext(int option)
 		case BOTSOAK_STEP_DOWN_THROW:
 		case BOTSOAK_STEP_THROW:
 		case BOTSOAK_STEP_PTK:
+		case BOTSOAK_STEP_TOSSKICK:
 			return BOTSOAK_RCTX_THROW;
 		case BOTSOAK_STEP_SWING:
 		case BOTSOAK_STEP_SWING_KICK:

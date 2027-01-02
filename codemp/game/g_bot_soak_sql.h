@@ -3,6 +3,32 @@
 
 #include "sqlite3.h"
 
+#define BOTSOAK_KICK_TABLE "flipkick_v2"
+#define BOTSOAK_CHAIN_TABLE "flipkick_chain_v2"
+#define BOTSOAK_RECOVERY_TABLE "flipkick_recovery_v2"
+#define BOTSOAK_SABER_TABLE "saber_v2"
+#define BOTSOAK_ATTACK_TABLE "attack_v2"
+
+static inline int BotSoak_RecordConnectorSql(sqlite3 *db, sqlite3_int64 runId, int time,
+	const int from[2], const int to[2], int success, int soakActive)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc;
+
+	rc = sqlite3_prepare_v2(db, "INSERT INTO route_connector VALUES (?,?,?,?,?,?,?,?)", -1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 1, runId);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, time);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, from[0]);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 4, from[1]);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 5, to[0]);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 6, to[1]);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 7, success);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 8, soakActive);
+	if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	return rc == SQLITE_DONE ? SQLITE_OK : rc;
+}
+
 static inline int BotSoak_RecordSettleSql(sqlite3 *db, sqlite3_int64 runId, int time,
 	int saber, const int bots[2], const int blockers[2], const float speeds[2], const int legs[2])
 {

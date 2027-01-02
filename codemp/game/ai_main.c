@@ -7444,7 +7444,7 @@ static void BotSFJ_WriteChainStats(void)
 	g_botSfjChainStatsDirty = qfalse;
 }
 
-static void BotSFJ_NoteChainOutcome(int from, int to, qboolean success)
+static void BotSFJ_NoteChainOutcome(int from, int to, qboolean success, qboolean soakActive)
 {
 	const bot_sfj_track_route_t *a, *b;
 	bot_sfj_chain_stat_t *chain = NULL;
@@ -7457,6 +7457,7 @@ static void BotSFJ_NoteChainOutcome(int from, int to, qboolean success)
 	b = &g_botSfjTrackRoutes[to];
 	if (a->routeId <= 0 || b->routeId <= 0)
 		return;
+	G_BotSoakConnectorRecord(a->routeId, a->recordedAt, b->routeId, b->recordedAt, success, soakActive);
 	for (i = 0; i < g_botSfjChainStatCount && !chain; i++)
 	{
 		bot_sfj_chain_stat_t *entry = &g_botSfjChainStats[i];
@@ -8834,9 +8835,9 @@ static void BotSFJ_FinishTrackAttempt(bot_state_t *bs, qboolean completed, qbool
 	{
 		/* Interruptions (enemy, flag priority, replans) say nothing about the chain. */
 		if (completed && !routeFailed)
-			BotSFJ_NoteChainOutcome(bs->sfjChainFrom - 1, index, qtrue);
+			BotSFJ_NoteChainOutcome(bs->sfjChainFrom - 1, index, qtrue, bs->sfjSoakState != 0);
 		else if (routeFailed)
-			BotSFJ_NoteChainOutcome(bs->sfjChainFrom - 1, index, qfalse);
+			BotSFJ_NoteChainOutcome(bs->sfjChainFrom - 1, index, qfalse, bs->sfjSoakState != 0);
 	}
 	bs->sfjChainFrom = 0;
 	bs->sfjRouteAttemptActive = qfalse;

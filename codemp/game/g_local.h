@@ -1964,6 +1964,7 @@ qboolean G_BotSoakCommand(int clientNum, usercmd_t *cmd, int time);
 void G_BotSoakShutdown(void);
 void G_BotSoakEntryStats(const vec3_t start, const vec3_t node, int *n, int *ok);
 void G_BotSoakEntryRecord(const vec3_t start, const vec3_t node, int option, int nodes, int ms, int reason);
+void G_BotSoakConnectorRecord(int fromId, int fromAt, int toId, int toAt, qboolean success, qboolean soakActive);
 void G_BotSoakLandingRecord(const vec3_t start, int hop, int speedContext, int missed, const float *error);
 void G_BotSoakVariantRecord(const vec3_t start, int hop, int speedContext, int option, int ok);
 int G_BotSoakVariantPick(const vec3_t start, int hop, int speedContext, int trial);
