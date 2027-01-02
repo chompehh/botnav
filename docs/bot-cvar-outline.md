@@ -416,7 +416,7 @@ and third-party filtering may differ.
 | `bot_strafetrack_bots` | `0` | Comparison mode: `1` also records bot strafe jumps (from the bot's own takeoff) into the same tables with `bot = 1` and the player name prefixed `[bot] `, so bot and human keys/yaw can be compared command by command after `exportStrafeTrack`. Bot recordings never go into `.botroute` files and are quiet unless `bot_strafetrack 2`. |
 | `bot_strafetrack_autoexport` | `1` | Automatically rewrites and reloads generated `.botroute` data after saved human routes or confirmed CTF objectives. `0` leaves database capture enabled but requires manual `exportStrafeTrack` to regenerate route files. |
 | `bot_strafetrack_exportinterval` | `60` | Minimum seconds between automatic route-file refreshes while the server is running; values below 10 are clamped to 10 seconds. End-of-match/map/shutdown refreshes are separate. |
-| `bot_trackexport_partmb` | `2000` | Size in MB at which `exportDuelTrack` and `exportStrafeTrack` start a new `_partN` CSV. Values outside 1–2000 use 2000 (GitHub release assets must be under 2 GiB). Use `24` for repository uploads. |
+| `bot_trackexport_partmb` | `2000` | Size in decimal MB at which `exportDuelTrack`, `exportStrafeTrack` and `exportSoak` start a new `_partN` CSV. Values outside 1–2000 use 2000 (GitHub release assets must be under 2 GiB). Use `24` for repository/chat uploads. |
 | `bot_strafe_escaperoutes` | `1` | Retreating bots try recorded wallrun escape routes before ordinary routes. |
 | `bot_strafe_landtolerance` | `64` | A hop touchdown further than this (horizontal units) from the recorded landing is a miss: the bot takes no further hops of that attempt and continues from where it is. Hops that mostly miss (per route and speed context) trim the route after that hop; good landings restore it. `0` disables misses and trimming. |
 | `bot_strafe_landheading` | `25` | Touchdown travel direction this many degrees off the recording is also a miss. `0` ignores heading. |
@@ -1593,6 +1593,12 @@ higher. Server console / rcon commands:
   connected human's position; up to 8). It is rejected unless floor within 256 u is flat, open and
   hazard free. `clear` removes all of this map's arenas.
 - `exportSoak` — write `botsoak_flipkick.csv` (one row per tried distance bin and option).
+
+All `exportSoak` CSVs, including `botsoak_matchups.csv`, split at `bot_trackexport_partmb`
+decimal MB. Set `bot_trackexport_partmb 24` before exporting for chat/repository uploads.
+Part 1 keeps its original name; later parts use `_part2.csv`, `_part3.csv`, etc., with the
+same header in every part and no split rows. Stale parts from larger exports are removed.
+Failed exports are reported and their incomplete parts are removed.
 
 Use `bot_soak_observe 1` while first checking it, then `0` for unattended running.
 

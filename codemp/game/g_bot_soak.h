@@ -7,6 +7,19 @@ unit tested; the runner lives in g_bot_soak.c.
 #define G_BOT_SOAK_H
 
 #include <math.h>
+#include <stddef.h>
+
+static inline size_t BotSoak_ExportPartBytes(int mb)
+{
+	if (mb < 1 || mb > 2000)
+		mb = 2000;
+	return (size_t)mb * 1000000;
+}
+
+static inline int BotSoak_ExportNeedsPart(size_t bytes, size_t rowBytes, size_t limit)
+{
+	return bytes > limit || rowBytes > limit - bytes;
+}
 
 #define BOTSOAK_PROGRAM_ROUTE		1
 #define BOTSOAK_PROGRAM_LOS			2

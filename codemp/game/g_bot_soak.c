@@ -25,6 +25,7 @@ All learn into botsoak.db.
 #include "ai_main.h"
 #include "g_bot_soak.h"
 #include "sqlite3.h"
+#include <errno.h>
 
 #define BOTSOAK_SCHEMA				1
 #define BOTSOAK_ARENA_RADIUS		256.0f
@@ -2595,22 +2596,135 @@ qboolean G_BotSoakCommand(int clientNum, usercmd_t *cmd, int time)
 	return qtrue;
 }
 
+#define BOTSOAK_EXPORT_MAX_PARTS 999
+
+typedef struct {
+	fileHandle_t file;
+	const char *name;
+	const char *header;
+	size_t bytes;
+	int part;
+	int rows;
+	qboolean failed;
+} botSoakExport_t;
+
+static void G_BotSoakExportName(const char *name, int part, char *out, int size)
+{
+	if (part == 1)
+		Q_strncpyz(out, name, size);
+	else
+		Com_sprintf(out, size, "%.*s_part%d.csv", (int)strlen(name) - 4, name, part);
+}
+
+static qboolean G_BotSoakExportRemove(const char *name, int firstPart)
+{
+	char partName[MAX_QPATH], path[MAX_OSPATH];
+	int part;
+	qboolean ok = qtrue;
+
+	for (part = firstPart; part <= BOTSOAK_EXPORT_MAX_PARTS; part++)
+	{
+		G_BotSoakExportName(name, part, partName, sizeof(partName));
+		G_BotSoakPath(path, sizeof(path), partName);
+		if (remove(path) != 0 && errno != ENOENT)
+		{
+			trap->Print("exportSoak: could not remove %s: %s\n", path, strerror(errno));
+			ok = qfalse;
+		}
+	}
+	return ok;
+}
+
+static qboolean G_BotSoakExportOpen(botSoakExport_t *out)
+{
+	char name[MAX_QPATH];
+
+	G_BotSoakExportName(out->name, out->part, name, sizeof(name));
+	trap->FS_Open(name, &out->file, FS_WRITE);
+	if (!out->file)
+	{
+		trap->Print("exportSoak: could not write %s\n", name);
+		out->failed = qtrue;
+		return qfalse;
+	}
+	out->bytes = strlen(out->header);
+	if (trap->FS_Write(out->header, out->bytes, out->file) != (int)out->bytes)
+	{
+		trap->Print("exportSoak: header write failed for %s\n", name);
+		out->failed = qtrue;
+		return qfalse;
+	}
+	return qtrue;
+}
+
+static void G_BotSoakExportBegin(botSoakExport_t *out, const char *name, const char *header)
+{
+	memset(out, 0, sizeof(*out));
+	out->name = name;
+	out->header = header;
+	out->part = 1;
+	G_BotSoakExportOpen(out);
+}
+
+static void G_BotSoakExportRow(botSoakExport_t *out, const char *line)
+{
+	size_t len = strlen(line);
+	size_t limit = BotSoak_ExportPartBytes(bot_trackexport_partmb.integer);
+
+	if (out->failed)
+		return;
+	if (BotSoak_ExportNeedsPart(strlen(out->header), len, limit))
+	{
+		trap->Print("exportSoak: row exceeds part limit for %s\n", out->name);
+		out->failed = qtrue;
+		return;
+	}
+	if (BotSoak_ExportNeedsPart(out->bytes, len, limit))
+	{
+		trap->FS_Close(out->file);
+		out->file = 0;
+		if (out->part == BOTSOAK_EXPORT_MAX_PARTS)
+		{
+			trap->Print("exportSoak: %s exceeds the %d-part limit\n", out->name, BOTSOAK_EXPORT_MAX_PARTS);
+			out->failed = qtrue;
+			return;
+		}
+		out->part++;
+		if (!G_BotSoakExportOpen(out))
+			return;
+	}
+	if (trap->FS_Write(line, len, out->file) != (int)len)
+	{
+		trap->Print("exportSoak: row write failed for %s (part %d)\n", out->name, out->part);
+		out->failed = qtrue;
+		return;
+	}
+	out->bytes += len;
+	out->rows++;
+}
+
+static void G_BotSoakExportEnd(botSoakExport_t *out)
+{
+	if (out->file)
+		trap->FS_Close(out->file);
+	if (!G_BotSoakExportRemove(out->name, out->failed ? 1 : out->part + 1))
+		out->failed = qtrue;
+	if (!out->failed)
+		trap->Print("exportSoak: %d rows written to %s (%d parts, up to %d MB each)\n",
+			out->rows, out->name, out->part,
+			(int)(BotSoak_ExportPartBytes(bot_trackexport_partmb.integer) / 1000000));
+}
+
 static void G_BotSoakExportAttacks(void)
 {
 	static const char *swing[BOTSOAK_SABER_SWINGS] = { "D", "A", "W+D", "W+A" };
 	static const char *style[BOTSOAK_SABER_STYLES] = { "blue", "yellow", "red", "other" };
-	fileHandle_t file = 0;
+	botSoakExport_t out;
 	const char *line;
-	int ctx, code, rows = 0;
+	int ctx, code;
 
-	trap->FS_Open("botsoak_saber_attack.csv", &file, FS_WRITE);
-	if (!file)
-	{
-		trap->Print("exportSoak: could not write botsoak_saber_attack.csv\n");
-		return;
-	}
 	line = "dist_bin,attack,attacker_style,footing,strafe,aim_yaw,motion,aim_pitch,n,wins,losses,dealt,taken,wilson_win_lb\n";
-	trap->FS_Write(line, strlen(line), file);
+	G_BotSoakExportBegin(&out, "botsoak_saber_attack.csv", line);
 	for (ctx = 0; ctx < BOTSOAK_SABER_CTX; ctx++)
 	{
 		for (code = 0; code < BOTSOAK_ATTACKS; code++)
@@ -2627,12 +2741,10 @@ static void G_BotSoakExportAttacks(void)
 				level[BOTSOAK_ATK_FOOTING], level[BOTSOAK_ATK_STRAFE], level[BOTSOAK_ATK_YAW],
 				level[BOTSOAK_ATK_MOTION], level[BOTSOAK_ATK_PITCH], stat->n, stat->wins, stat->losses,
 				stat->dealt, stat->taken, BotSoak_WilsonLower(stat->wins, stat->n));
-			trap->FS_Write(line, strlen(line), file);
-			rows++;
+			G_BotSoakExportRow(&out, line);
 		}
 	}
-	trap->FS_Close(file);
-	trap->Print("exportSoak: %d rows written to botsoak_saber_attack.csv\n", rows);
+	G_BotSoakExportEnd(&out);
 }
 
 static void G_BotSoakExportSaber(void)
@@ -2640,18 +2752,12 @@ static void G_BotSoakExportSaber(void)
 	static const char *response[BOTSOAK_SABER_RESPONSES] = { "counter", "back", "side", "back+counter", "side+counter" };
 	static const char *swing[BOTSOAK_SABER_SWINGS] = { "D", "A", "W+D", "W+A" };
 	static const char *style[BOTSOAK_SABER_STYLES] = { "blue", "yellow", "red", "other" };
-	fileHandle_t file = 0;
+	botSoakExport_t out;
 	const char *line;
-	int ctx, option, rows = 0;
+	int ctx, option;
 
-	trap->FS_Open("botsoak_saber.csv", &file, FS_WRITE);
-	if (!file)
-	{
-		trap->Print("exportSoak: could not write botsoak_saber.csv\n");
-		return;
-	}
 	line = "dist_bin,attack,attacker_style,response,delay_ms,counter_swing,n,wins,losses,dealt,taken,wilson_win_lb\n";
-	trap->FS_Write(line, strlen(line), file);
+	G_BotSoakExportBegin(&out, "botsoak_saber.csv", line);
 	for (ctx = 0; ctx < BOTSOAK_SABER_CTX; ctx++)
 	{
 		for (option = 0; option < BOTSOAK_SABER_OPTIONS; option++)
@@ -2669,47 +2775,39 @@ static void G_BotSoakExportSaber(void)
 				s.response == BOTSOAK_SABER_BACK || s.response == BOTSOAK_SABER_SIDE ? "-" : swing[s.swing],
 				stat->n, stat->wins, stat->losses, stat->dealt, stat->taken,
 				BotSoak_WilsonLower(stat->wins, stat->n));
-			trap->FS_Write(line, strlen(line), file);
-			rows++;
+			G_BotSoakExportRow(&out, line);
 		}
 	}
-	trap->FS_Close(file);
-	trap->Print("exportSoak: %d rows written to botsoak_saber.csv\n", rows);
+	G_BotSoakExportEnd(&out);
 }
 
 /* Write a query that returns one preformatted line per row. */
 static void G_BotSoakExportQuery(const char *name, const char *header, const char *sql)
 {
 	sqlite3_stmt *stmt = NULL;
-	fileHandle_t file = 0;
-	int rows = 0, rc;
+	botSoakExport_t out;
+	int rc;
 
 	if (!soak.db)
 		return;
-	trap->FS_Open(name, &file, FS_WRITE);
-	if (!file)
-	{
-		trap->Print("exportSoak: could not write %s\n", name);
-		return;
-	}
-	trap->FS_Write(header, strlen(header), file);
+	G_BotSoakExportBegin(&out, name, header);
 	rc = sqlite3_prepare_v2(soak.db, sql, -1, &stmt, NULL);
 	if (rc == SQLITE_OK)
 	{
-		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
+		while (!out.failed && (rc = sqlite3_step(stmt)) == SQLITE_ROW)
 		{
 			const char *line = va("%s\n", (const char *)sqlite3_column_text(stmt, 0));
 
-			trap->FS_Write(line, strlen(line), file);
-			rows++;
+			G_BotSoakExportRow(&out, line);
 		}
 	}
 	sqlite3_finalize(stmt);
-	trap->FS_Close(file);
-	if (rc != SQLITE_DONE)
+	if (!out.failed && rc != SQLITE_DONE)
+	{
 		trap->Print("exportSoak: query failed for %s: %s\n", name, sqlite3_errmsg(soak.db));
-	else
-		trap->Print("exportSoak: %d rows written to %s\n", rows, name);
+		out.failed = qtrue;
+	}
+	G_BotSoakExportEnd(&out);
 }
 
 /* soakMark [clientNum | x y z | list | clear]: each mark adds an arena */
@@ -2813,22 +2911,16 @@ void Svcmd_ExportSoak_f(void)
 		"halt_before", "reverse_before", "retreat_after", "halt_after", "strafe_reverse",
 		"pk", "ptk", "ppk", "saber", "saber_kick" };
 	static const char *footing[BOTSOAK_THROW_FOOTINGS] = { "steady", "halt", "reverse" };
-	fileHandle_t file = 0;
+	botSoakExport_t out;
 	const char *line;
-	int bin, option, rows = 0;
+	int bin, option;
 
 	G_BotSoakLoad();
 	G_BotSoakFlush();
 	if (soak.matchCount)
 		trap->Print("exportSoak: %d matchup trials are pending and excluded from the export\n", soak.matchCount);
-	trap->FS_Open("botsoak_flipkick.csv", &file, FS_WRITE);
-	if (!file)
-	{
-		trap->Print("exportSoak: could not write botsoak_flipkick.csv\n");
-		return;
-	}
 	line = "dist_bin,approach,kick_delay_ms,lateral,footing_change,n,wins,losses,dealt,taken,wilson_win_lb\n";
-	trap->FS_Write(line, strlen(line), file);
+	G_BotSoakExportBegin(&out, "botsoak_flipkick.csv", line);
 	for (bin = 0; bin < BOTSOAK_DIST_BINS; bin++)
 	{
 		for (option = 0; option < BOTSOAK_OPTIONS; option++)
@@ -2841,24 +2933,18 @@ void Svcmd_ExportSoak_f(void)
 				BotSoak_OptionKickDelay(option), BotSoak_OptionLateral(option),
 				mod[BotSoak_OptionMod(option)], stat->n, stat->wins,
 				stat->losses, stat->dealt, stat->taken, BotSoak_WilsonLower(stat->wins, stat->n));
-			trap->FS_Write(line, strlen(line), file);
-			rows++;
+			G_BotSoakExportRow(&out, line);
 		}
 	}
-	trap->FS_Close(file);
-	trap->Print("exportSoak: %d rows written to botsoak_flipkick.csv\n", rows);
+	G_BotSoakExportEnd(&out);
 
-	file = 0;
-	trap->FS_Open("botsoak_flipkick_chains.csv", &file, FS_WRITE);
-	if (file)
 	{
 		static const char *step[BOTSOAK_CHAIN_TOKENS] = { "flipkick", "pullkick", "pushkick", "ptk",
 			"throw", "saber", "saber_flipkick", "push", "down_swing_left", "down_swing_right", "down_flipkick", "down_throw" };
 		int i;
 
 		line = "dist_bin,steps,chain,n,wins,losses,dealt,taken,wilson_win_lb\n";
-		trap->FS_Write(line, strlen(line), file);
-		rows = 0;
+		G_BotSoakExportBegin(&out, "botsoak_flipkick_chains.csv", line);
 		for (i = 0; i < BOTSOAK_CHAIN_SLOTS; i++)
 		{
 			const botSoakChain_t *chain = &soak.chains[i];
@@ -2872,24 +2958,18 @@ void Svcmd_ExportSoak_f(void)
 			line = va("%d,%d,%s,%d,%d,%d,%d,%d,%.4f\n", chain->bin, length, text, chain->stat.n,
 				chain->stat.wins, chain->stat.losses, chain->stat.dealt, chain->stat.taken,
 				BotSoak_WilsonLower(chain->stat.wins, chain->stat.n));
-			trap->FS_Write(line, strlen(line), file);
-			rows++;
+			G_BotSoakExportRow(&out, line);
 		}
-		trap->FS_Close(file);
-		trap->Print("exportSoak: %d rows written to botsoak_flipkick_chains.csv\n", rows);
+		G_BotSoakExportEnd(&out);
 	}
 
-	file = 0;
-	trap->FS_Open("botsoak_flipkick_recovery.csv", &file, FS_WRITE);
-	if (file)
 	{
 		static const char *followup[BOTSOAK_RECOVERY_CTX] = { "none", "kick", "throw", "swing" };
 		static const char *recovery[BOTSOAK_RECOVERIES] = { "jump", "jump_push", "roll_left", "roll_right" };
 		int ctx;
 
 		line = "followup,recovery,n,wins,losses,dealt,taken,wilson_win_lb\n";
-		trap->FS_Write(line, strlen(line), file);
-		rows = 0;
+		G_BotSoakExportBegin(&out, "botsoak_flipkick_recovery.csv", line);
 		for (ctx = 0; ctx < BOTSOAK_RECOVERY_CTX; ctx++)
 		{
 			for (option = 0; option < BOTSOAK_RECOVERIES; option++)
@@ -2900,24 +2980,14 @@ void Svcmd_ExportSoak_f(void)
 					continue;
 				line = va("%s,%s,%d,%d,%d,%d,%d,%.4f\n", followup[ctx], recovery[option], stat->n, stat->wins,
 					stat->losses, stat->dealt, stat->taken, BotSoak_WilsonLower(stat->wins, stat->n));
-				trap->FS_Write(line, strlen(line), file);
-				rows++;
+				G_BotSoakExportRow(&out, line);
 			}
 		}
-		trap->FS_Close(file);
-		trap->Print("exportSoak: %d rows written to botsoak_flipkick_recovery.csv\n", rows);
+		G_BotSoakExportEnd(&out);
 	}
 
-	file = 0;
-	trap->FS_Open("botsoak_throw.csv", &file, FS_WRITE);
-	if (!file)
-	{
-		trap->Print("exportSoak: could not write botsoak_throw.csv\n");
-		return;
-	}
 	line = "width_bin,pattern,hold_ms,offset_deg,turn_dps,pitch_deg,footing,n,mean_score,mean_alive_ms,mean_progress,early_returns\n";
-	trap->FS_Write(line, strlen(line), file);
-	rows = 0;
+	G_BotSoakExportBegin(&out, "botsoak_throw.csv", line);
 	for (bin = 0; bin < BOTSOAK_THROW_WIDTHS; bin++)
 	{
 		for (option = 0; option < BOTSOAK_THROW_OPTIONS; option++)
@@ -2930,12 +3000,10 @@ void Svcmd_ExportSoak_f(void)
 			line = va("%d,%s,%d,%.0f,%.0f,%.0f,%s,%d,%.3f,%d,%d,%d\n", bin, pattern[t.pattern], t.holdMs,
 				t.offset, t.turnRate, t.pitch, footing[t.footing], stat->n, stat->score / stat->n,
 				stat->aliveMs / stat->n, stat->progress / stat->n, stat->early);
-			trap->FS_Write(line, strlen(line), file);
-			rows++;
+			G_BotSoakExportRow(&out, line);
 		}
 	}
-	trap->FS_Close(file);
-	trap->Print("exportSoak: %d rows written to botsoak_throw.csv\n", rows);
+	G_BotSoakExportEnd(&out);
 	G_BotSoakExportSaber();
 	G_BotSoakExportAttacks();
 	G_BotSoakExportQuery("botsoak_matchups.csv",
