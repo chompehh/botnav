@@ -378,11 +378,52 @@ typedef enum {
 	BOTSOAK_STEP_DOWN_SWING_R,	/* forward plus right, attack */
 	BOTSOAK_STEP_DOWN_KICK,		/* flipkick onto a downed opponent */
 	BOTSOAK_STEP_DOWN_THROW,		/* saber throw at a downed opponent */
-	BOTSOAK_STEP_TOSSKICK		/* overhead guided throw while advancing for a kick */
+	BOTSOAK_STEP_TOSSKICK		/* guided throw while advancing for a kick */
 } botSoakChainStep_t;
 
-#define BOTSOAK_TOSS_OPTIONS 27
+#define BOTSOAK_TOSS_DIRECT 27
+#define BOTSOAK_TOSS_DIRECT_FALLBACK 10
+#define BOTSOAK_TOSS_OPTIONS 28
 #define BOTSOAK_TOSS_STEP_MS 2200
+#define BOTSOAK_TOSS_EXPOSED_ATTACK 1
+#define BOTSOAK_TOSS_EXPOSED_DOWN 2
+#define BOTSOAK_TOSS_EXPOSED_INFLIGHT 4
+#define BOTSOAK_TOSS_EXPOSED_UNARMED 8
+
+static inline float BotSoak_TossPlanarDistance(const float *self, const float *target)
+{
+	const float x = target[0] - self[0], y = target[1] - self[1];
+
+	return sqrtf(x * x + y * y);
+}
+
+static inline int BotSoak_TossKickWanted(int elapsed, int launched, int moveSafe, int observedFlip)
+{
+	return elapsed >= 300 && launched && moveSafe && !observedFlip;
+}
+
+static inline int BotSoak_TossExposure(int attacking, int down, int inFlight, int unarmed)
+{
+	return (attacking ? BOTSOAK_TOSS_EXPOSED_ATTACK : 0) |
+		(down ? BOTSOAK_TOSS_EXPOSED_DOWN : 0) |
+		(inFlight ? BOTSOAK_TOSS_EXPOSED_INFLIGHT : 0) |
+		(unarmed ? BOTSOAK_TOSS_EXPOSED_UNARMED : 0);
+}
+
+static inline int BotSoak_TossDirect(int option, int exposure)
+{
+	return option == BOTSOAK_TOSS_DIRECT && exposure != 0;
+}
+
+static inline int BotSoak_TossCutThrough(int direct, int bypassTime, int now, int delay)
+{
+	return direct || (bypassTime >= 0 && now - bypassTime >= delay);
+}
+
+static inline float BotSoak_TossClearanceDistance(int direct, float distance)
+{
+	return direct && distance < 256.0f ? distance : 256.0f;
+}
 
 static inline void BotSoak_TossParameters(int option, float distance, float *pitch, int *delay, float *speed)
 {
@@ -393,6 +434,8 @@ static inline void BotSoak_TossParameters(int option, float distance, float *pit
 
 	if (option < 0 || option >= BOTSOAK_TOSS_OPTIONS)
 		option = 0;
+	if (option == BOTSOAK_TOSS_DIRECT)
+		option = BOTSOAK_TOSS_DIRECT_FALLBACK;
 	if (distance < 32.0f)
 		distance = 32.0f;
 	angle = atanf(32.0f / distance) * 57.2957795f + raise[option / 9];

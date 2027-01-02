@@ -126,6 +126,42 @@ BOOST_AUTO_TEST_CASE(chain_clock_makes_bounded_progress_after_a_long_frame)
 	BOOST_CHECK_EQUAL(clock.waitingStep, 0);
 }
 
+BOOST_AUTO_TEST_CASE(both_chain_clocks_reach_three_sampled_swings)
+{
+	const int steps[] = { BOTSOAK_STEP_SWING, BOTSOAK_STEP_SWING, BOTSOAK_STEP_SWING };
+	const int code = BotSoak_ChainCode(steps, 3);
+	botSoakChainClock_t clocks[2] = {};
+	int observed[2] = {}, due[2] = {}, requestedSteps[2] = {};
+
+	for (int slot = 0; slot < 2; slot++)
+		clocks[slot].waitingStep = clocks[slot].handledStep = -1;
+	for (int now = 0; now <= 5000 && (!clocks[0].completed || !clocks[1].completed); now += 50)
+	{
+		for (int slot = 0; slot < 2; slot++)
+		{
+			BotSoak_ChainClockTick(&clocks[slot], code, now, observed[slot], 0);
+			BOOST_REQUIRE(!clocks[slot].timedOut);
+			if (clocks[slot].waitingStep >= 0 && !clocks[slot].requested)
+			{
+				clocks[slot].observedAtStart = observed[slot];
+				clocks[slot].requested = 1;
+				due[slot] = now + 200 + slot * 50;
+				requestedSteps[slot]++;
+			}
+			if (due[slot] && now >= due[slot])
+			{
+				observed[slot]++;
+				due[slot] = 0;
+			}
+		}
+	}
+	BOOST_CHECK(clocks[0].completed && clocks[1].completed);
+	BOOST_CHECK_EQUAL(requestedSteps[0], 3);
+	BOOST_CHECK_EQUAL(requestedSteps[1], 3);
+	BOOST_CHECK_EQUAL(observed[0], 3);
+	BOOST_CHECK_EQUAL(observed[1], 3);
+}
+
 BOOST_AUTO_TEST_CASE(adaptive_saber_retries_only_until_a_move_is_observed)
 {
 	BOOST_CHECK(!BotSoak_AdaptiveSaberPress(399, 400, 0, 0));
@@ -142,13 +178,15 @@ BOOST_AUTO_TEST_CASE(adaptive_saber_retries_only_until_a_move_is_observed)
 BOOST_AUTO_TEST_CASE(tosskick_varies_pitch_by_range_and_waits_for_bypass)
 {
 	float nearPitch, farPitch, speed;
+	const float self[] = { 0.0f, 0.0f, 10.0f }, nearOrigin[] = { 0.0f, 64.0f, -100.0f };
+	const float farOrigin[] = { 0.0f, 220.0f, 100.0f };
 	int delay, trials[BOTSOAK_TOSS_OPTIONS] = {};
 	const int steps[] = { BOTSOAK_STEP_TOSSKICK, BOTSOAK_STEP_SWING, BOTSOAK_STEP_TOSSKICK };
 	const int code = BotSoak_ChainCode(steps, 3);
 	botSoakInput_t input = {};
 
-	BotSoak_TossParameters(0, 64.0f, &nearPitch, &delay, &speed);
-	BotSoak_TossParameters(0, 220.0f, &farPitch, &delay, &speed);
+	BotSoak_TossParameters(0, BotSoak_TossPlanarDistance(self, nearOrigin), &nearPitch, &delay, &speed);
+	BotSoak_TossParameters(0, BotSoak_TossPlanarDistance(self, farOrigin), &farPitch, &delay, &speed);
 	BOOST_CHECK_LT(nearPitch, farPitch);
 	BOOST_CHECK_EQUAL(delay, 0);
 	BOOST_CHECK_EQUAL(speed, 120.0f);
@@ -161,6 +199,25 @@ BOOST_AUTO_TEST_CASE(tosskick_varies_pitch_by_range_and_waits_for_bypass)
 	BOOST_CHECK(!BotSoak_TossBypassed(1.0f, -25.0f, 80.0f, 40.0f));
 	BOOST_CHECK(!BotSoak_TossBypassed(1.0f, 0.0f, 47.0f, 40.0f));
 	BOOST_CHECK(BotSoak_TossBypassed(1.0f, 24.0f, 48.0f, 40.0f));
+	BOOST_CHECK(!BotSoak_TossKickWanted(299, 1, 1, 0));
+	BOOST_CHECK(!BotSoak_TossKickWanted(900, 0, 1, 0));
+	BOOST_CHECK(!BotSoak_TossKickWanted(900, 1, 0, 0));
+	BOOST_CHECK(!BotSoak_TossKickWanted(900, 1, 1, 1));
+	BOOST_CHECK(BotSoak_TossKickWanted(900, 1, 1, 0));
+	BOOST_CHECK_EQUAL(BotSoak_TossExposure(1, 0, 0, 0), BOTSOAK_TOSS_EXPOSED_ATTACK);
+	BOOST_CHECK_EQUAL(BotSoak_TossExposure(0, 1, 1, 1),
+		BOTSOAK_TOSS_EXPOSED_DOWN | BOTSOAK_TOSS_EXPOSED_INFLIGHT | BOTSOAK_TOSS_EXPOSED_UNARMED);
+	BOOST_CHECK(BotSoak_TossDirect(BOTSOAK_TOSS_DIRECT, BOTSOAK_TOSS_EXPOSED_ATTACK));
+	BOOST_CHECK(BotSoak_TossDirect(BOTSOAK_TOSS_DIRECT, BOTSOAK_TOSS_EXPOSED_DOWN));
+	BOOST_CHECK(!BotSoak_TossDirect(BOTSOAK_TOSS_DIRECT, 0));
+	BOOST_CHECK(!BotSoak_TossDirect(0, BOTSOAK_TOSS_EXPOSED_ATTACK));
+	BOOST_CHECK(BotSoak_TossCutThrough(1, -1, 0, 200));
+	BOOST_CHECK(!BotSoak_TossCutThrough(0, -1, 1000, 0));
+	BOOST_CHECK(!BotSoak_TossCutThrough(0, 100, 299, 200));
+	BOOST_CHECK(BotSoak_TossCutThrough(0, 100, 300, 200));
+	BOOST_CHECK_EQUAL(BotSoak_TossClearanceDistance(1, 64.0f), 64.0f);
+	BOOST_CHECK_EQUAL(BotSoak_TossClearanceDistance(1, 300.0f), 256.0f);
+	BOOST_CHECK_EQUAL(BotSoak_TossClearanceDistance(0, 64.0f), 256.0f);
 	BOOST_CHECK_EQUAL(BotSoak_ChainCaps(code), BOTSOAK_CAP_THROW | BOTSOAK_CAP_STEER_THROW);
 	BOOST_CHECK(BotSoak_ChainUsesToss(code));
 	BOOST_CHECK(BotSoak_ChainUsesSaber(code));
@@ -173,6 +230,10 @@ BOOST_AUTO_TEST_CASE(tosskick_varies_pitch_by_range_and_waits_for_bypass)
 	BOOST_CHECK(!input.toss && !input.throwSaber);
 	trials[0] = 1;
 	BOOST_CHECK_NE(BotSoak_PickToss(trials, 0.0f), 0);
+	BOOST_CHECK_EQUAL(BotSoak_PickToss(trials, 1.0f), BOTSOAK_TOSS_DIRECT);
+	BotSoak_TossParameters(BOTSOAK_TOSS_DIRECT, 64.0f, &nearPitch, &delay, &speed);
+	BOOST_CHECK_EQUAL(delay, 0);
+	BOOST_CHECK_EQUAL(speed, 240.0f);
 }
 
 BOOST_AUTO_TEST_CASE(toss_chain_codes_support_eight_steps_without_overflow)
@@ -334,9 +395,9 @@ BOOST_AUTO_TEST_CASE(matchup_provenance_preserves_unknown_legacy_runs)
 		"compiled TEXT NOT NULL,chain_base INTEGER NOT NULL,saber_context INTEGER NOT NULL,"
 		"cohort TEXT NOT NULL)", NULL, NULL, NULL), SQLITE_OK);
 	BOOST_REQUIRE_EQUAL(BotSoak_RecordProvenanceSql(db, 2, "abc123", "build time",
-		BOTSOAK_CHAIN_TOKENS, 2, "arena-v3-unverified"), SQLITE_OK);
+		BOTSOAK_CHAIN_TOKENS, 2, "arena-v4-unverified"), SQLITE_OK);
 	BOOST_CHECK_NE(BotSoak_RecordProvenanceSql(db, 2, "different", "build time",
-		BOTSOAK_CHAIN_TOKENS, 2, "arena-v3-unverified"), SQLITE_OK);
+		BOTSOAK_CHAIN_TOKENS, 2, "arena-v4-unverified"), SQLITE_OK);
 	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
 		"SELECT r.id,p.build,p.chain_base,p.saber_context,p.cohort FROM matchup_run r "
 		"LEFT JOIN matchup_provenance p ON p.run_id=r.id ORDER BY r.id", -1, &stmt, NULL), SQLITE_OK);
@@ -347,7 +408,7 @@ BOOST_AUTO_TEST_CASE(matchup_provenance_preserves_unknown_legacy_runs)
 	BOOST_CHECK_EQUAL((const char *)sqlite3_column_text(stmt, 1), "abc123");
 	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 2), BOTSOAK_CHAIN_TOKENS);
 	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 3), 2);
-	BOOST_CHECK_EQUAL((const char *)sqlite3_column_text(stmt, 4), "arena-v3-unverified");
+	BOOST_CHECK_EQUAL((const char *)sqlite3_column_text(stmt, 4), "arena-v4-unverified");
 	BOOST_CHECK_EQUAL(sqlite3_step(stmt), SQLITE_DONE);
 	sqlite3_finalize(stmt);
 	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
@@ -362,8 +423,10 @@ BOOST_AUTO_TEST_CASE(arena_cohort_does_not_seed_from_legacy_rows)
 	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
 		"CREATE TABLE flipkick(dist_bin INTEGER,option INTEGER,n INTEGER);"
 		"CREATE TABLE flipkick_v2(dist_bin INTEGER,option INTEGER,n INTEGER);"
+		"CREATE TABLE flipkick_v3(dist_bin INTEGER,option INTEGER,n INTEGER);"
 		"CREATE TABLE " BOTSOAK_KICK_TABLE "(dist_bin INTEGER,option INTEGER,n INTEGER);"
-		"INSERT INTO flipkick VALUES(0,0,500); INSERT INTO flipkick_v2 VALUES(0,0,300);",
+		"INSERT INTO flipkick VALUES(0,0,500); INSERT INTO flipkick_v2 VALUES(0,0,300);"
+		"INSERT INTO flipkick_v3 VALUES(0,0,200);",
 		NULL, NULL, NULL), SQLITE_OK);
 	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
 		"SELECT n FROM " BOTSOAK_KICK_TABLE " WHERE dist_bin=0 AND option=0",
@@ -374,12 +437,14 @@ BOOST_AUTO_TEST_CASE(arena_cohort_does_not_seed_from_legacy_rows)
 	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "INSERT INTO " BOTSOAK_KICK_TABLE " VALUES(0,0,7)",
 		NULL, NULL, NULL), SQLITE_OK);
 	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db, "SELECT n FROM flipkick UNION ALL SELECT n FROM flipkick_v2 "
-		"UNION ALL SELECT n FROM "
+		"UNION ALL SELECT n FROM flipkick_v3 UNION ALL SELECT n FROM "
 		BOTSOAK_KICK_TABLE, -1, &stmt, NULL), SQLITE_OK);
 	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
 	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 500);
 	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
 	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 300);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 200);
 	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
 	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 7);
 	sqlite3_finalize(stmt);

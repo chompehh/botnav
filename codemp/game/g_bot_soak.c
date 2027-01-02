@@ -64,6 +64,7 @@ All learn into botsoak.db.
 extern void saberBackToOwner(gentity_t *saberent);
 extern bot_state_t *botstates[MAX_CLIENTS];
 extern qboolean BG_InKnockDown(int anim);
+extern qboolean PM_SaberInStart(int move);
 extern qboolean WP_SaberStyleValidForSaber(saberInfo_t *saber1, saberInfo_t *saber2,
 	int saberHolstered, int saberAnimLevel);
 
@@ -89,6 +90,8 @@ typedef struct {
 	int bot[2], gametype;
 	int recipe[2], requestedSwing[2], requestedKick[2], observedSwing[2], observedFlip[2];
 	int tossOption[2], tossLaunched[2], tossBypassed[2], tossBlocked[2];
+	float tossRange[2], tossLaunchPitch[2];
+	int tossDirect[2], tossExposure[2];
 	botSoakFirstHit_t firstHit;
 	botSoakStepTrace_t steps[2][BOTSOAK_CHAIN_MAX];
 	vec3_t arena;
@@ -146,10 +149,11 @@ typedef struct {
 	botSoakChainClock_t chainClock[2];
 	qboolean lastSwingInput[2], lastKickInput[2], lastFlip[2];
 	qboolean lastSaberFlight[2];
-	int tossOption[2], tossLastMs[2], tossLastTime[2], tossBypassTime[2];
+	int tossOption[2], tossLastMs[2], tossLastTime[2], tossBypassTime[2], tossFlipStart[2];
 	float tossPitch[2];
 	vec3_t tossAxis[2];
 	qboolean tossArmed[2], tossCurrentLaunched[2];
+	qboolean tossDirect[2];
 	int bin;
 	float distance;
 	vec3_t arena;
@@ -363,6 +367,19 @@ static qboolean G_BotSoakOpen(void)
 		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(ctx, code))") ||
 		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS tosskick_v2(dist_bin INTEGER, option INTEGER, n INTEGER, "
 		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, launched INTEGER, bypassed INTEGER, "
+		"blocked INTEGER, PRIMARY KEY(dist_bin, option))") ||
+		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS flipkick_v3(dist_bin INTEGER, option INTEGER, n INTEGER, "
+		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(dist_bin, option))") ||
+		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS flipkick_chain_v3(dist_bin INTEGER, code INTEGER, n INTEGER, "
+		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(dist_bin, code))") ||
+		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS flipkick_recovery_v3(ctx INTEGER, option INTEGER, n INTEGER, "
+		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(ctx, option))") ||
+		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS saber_v3(ctx INTEGER, option INTEGER, n INTEGER, "
+		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(ctx, option))") ||
+		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS attack_v3(ctx INTEGER, code INTEGER, n INTEGER, "
+		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(ctx, code))") ||
+		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS tosskick_v3(dist_bin INTEGER, option INTEGER, n INTEGER, "
+		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, launched INTEGER, bypassed INTEGER, "
 		"blocked INTEGER, PRIMARY KEY(dist_bin, option))"))
 	{
 		sqlite3_close(soak.db);
@@ -375,7 +392,7 @@ static qboolean G_BotSoakOpen(void)
 		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(dist_bin, code))") ||
 		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS " BOTSOAK_RECOVERY_TABLE "(ctx INTEGER, option INTEGER, n INTEGER, "
 		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, PRIMARY KEY(ctx, option))") ||
-		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS tosskick_v3(dist_bin INTEGER, option INTEGER, n INTEGER, "
+		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS tosskick_v4(dist_bin INTEGER, option INTEGER, n INTEGER, "
 		"wins INTEGER, losses INTEGER, dealt INTEGER, taken INTEGER, launched INTEGER, bypassed INTEGER, "
 		"blocked INTEGER, PRIMARY KEY(dist_bin, option))"))
 	{
@@ -437,6 +454,11 @@ static qboolean G_BotSoakOpen(void)
 		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS matchup_first_hit("
 		"run_id INTEGER,time_ms INTEGER,bot0 INTEGER,bot1 INTEGER,target_slot INTEGER,"
 		"elapsed INTEGER,damage INTEGER,mod INTEGER,PRIMARY KEY(run_id,time_ms,bot0,bot1))") ||
+		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS matchup_toss_setup("
+		"run_id INTEGER,time_ms INTEGER,bot0 INTEGER,bot1 INTEGER,"
+		"range0 REAL,pitch0 REAL,direct0 INTEGER,exposure0 INTEGER,"
+		"range1 REAL,pitch1 REAL,direct1 INTEGER,exposure1 INTEGER,"
+		"PRIMARY KEY(run_id,time_ms,bot0,bot1))") ||
 		!G_BotSoakExec("CREATE TABLE IF NOT EXISTS matchup_actions("
 		"run_id INTEGER, time_ms INTEGER, bot0 INTEGER, bot1 INTEGER, recipe0 INTEGER, recipe1 INTEGER, "
 		"requested_swing0 INTEGER, requested_swing1 INTEGER, requested_kick0 INTEGER, requested_kick1 INTEGER, "
@@ -546,7 +568,7 @@ static void G_BotSoakLoad(void)
 	sqlite3_finalize(stmt);
 	stmt = NULL;
 	rc = sqlite3_prepare_v2(soak.db,
-		"SELECT dist_bin,option,n,wins,losses,dealt,taken,launched,bypassed,blocked FROM tosskick_v3",
+		"SELECT dist_bin,option,n,wins,losses,dealt,taken,launched,bypassed,blocked FROM tosskick_v4",
 		-1, &stmt, NULL);
 	if (rc != SQLITE_OK)
 		goto load_failed;
@@ -658,7 +680,7 @@ static void G_BotSoakLoad(void)
 	sqlite3_finalize(stmt);
 	stmt = NULL;
 	if (BotSoak_RecordProvenanceSql(soak.db, soak.runId, GIT_HASH, __DATE__ " " __TIME__,
-		BOTSOAK_CHAIN_TOKENS, 2, "arena-v3-unverified") != SQLITE_OK)
+		BOTSOAK_CHAIN_TOKENS, 2, "arena-v4-unverified") != SQLITE_OK)
 	{
 		trap->Print("botsoak: could not record matchup provenance: %s\n", sqlite3_errmsg(soak.db));
 		sqlite3_close(soak.db);
@@ -694,6 +716,7 @@ static void G_BotSoakFlush(void)
 	sqlite3_stmt *actions = NULL;
 	sqlite3_stmt *steps = NULL;
 	sqlite3_stmt *firstHit = NULL;
+	sqlite3_stmt *tossSetup = NULL;
 	int bin, option;
 
 	soak.flushRetryTime = level.time + 5000;
@@ -771,7 +794,7 @@ static void G_BotSoakFlush(void)
 	}
 	sqlite3_finalize(stmt);
 	stmt = NULL;
-	if (sqlite3_prepare_v2(soak.db, "INSERT OR REPLACE INTO tosskick_v3 VALUES (?,?,?,?,?,?,?,?,?,?)",
+	if (sqlite3_prepare_v2(soak.db, "INSERT OR REPLACE INTO tosskick_v4 VALUES (?,?,?,?,?,?,?,?,?,?)",
 		-1, &stmt, NULL) != SQLITE_OK)
 		goto failed;
 	for (bin = 0; bin < BOTSOAK_DIST_BINS; bin++)
@@ -892,6 +915,9 @@ static void G_BotSoakFlush(void)
 	if (sqlite3_prepare_v2(soak.db, "INSERT INTO matchup_first_hit VALUES (?,?,?,?,?,?,?,?)",
 		-1, &firstHit, NULL) != SQLITE_OK)
 		goto failed;
+	if (sqlite3_prepare_v2(soak.db, "INSERT INTO matchup_toss_setup VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+		-1, &tossSetup, NULL) != SQLITE_OK)
+		goto failed;
 	for (option = 0; option < soak.matchCount; option++)
 	{
 		const botSoakMatch_t *m = &soak.matches[option];
@@ -961,6 +987,24 @@ static void G_BotSoakFlush(void)
 		if (sqlite3_step(firstHit) != SQLITE_DONE)
 			goto failed;
 		sqlite3_reset(firstHit);
+		if (m->tossOption[0] >= 0 || m->tossOption[1] >= 0)
+		{
+			sqlite3_bind_int64(tossSetup, 1, m->runId);
+			sqlite3_bind_int(tossSetup, 2, m->time);
+			sqlite3_bind_int(tossSetup, 3, m->bot[0]);
+			sqlite3_bind_int(tossSetup, 4, m->bot[1]);
+			sqlite3_bind_double(tossSetup, 5, m->tossRange[0]);
+			sqlite3_bind_double(tossSetup, 6, m->tossLaunchPitch[0]);
+			sqlite3_bind_int(tossSetup, 7, m->tossDirect[0]);
+			sqlite3_bind_int(tossSetup, 8, m->tossExposure[0]);
+			sqlite3_bind_double(tossSetup, 9, m->tossRange[1]);
+			sqlite3_bind_double(tossSetup, 10, m->tossLaunchPitch[1]);
+			sqlite3_bind_int(tossSetup, 11, m->tossDirect[1]);
+			sqlite3_bind_int(tossSetup, 12, m->tossExposure[1]);
+			if (sqlite3_step(tossSetup) != SQLITE_DONE)
+				goto failed;
+			sqlite3_reset(tossSetup);
+		}
 		for (slot = 0; slot < 2; slot++)
 		{
 			if (m->saber || m->option[slot] < BOTSOAK_OPTIONS)
@@ -993,6 +1037,7 @@ static void G_BotSoakFlush(void)
 	sqlite3_finalize(actions);
 	sqlite3_finalize(steps);
 	sqlite3_finalize(firstHit);
+	sqlite3_finalize(tossSetup);
 	if (G_BotSoakExec("COMMIT"))
 	{
 		memset(soak.dirty, 0, sizeof(soak.dirty));
@@ -1020,6 +1065,7 @@ failed:
 	sqlite3_finalize(actions);
 	sqlite3_finalize(steps);
 	sqlite3_finalize(firstHit);
+	sqlite3_finalize(tossSetup);
 	G_BotSoakExec("ROLLBACK");
 }
 
@@ -1527,6 +1573,9 @@ static void G_BotSoakMatchStart(botSoakPair_t *pair)
 		m->observedSwing[slot] = m->observedFlip[slot] = 0;
 		m->tossOption[slot] = pair->saberMode ? -1 : pair->tossOption[slot];
 		m->tossLaunched[slot] = m->tossBypassed[slot] = m->tossBlocked[slot] = 0;
+		m->tossRange[slot] = -1.0f;
+		m->tossLaunchPitch[slot] = 0.0f;
+		m->tossDirect[slot] = m->tossExposure[slot] = -1;
 		pair->tossLastMs[slot] = pair->tossBypassTime[slot] = -1;
 		pair->tossLastTime[slot] = 0;
 		pair->lastMove[slot] = ps->saberMove;
@@ -1999,14 +2048,14 @@ static qboolean G_BotSoakHurtAt(const vec3_t origin)
 }
 
 /* Walkable floor (as a player origin) at point's x/y near height z. */
-static qboolean G_BotSoakFloor(const vec3_t point, float z, vec3_t out)
+static qboolean G_BotSoakFloorDepth(const vec3_t point, float z, float depth, vec3_t out)
 {
 	vec3_t mins, maxs, start, end, feet;
 	trace_t tr;
 
 	G_BotSoakStandMins(mins, maxs);
 	VectorSet(start, point[0], point[1], z + 20.0f);
-	VectorSet(end, point[0], point[1], z - 48.0f);
+	VectorSet(end, point[0], point[1], z - depth);
 	trap->Trace(&tr, start, mins, maxs, end, ENTITYNUM_NONE, MASK_PLAYERSOLID & ~CONTENTS_BODY, qfalse, 0, 0);
 	if (tr.startsolid || tr.allsolid || tr.fraction >= 1.0f || tr.plane.normal[2] < 0.7f)
 		return qfalse;
@@ -2015,6 +2064,11 @@ static qboolean G_BotSoakFloor(const vec3_t point, float z, vec3_t out)
 	feet[2] -= 23.0f;
 	return !(trap->PointContents(feet, ENTITYNUM_NONE) & (CONTENTS_LAVA | CONTENTS_SLIME | CONTENTS_NODROP)) &&
 		!G_BotSoakHurtAt(out);
+}
+
+static qboolean G_BotSoakFloor(const vec3_t point, float z, vec3_t out)
+{
+	return G_BotSoakFloorDepth(point, z, 48.0f, out);
 }
 
 /* The whole segment can be run without jumping. from is updated to the floor at to. */
@@ -2900,8 +2954,7 @@ void G_BotSoakFrame(void)
 		G_BotSoakFlush();
 }
 
-/* Whether the blade can rise along a raised view without meeting a ceiling or wall soon. */
-static qboolean G_BotSoakThrowHeadroom(const playerState_t *ps, float yaw, float pitch)
+static qboolean G_BotSoakThrowClearance(const playerState_t *ps, float yaw, float pitch, float distance)
 {
 	vec3_t start, end, angles, forward, mins, maxs;
 	trace_t tr;
@@ -2914,18 +2967,32 @@ static qboolean G_BotSoakThrowHeadroom(const playerState_t *ps, float yaw, float
 	VectorSet(maxs, SABERMAXS_X, SABERMAXS_Y, SABERMAXS_Z);
 	VectorSet(angles, pitch, yaw, 0.0f);
 	AngleVectors(angles, forward, NULL, NULL);
-	VectorMA(start, 256.0f, forward, end);
+	VectorMA(start, distance, forward, end);
 	trap->Trace(&tr, start, mins, maxs, end, ps->clientNum, MASK_PLAYERSOLID & ~CONTENTS_BODY, qfalse, 0, 0);
 	return !tr.startsolid && tr.fraction >= 1.0f;
+}
+
+/* Whether the blade can rise along a raised view without meeting a ceiling or wall soon. */
+static qboolean G_BotSoakThrowHeadroom(const playerState_t *ps, float yaw, float pitch)
+{
+	return G_BotSoakThrowClearance(ps, yaw, pitch, 256.0f);
 }
 
 static qboolean G_BotSoakArenaMoveSafe(const playerState_t *ps, float yaw, int forwardMove, int rightMove)
 {
 	vec3_t angles, forward, right, direction, middle, ahead, floor, mins, maxs;
+	float groundZ;
 	trace_t tr;
 
 	if (!forwardMove && !rightMove)
 		return qtrue;
+	groundZ = ps->origin[2];
+	if (ps->groundEntityNum == ENTITYNUM_NONE)
+	{
+		if (!G_BotSoakFloorDepth(ps->origin, ps->origin[2], 128.0f, floor))
+			return qfalse;
+		groundZ = floor[2];
+	}
 	VectorSet(angles, 0.0f, yaw, 0.0f);
 	AngleVectors(angles, forward, right, NULL);
 	VectorScale(forward, (float)forwardMove, direction);
@@ -2938,8 +3005,8 @@ static qboolean G_BotSoakArenaMoveSafe(const playerState_t *ps, float yaw, int f
 	trap->Trace(&tr, ps->origin, mins, maxs, ahead, ps->clientNum,
 		MASK_PLAYERSOLID & ~CONTENTS_BODY, qfalse, 0, 0);
 	return !tr.startsolid && !tr.allsolid && tr.fraction >= 1.0f &&
-		G_BotSoakFloor(middle, ps->origin[2], floor) && fabsf(floor[2] - ps->origin[2]) <= 18.0f &&
-		G_BotSoakFloor(ahead, ps->origin[2], floor) && fabsf(floor[2] - ps->origin[2]) <= 18.0f;
+		G_BotSoakFloor(middle, groundZ, floor) && fabsf(floor[2] - groundZ) <= 18.0f &&
+		G_BotSoakFloor(ahead, groundZ, floor) && fabsf(floor[2] - groundZ) <= 18.0f;
 }
 
 static qboolean G_BotSoakTossSteerSafe(const playerState_t *ps, int enemy, float yaw, float pitch,
@@ -2985,7 +3052,7 @@ static void G_BotSoakTossCommand(botSoakPair_t *pair, int slot, const playerStat
 {
 	float launchPitch, speed, targetPitch;
 	int delay, dt;
-	qboolean cutThrough = qfalse;
+	qboolean cutThrough = qfalse, moveSafe;
 
 	BotSoak_TossParameters(pair->tossOption[slot], pair->distance, &launchPitch, &delay, &speed);
 	if (pair->tossLastMs[slot] < 0 || input->tossMs < pair->tossLastMs[slot])
@@ -2997,6 +3064,8 @@ static void G_BotSoakTossCommand(botSoakPair_t *pair, int slot, const playerStat
 		pair->tossLastTime[slot] = time;
 		pair->tossArmed[slot] = !self->saberInFlight;
 		pair->tossCurrentLaunched[slot] = qfalse;
+		pair->tossDirect[slot] = qfalse;
+		pair->tossFlipStart[slot] = pair->match.observedFlip[slot];
 		VectorSet(angles, 0.0f, yaw, 0.0f);
 		AngleVectors(angles, pair->tossAxis[slot], NULL, NULL);
 	}
@@ -3013,7 +3082,8 @@ static void G_BotSoakTossCommand(botSoakPair_t *pair, int slot, const playerStat
 		pair->match.tossBlocked[slot] = 1;
 		return;
 	}
-	if (!G_BotSoakArenaMoveSafe(self, yaw, 127, 0))
+	moveSafe = G_BotSoakArenaMoveSafe(self, yaw, 127, 0);
+	if (!moveSafe)
 	{
 		input->forward = input->right = input->kicking = 0;
 		pair->match.tossBlocked[slot] = 1;
@@ -3022,20 +3092,54 @@ static void G_BotSoakTossCommand(botSoakPair_t *pair, int slot, const playerStat
 	}
 	if (!pair->tossArmed[slot])
 	{
-		input->throwSaber = input->kicking = 0;
-		return;
+		if (self->saberInFlight)
+		{
+			input->throwSaber = input->kicking = 0;
+			return;
+		}
+		pair->tossArmed[slot] = qtrue;
+		pair->tossFlipStart[slot] = pair->match.observedFlip[slot];
 	}
 	if (!self->saberInFlight)
 	{
 		input->kicking = 0;
 		if (pair->tossCurrentLaunched[slot])
 			input->throwSaber = 0;
-		else if (!self->saberCanThrow)
-			input->throwSaber = 0;
-		else if (!G_BotSoakThrowHeadroom(self, yaw, launchPitch))
+		else
 		{
-			input->throwSaber = 0;
-			pair->match.tossBlocked[slot] = 1;
+			const float distance = BotSoak_TossPlanarDistance(self->origin, other->origin);
+			const int exposure = BotSoak_TossExposure(
+				BG_SaberInAttack(other->saberMove) || PM_SaberInStart(other->saberMove),
+				BG_InKnockDown(other->legsAnim) || other->forceHandExtend == HANDEXTEND_KNOCKDOWN,
+				other->saberInFlight, other->weapon != WP_SABER || other->saberHolstered == 2);
+
+			BotSoak_TossParameters(pair->tossOption[slot], distance, &launchPitch, &delay, &speed);
+			pair->tossDirect[slot] = BotSoak_TossDirect(pair->tossOption[slot], exposure) ? qtrue : qfalse;
+			if (pair->tossDirect[slot])
+			{
+				vec3_t direction, angles;
+
+				VectorSubtract(other->origin, self->origin, direction);
+				direction[2] += 8.0f - self->viewheight;
+				vectoangles(direction, angles);
+				launchPitch = AngleNormalize180(angles[PITCH]);
+			}
+			pair->tossPitch[slot] = launchPitch;
+			if (!pair->match.tossLaunched[slot])
+			{
+				pair->match.tossRange[slot] = distance;
+				pair->match.tossLaunchPitch[slot] = launchPitch;
+				pair->match.tossDirect[slot] = pair->tossDirect[slot];
+				pair->match.tossExposure[slot] = exposure;
+			}
+			if (!self->saberCanThrow)
+				input->throwSaber = 0;
+			else if (!G_BotSoakThrowClearance(self, yaw, launchPitch,
+				BotSoak_TossClearanceDistance(pair->tossDirect[slot], distance)))
+			{
+				input->throwSaber = 0;
+				pair->match.tossBlocked[slot] = 1;
+			}
 		}
 	}
 	else
@@ -3045,6 +3149,8 @@ static void G_BotSoakTossCommand(botSoakPair_t *pair, int slot, const playerStat
 
 		pair->tossCurrentLaunched[slot] = qtrue;
 		pair->match.tossLaunched[slot] = 1;
+		input->kicking = BotSoak_TossKickWanted(input->tossMs, 1, moveSafe,
+			pair->match.observedFlip[slot] > pair->tossFlipStart[slot]);
 		if (saber && saber->inuse)
 		{
 			vec3_t fromTarget;
@@ -3054,15 +3160,16 @@ static void G_BotSoakTossCommand(botSoakPair_t *pair, int slot, const playerStat
 			pastTarget = DotProduct(pair->tossAxis[slot], fromTarget);
 			lateral = pair->tossAxis[slot][0] * fromTarget[1] -
 				pair->tossAxis[slot][1] * fromTarget[0];
-			if (pair->tossBypassTime[slot] < 0 && BotSoak_TossBypassed(pastTarget, lateral,
-				saber->r.currentOrigin[2], other->origin[2] + other->viewheight))
+			if (!pair->tossDirect[slot] && pair->tossBypassTime[slot] < 0 &&
+				BotSoak_TossBypassed(pastTarget, lateral,
+				saber->r.currentOrigin[2], g_entities[pair->bot[!slot]].r.absmax[2]))
 			{
 				pair->tossBypassTime[slot] = time;
 				pair->match.tossBypassed[slot] = 1;
 			}
 		}
-		cutThrough = pair->tossBypassTime[slot] >= 0 &&
-			time - pair->tossBypassTime[slot] >= delay;
+		cutThrough = BotSoak_TossCutThrough(pair->tossDirect[slot],
+			pair->tossBypassTime[slot], time, delay) ? qtrue : qfalse;
 		if (cutThrough)
 		{
 			vec3_t eye, target, direction, angles;
@@ -3070,7 +3177,7 @@ static void G_BotSoakTossCommand(botSoakPair_t *pair, int slot, const playerStat
 			VectorCopy(self->origin, eye);
 			eye[2] += self->viewheight;
 			VectorCopy(other->origin, target);
-			target[2] -= 18.0f;
+			target[2] += pair->tossDirect[slot] ? 8.0f : -18.0f;
 			VectorSubtract(target, eye, direction);
 			vectoangles(direction, angles);
 			targetPitch = AngleNormalize180(angles[PITCH]);
@@ -3875,17 +3982,19 @@ void Svcmd_ExportSoak_f(void)
 		static const int delays[] = { 0, 100, 200 };
 		static const int speeds[] = { 120, 240, 480 };
 
-		line = "dist_bin,option,raise_deg,delay_ms,pitch_speed_dps,n,launched,bypassed,blocked,wins,losses,dealt,taken\n";
+		line = "dist_bin,option,policy,raise_deg,delay_ms,pitch_speed_dps,n,launched,bypassed,blocked,wins,losses,dealt,taken\n";
 		G_BotSoakExportBegin(&out, "botsoak_tosskick.csv", line);
 		for (bin = 0; bin < BOTSOAK_DIST_BINS; bin++)
 			for (option = 0; option < BOTSOAK_TOSS_OPTIONS; option++)
 			{
 				const botSoakTossStat_t *stat = &soak.tossStats[bin][option];
+				const int params = option == BOTSOAK_TOSS_DIRECT ? BOTSOAK_TOSS_DIRECT_FALLBACK : option;
 
 				if (!stat->result.n)
 					continue;
-				line = va("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n", bin, option,
-					raise[option / 9], delays[(option / 3) % 3], speeds[option % 3],
+				line = va("%d,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n", bin, option,
+					option == BOTSOAK_TOSS_DIRECT ? "direct_if_exposed" : "overhead",
+					raise[params / 9], delays[(params / 3) % 3], speeds[params % 3],
 					stat->result.n, stat->launched, stat->bypassed, stat->blocked,
 					stat->result.wins, stat->result.losses, stat->result.dealt, stat->result.taken);
 				G_BotSoakExportRow(&out, line);
@@ -3894,6 +4003,30 @@ void Svcmd_ExportSoak_f(void)
 	}
 	G_BotSoakExportSaber();
 	G_BotSoakExportAttacks();
+	G_BotSoakExportQuery("botsoak_flipkick_v3_legacy.csv",
+		"dist_bin,option,n,wins,losses,dealt,taken\n",
+		"SELECT printf('%d,%d,%d,%d,%d,%d,%d',dist_bin,option,n,wins,losses,dealt,taken) "
+		"FROM flipkick_v3 ORDER BY dist_bin,option");
+	G_BotSoakExportQuery("botsoak_chains_v3_legacy.csv",
+		"dist_bin,code,n,wins,losses,dealt,taken\n",
+		"SELECT printf('%d,%d,%d,%d,%d,%d,%d',dist_bin,code,n,wins,losses,dealt,taken) "
+		"FROM flipkick_chain_v3 ORDER BY dist_bin,code");
+	G_BotSoakExportQuery("botsoak_recovery_v3_legacy.csv",
+		"ctx,option,n,wins,losses,dealt,taken\n",
+		"SELECT printf('%d,%d,%d,%d,%d,%d,%d',ctx,option,n,wins,losses,dealt,taken) "
+		"FROM flipkick_recovery_v3 ORDER BY ctx,option");
+	G_BotSoakExportQuery("botsoak_saber_v3_legacy.csv",
+		"ctx,option,n,wins,losses,dealt,taken\n",
+		"SELECT printf('%d,%d,%d,%d,%d,%d,%d',ctx,option,n,wins,losses,dealt,taken) "
+		"FROM saber_v3 ORDER BY ctx,option");
+	G_BotSoakExportQuery("botsoak_saber_attack_v3_legacy.csv",
+		"ctx,code,n,wins,losses,dealt,taken\n",
+		"SELECT printf('%d,%d,%d,%d,%d,%d,%d',ctx,code,n,wins,losses,dealt,taken) "
+		"FROM attack_v3 ORDER BY ctx,code");
+	G_BotSoakExportQuery("botsoak_tosskick_v3_legacy.csv",
+		"dist_bin,option,n,wins,losses,dealt,taken,launched,bypassed,blocked\n",
+		"SELECT printf('%d,%d,%d,%d,%d,%d,%d,%d,%d,%d',dist_bin,option,n,wins,losses,dealt,taken,"
+		"launched,bypassed,blocked) FROM tosskick_v3 ORDER BY dist_bin,option");
 	G_BotSoakExportQuery("botsoak_flipkick_v2_legacy.csv",
 		"dist_bin,option,n,wins,losses,dealt,taken\n",
 		"SELECT printf('%d,%d,%d,%d,%d,%d,%d',dist_bin,option,n,wins,losses,dealt,taken) "
@@ -3982,6 +4115,11 @@ void Svcmd_ExportSoak_f(void)
 		"SELECT printf('%lld,%d,%d,%d,%d,%d,%d,%d',"
 		"run_id,time_ms,bot0,bot1,target_slot,elapsed,damage,mod) "
 		"FROM matchup_first_hit ORDER BY rowid");
+	G_BotSoakExportQuery("botsoak_toss_setups.csv",
+		"run_id,time_ms,bot0,bot1,range0,pitch0,direct0,exposure0,range1,pitch1,direct1,exposure1\n",
+		"SELECT printf('%lld,%d,%d,%d,%.3f,%.3f,%d,%d,%.3f,%.3f,%d,%d',"
+		"run_id,time_ms,bot0,bot1,range0,pitch0,direct0,exposure0,range1,pitch1,direct1,exposure1) "
+		"FROM matchup_toss_setup ORDER BY rowid");
 	G_BotSoakExportQuery("botsoak_arena_events.csv",
 		"run_id,map,time_ms,pair_id,state,event,detail,bot0,bot1,saber,trial_time\n",
 		"SELECT printf('%lld,\"%s\",%d,%d,%d,%s,%d,%d,%d,%d,%d',"

@@ -1468,17 +1468,30 @@ Other step windows remain time-based. The shorter participant repeats while the 
 running, and an overall timeout bounds each trial. A transition after a request is an observation,
 not proof that the intended swing or a hit occurred. Force is topped up at every pull or push,
 and chain trials count damage from the saber and thrown blade as well as kicks. Chains are stored in
-`flipkick_chain_v3` and exported to `botsoak_flipkick_chains.csv` (`chain` like `pullkick>ptk>saber`).
+`flipkick_chain_v4` and exported to `botsoak_flipkick_chains.csv` (`chain` like `pullkick>ptk>saber`).
 Historical chain tables are preserved separately and are not loaded into the new cohort.
 
 **Toss kick.** The `tosskick` chain step tries a steerable saber throw while advancing for a
 flipkick. It explores 27 combinations of range-dependent upward pitch, delay after an observed
-above-head crossing, and downward pitch speed toward the opponent's feet. It requires a throwable
+above-head crossing, and downward pitch speed toward the opponent's feet. Pitch uses the current
+horizontal range before launch rather than the trial's original spacing. The crossing test requires
+the blade to be above the opponent's current collision box. A 28th option instead aims directly
+at the opponent when they are attacking, knocked down, have their saber in flight, or have no drawn
+saber; otherwise it falls back to an overhead option. These are candidate openings, not a guarantee
+that a throw will bypass defense. Both direct and overhead attempts still advance for a flipkick.
+It requires a throwable
 non-staff saber and Force Throw level 2 or higher. Launch headroom, movement hazards and blade
 flight traces are checked. `botsoak_tosskick.csv` groups selected variants by initial distance;
 `botsoak_actions.csv` records the selected variant and whether launch, a geometrically plausible
 bypass, or a safety block was observed. A bypass observation is not proof of avoiding defense or
 landing a hit, and aggregate damage is not attributed specifically to the throw or kick.
+`botsoak_toss_setups.csv` records the last sampled pre-launch range and aim pitch before the
+first observed launch for each participant; if no launch occurs it records the last attempted setup.
+A range of `-1` means no setup was sampled. Variants remain grouped by initial trial distance bin,
+not actual launch range. `direct` reports the selected flight mode, and `exposure` combines attack
+or attack start `1`, knockdown `2`, saber in flight `4`, and no drawn saber `8`. Both are `-1`
+when no setup was sampled. `botsoak_tosskick.csv` labels the policy; its raise, delay and pitch
+speed describe the overhead fallback for `direct_if_exposed`.
 
 **Knockdown steps.** Five more steps test attacking a downed opponent: `push` (push alone, the
 knockdown originator), `down_swing_left`/`down_swing_right` (forward plus a strafe key and attack), `down_flipkick` and
@@ -1490,7 +1503,7 @@ closing in, so they never open a chain, and their swings aim straight down; they
 live default) or a sideways roll (`roll_left`/`roll_right`, last-ditch, only against a follow-up that
 attacks the ground). The pick is per follow-up type (`none`, `kick`, `throw`, `swing`) with
 UCB; a recovery with 40+ trials that lost more than it won and took more damage than it dealt is
-skipped while others remain. Controlled trials always jump. Results are in `flipkick_recovery_v3` and
+skipped while others remain. Controlled trials always jump. Results are in `flipkick_recovery_v4` and
 `botsoak_flipkick_recovery.csv`.
 Live bots use the results through `bot_flipkicksoak`: a flipkick is held back while the bot alone is
 backing off, so the approach is regained first. The soak results themselves are not read live.
@@ -1668,13 +1681,13 @@ saber damage settings. Client numbers are only meaningful within a run. `setting
 one of those recorded settings changed during the trial; exclude it from controlled comparisons.
 New runs also export `build` (Git hash), `compiled` (compile date/time), `chain_base`,
 `saber_context`, and `cohort`. These columns are blank for older runs whose provenance is
-unknown. `arena-v3-unverified` identifies the new isolated arena cohort; it does not indicate
+unknown. `arena-v4-unverified` identifies the new isolated arena cohort; it does not indicate
 that client-processing bias has been corrected or that the results are fair. The build
 hash alone may not include local uncommitted changes. Other settings and bot/loadout differences
 are not captured, so this is not complete provenance.
 The new cohort does not load historical kick, chain, recovery, saber or attacker scores.
-Historical rows, including the earlier v2 draft cohort, remain in their original tables and are
-exported as `*_legacy.csv` or `*_v2_legacy.csv`; chain codes
+Historical rows, including the earlier v2 and v3 draft cohorts, remain in their original tables and are
+exported as `*_legacy.csv`, `*_v2_legacy.csv` or `*_v3_legacy.csv`; chain codes
 are exported without assuming an encoding for mixed-build historical data. Rows deleted by
 earlier versions cannot be recovered. The current cohort must be versioned again if experiment
 rules change.

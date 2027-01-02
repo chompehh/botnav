@@ -3,11 +3,11 @@
 
 #include "sqlite3.h"
 
-#define BOTSOAK_KICK_TABLE "flipkick_v3"
-#define BOTSOAK_CHAIN_TABLE "flipkick_chain_v3"
-#define BOTSOAK_RECOVERY_TABLE "flipkick_recovery_v3"
-#define BOTSOAK_SABER_TABLE "saber_v3"
-#define BOTSOAK_ATTACK_TABLE "attack_v3"
+#define BOTSOAK_KICK_TABLE "flipkick_v4"
+#define BOTSOAK_CHAIN_TABLE "flipkick_chain_v4"
+#define BOTSOAK_RECOVERY_TABLE "flipkick_recovery_v4"
+#define BOTSOAK_SABER_TABLE "saber_v4"
+#define BOTSOAK_ATTACK_TABLE "attack_v4"
 
 static inline int BotSoak_RecordArenaEventSql(sqlite3 *db, sqlite3_int64 runId, int time, int pairId,
 	int state, const char *event, int detail, const int bots[2], int saber, int trialTime)
