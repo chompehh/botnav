@@ -1,8 +1,513 @@
 #include <boost/test/unit_test.hpp>
 
 #include "g_bot_soak.h"
+#include "g_bot_soak_sql.h"
 
 BOOST_AUTO_TEST_SUITE(bot_soak)
+
+BOOST_AUTO_TEST_CASE(saber_context_distinguishes_both_exact_styles)
+{
+	bool seen[BOTSOAK_SABER_CTX] = {};
+	for (int bin = 0; bin < BOTSOAK_DIST_BINS; bin++)
+		for (int swing = 0; swing < BOTSOAK_SABER_SWINGS; swing++)
+			for (int attacker = 0; attacker < BOTSOAK_SABER_STYLES; attacker++)
+				for (int defender = 0; defender < BOTSOAK_SABER_STYLES; defender++)
+				{
+					const int ctx = BotSoak_SaberContext(bin, swing, attacker, defender);
+					BOOST_REQUIRE(ctx >= 0 && ctx < BOTSOAK_SABER_CTX);
+					BOOST_CHECK(!seen[ctx]);
+					seen[ctx] = true;
+					BOOST_CHECK_EQUAL(ctx % BOTSOAK_SABER_STYLES, defender);
+					BOOST_CHECK_EQUAL((ctx / BOTSOAK_SABER_STYLES) % BOTSOAK_SABER_STYLES, attacker);
+				}
+	BOOST_CHECK_EQUAL(BotSoak_SaberContext(0, 0, -1, 0), -1);
+	BOOST_CHECK_EQUAL(BotSoak_SaberContext(0, 0, 0, BOTSOAK_SABER_STYLES), -1);
+	BOOST_CHECK_EQUAL(BotSoak_SaberContext(BOTSOAK_DIST_BINS, 0, 0, 0), -1);
+}
+
+BOOST_AUTO_TEST_CASE(soak_style_priority_respects_legal_single_styles)
+{
+	const int all = (1 << 1) | (1 << 2) | (1 << 3);
+	int count[4] = {};
+
+	for (int i = 0; i < 900; i++)
+		count[BotSoak_PickSingleStyle(all, (i + 0.5f) / 900.0f)]++;
+	BOOST_CHECK_EQUAL(count[1], 100);
+	BOOST_CHECK_EQUAL(count[2], 400);
+	BOOST_CHECK_EQUAL(count[3], 400);
+	BOOST_CHECK_EQUAL(BotSoak_PickSingleStyle(1 << 2, 0.0f), 2);
+	BOOST_CHECK_EQUAL(BotSoak_PickSingleStyle(1 << 3, 1.0f), 3);
+	BOOST_CHECK_EQUAL(BotSoak_PickSingleStyle(0, 0.5f), -1);
+}
+
+BOOST_AUTO_TEST_CASE(shorter_adaptive_option_repeats_during_long_chain_only)
+{
+	const int steps[] = { BOTSOAK_STEP_SWING, BOTSOAK_STEP_FLIPKICK, BOTSOAK_STEP_SWING };
+	const int chain = BOTSOAK_OPTIONS + BotSoak_ChainCode(steps, 3);
+
+	BOOST_REQUIRE_GT(BotSoak_ChainTrialMs(chain - BOTSOAK_OPTIONS), BOTSOAK_TRIAL_MS);
+	BOOST_CHECK_EQUAL(BotSoak_AdaptiveElapsed(0, chain, 0, 1300), 300);
+	BOOST_CHECK_EQUAL(BotSoak_AdaptiveElapsed(0, chain, 1, 1300), 1300);
+	BOOST_CHECK_EQUAL(BotSoak_AdaptiveElapsed(chain, 0, 0, 1300), 1300);
+	BOOST_CHECK_EQUAL(BotSoak_AdaptiveElapsed(0, 0, 0, 1300), 1300);
+}
+
+BOOST_AUTO_TEST_CASE(chain_trace_maps_elapsed_to_exact_selected_step)
+{
+	const int tokens[] = { BOTSOAK_STEP_SWING, BOTSOAK_STEP_TOSSKICK, BOTSOAK_STEP_DOWN_KICK };
+	const int code = BotSoak_ChainCode(tokens, 3);
+	int token = -1;
+
+	BOOST_CHECK_EQUAL(BotSoak_ChainStepAt(code, BOTSOAK_PRE_MS - 1, &token), -1);
+	BOOST_CHECK_EQUAL(BotSoak_ChainStepAt(code, BOTSOAK_PRE_MS, &token), 0);
+	BOOST_CHECK_EQUAL(token, BOTSOAK_STEP_SWING);
+	BOOST_CHECK_EQUAL(BotSoak_ChainStepAt(code, BOTSOAK_PRE_MS + BotSoak_StepMs(tokens[0]), &token), 1);
+	BOOST_CHECK_EQUAL(token, BOTSOAK_STEP_TOSSKICK);
+	BOOST_CHECK_EQUAL(BotSoak_ChainStepAt(code, BOTSOAK_PRE_MS + BotSoak_StepMs(tokens[0]) +
+		BotSoak_StepMs(tokens[1]), &token), 2);
+	BOOST_CHECK_EQUAL(token, BOTSOAK_STEP_DOWN_KICK);
+	BOOST_CHECK_EQUAL(BotSoak_ChainStepAt(code, BOTSOAK_PRE_MS + BotSoak_StepMs(tokens[0]) +
+		BotSoak_StepMs(tokens[1]) + BotSoak_StepMs(tokens[2]), &token), -1);
+	BOOST_CHECK_EQUAL(BotSoak_ChainStepAt(-1, BOTSOAK_PRE_MS, &token), -1);
+}
+
+BOOST_AUTO_TEST_CASE(repeated_settle_timeouts_get_a_bounded_cooldown)
+{
+	BOOST_CHECK_EQUAL(BotSoak_SettleCooldown(0), 0);
+	BOOST_CHECK_EQUAL(BotSoak_SettleCooldown(2), 0);
+	BOOST_CHECK_EQUAL(BotSoak_SettleCooldown(3), 10000);
+	BOOST_CHECK_EQUAL(BotSoak_SettleCooldown(8), 10000);
+}
+
+BOOST_AUTO_TEST_CASE(chain_clock_waits_for_observed_swing_or_times_out)
+{
+	const int tokens[] = { BOTSOAK_STEP_SWING, BOTSOAK_STEP_SWING_KICK };
+	const int code = BotSoak_ChainCode(tokens, 2);
+	botSoakChainClock_t clock = {};
+	clock.waitingStep = clock.handledStep = -1;
+
+	BOOST_CHECK_EQUAL(BotSoak_ChainClockTick(&clock, code, 200, 0, 0), 200);
+	BOOST_CHECK_EQUAL(clock.waitingStep, 0);
+	BOOST_CHECK_EQUAL(BotSoak_ChainClockTick(&clock, code, 300, 1, 0), 200);
+	clock.observedAtStart = 1;
+	clock.requested = 1;
+	BOOST_CHECK_EQUAL(BotSoak_ChainClockTick(&clock, code, 350, 1, 0), 200);
+	BOOST_CHECK_EQUAL(BotSoak_ChainClockTick(&clock, code, 400, 2, 0), 600);
+	BOOST_CHECK_EQUAL(clock.waitingStep, -1);
+	BOOST_CHECK(!clock.timedOut);
+	BOOST_CHECK_EQUAL(BotSoak_ChainClockTick(&clock, code, 450, 2, 0), 600);
+	BOOST_CHECK_EQUAL(clock.waitingStep, 1);
+	BOOST_CHECK_EQUAL(BotSoak_ChainClockTick(&clock, code, 1650, 2, 0), 800);
+	BOOST_CHECK(clock.timedOut);
+	BOOST_CHECK_EQUAL(clock.waitingStep, -1);
+}
+
+BOOST_AUTO_TEST_CASE(downed_swing_waits_only_for_a_downed_target)
+{
+	const int tokens[] = { BOTSOAK_STEP_DOWN_SWING_L };
+	const int code = BotSoak_ChainCode(tokens, 1);
+	botSoakChainClock_t clock = {};
+	clock.waitingStep = clock.handledStep = -1;
+
+	BotSoak_ChainClockTick(&clock, code, 200, 0, 0);
+	BOOST_CHECK_EQUAL(clock.waitingStep, -1);
+	BotSoak_ChainClockTick(&clock, code, 250, 0, 1);
+	BOOST_CHECK_EQUAL(clock.waitingStep, 0);
+}
+
+BOOST_AUTO_TEST_CASE(chain_clock_makes_bounded_progress_after_a_long_frame)
+{
+	const int tokens[] = { BOTSOAK_STEP_SWING };
+	const int code = BotSoak_ChainCode(tokens, 1);
+	botSoakChainClock_t clock = {};
+	clock.waitingStep = clock.handledStep = -1;
+
+	BOOST_CHECK_EQUAL(BotSoak_ChainClockTick(&clock, code, 1000, 0, 0), BOTSOAK_PRE_MS);
+	BOOST_CHECK_EQUAL(clock.waitingStep, 0);
+}
+
+BOOST_AUTO_TEST_CASE(both_chain_clocks_reach_three_sampled_swings)
+{
+	const int steps[] = { BOTSOAK_STEP_SWING, BOTSOAK_STEP_SWING, BOTSOAK_STEP_SWING };
+	const int code = BotSoak_ChainCode(steps, 3);
+	botSoakChainClock_t clocks[2] = {};
+	int observed[2] = {}, due[2] = {}, requestedSteps[2] = {};
+
+	for (int slot = 0; slot < 2; slot++)
+		clocks[slot].waitingStep = clocks[slot].handledStep = -1;
+	for (int now = 0; now <= 5000 && (!clocks[0].completed || !clocks[1].completed); now += 50)
+	{
+		for (int slot = 0; slot < 2; slot++)
+		{
+			BotSoak_ChainClockTick(&clocks[slot], code, now, observed[slot], 0);
+			BOOST_REQUIRE(!clocks[slot].timedOut);
+			if (clocks[slot].waitingStep >= 0 && !clocks[slot].requested)
+			{
+				clocks[slot].observedAtStart = observed[slot];
+				clocks[slot].requested = 1;
+				due[slot] = now + 200 + slot * 50;
+				requestedSteps[slot]++;
+			}
+			if (due[slot] && now >= due[slot])
+			{
+				observed[slot]++;
+				due[slot] = 0;
+			}
+		}
+	}
+	BOOST_CHECK(clocks[0].completed && clocks[1].completed);
+	BOOST_CHECK_EQUAL(requestedSteps[0], 3);
+	BOOST_CHECK_EQUAL(requestedSteps[1], 3);
+	BOOST_CHECK_EQUAL(observed[0], 3);
+	BOOST_CHECK_EQUAL(observed[1], 3);
+}
+
+BOOST_AUTO_TEST_CASE(adaptive_saber_retries_only_until_a_move_is_observed)
+{
+	BOOST_CHECK(!BotSoak_AdaptiveSaberPress(399, 400, 0, 0));
+	BOOST_CHECK(BotSoak_AdaptiveSaberPress(400, 400, 0, 0));
+	BOOST_CHECK(!BotSoak_AdaptiveSaberPress(500, 400, 0, 0));
+	BOOST_CHECK(BotSoak_AdaptiveSaberPress(600, 400, 0, 0));
+	BOOST_CHECK(!BotSoak_AdaptiveSaberPress(600, 400, 1, 0));
+	BOOST_CHECK(!BotSoak_AdaptiveSaberPress(600, 400, 0, 1));
+	BOOST_CHECK(!BotSoak_AdaptiveSaberPress(1200, 400, 0, 0));
+	BOOST_CHECK_EQUAL(BotSoak_AdaptiveSaberSwing(3, 1), 0);
+	BOOST_CHECK_EQUAL(BotSoak_AdaptiveSaberSwing(3, 2), 1);
+}
+
+BOOST_AUTO_TEST_CASE(tosskick_varies_pitch_by_range_and_waits_for_bypass)
+{
+	float nearPitch, farPitch, speed;
+	const float self[] = { 0.0f, 0.0f, 10.0f }, nearOrigin[] = { 0.0f, 64.0f, -100.0f };
+	const float farOrigin[] = { 0.0f, 220.0f, 100.0f };
+	int delay, trials[BOTSOAK_TOSS_OPTIONS] = {};
+	const int steps[] = { BOTSOAK_STEP_TOSSKICK, BOTSOAK_STEP_SWING, BOTSOAK_STEP_TOSSKICK };
+	const int code = BotSoak_ChainCode(steps, 3);
+	botSoakInput_t input = {};
+
+	BotSoak_TossParameters(0, BotSoak_TossPlanarDistance(self, nearOrigin), &nearPitch, &delay, &speed);
+	BotSoak_TossParameters(0, BotSoak_TossPlanarDistance(self, farOrigin), &farPitch, &delay, &speed);
+	BOOST_CHECK_LT(nearPitch, farPitch);
+	BOOST_CHECK_EQUAL(delay, 0);
+	BOOST_CHECK_EQUAL(speed, 120.0f);
+	BotSoak_TossParameters(26, 64.0f, &nearPitch, &delay, &speed);
+	BOOST_CHECK_EQUAL(delay, 200);
+	BOOST_CHECK_EQUAL(speed, 480.0f);
+	BOOST_CHECK(!BotSoak_TossBypassed(-1.0f, 0.0f, 80.0f, 40.0f));
+	BOOST_CHECK(!BotSoak_TossBypassed(65.0f, 0.0f, 80.0f, 40.0f));
+	BOOST_CHECK(!BotSoak_TossBypassed(1.0f, 25.0f, 80.0f, 40.0f));
+	BOOST_CHECK(!BotSoak_TossBypassed(1.0f, -25.0f, 80.0f, 40.0f));
+	BOOST_CHECK(!BotSoak_TossBypassed(1.0f, 0.0f, 47.0f, 40.0f));
+	BOOST_CHECK(BotSoak_TossBypassed(1.0f, 24.0f, 48.0f, 40.0f));
+	BOOST_CHECK(!BotSoak_TossKickWanted(299, 1, 1, 0));
+	BOOST_CHECK(!BotSoak_TossKickWanted(900, 0, 1, 0));
+	BOOST_CHECK(!BotSoak_TossKickWanted(900, 1, 0, 0));
+	BOOST_CHECK(!BotSoak_TossKickWanted(900, 1, 1, 1));
+	BOOST_CHECK(BotSoak_TossKickWanted(900, 1, 1, 0));
+	BOOST_CHECK_EQUAL(BotSoak_TossExposure(1, 0, 0, 0), BOTSOAK_TOSS_EXPOSED_ATTACK);
+	BOOST_CHECK_EQUAL(BotSoak_TossExposure(0, 1, 1, 1),
+		BOTSOAK_TOSS_EXPOSED_DOWN | BOTSOAK_TOSS_EXPOSED_INFLIGHT | BOTSOAK_TOSS_EXPOSED_UNARMED);
+	BOOST_CHECK(BotSoak_TossDirect(BOTSOAK_TOSS_DIRECT, BOTSOAK_TOSS_EXPOSED_ATTACK));
+	BOOST_CHECK(BotSoak_TossDirect(BOTSOAK_TOSS_DIRECT, BOTSOAK_TOSS_EXPOSED_DOWN));
+	BOOST_CHECK(!BotSoak_TossDirect(BOTSOAK_TOSS_DIRECT, 0));
+	BOOST_CHECK(!BotSoak_TossDirect(0, BOTSOAK_TOSS_EXPOSED_ATTACK));
+	BOOST_CHECK(BotSoak_TossCutThrough(1, -1, 0, 200));
+	BOOST_CHECK(!BotSoak_TossCutThrough(0, -1, 1000, 0));
+	BOOST_CHECK(!BotSoak_TossCutThrough(0, 100, 299, 200));
+	BOOST_CHECK(BotSoak_TossCutThrough(0, 100, 300, 200));
+	BOOST_CHECK_EQUAL(BotSoak_TossClearanceDistance(1, 64.0f), 64.0f);
+	BOOST_CHECK_EQUAL(BotSoak_TossClearanceDistance(1, 300.0f), 256.0f);
+	BOOST_CHECK_EQUAL(BotSoak_TossClearanceDistance(0, 64.0f), 256.0f);
+	BOOST_CHECK_EQUAL(BotSoak_ChainCaps(code), BOTSOAK_CAP_THROW | BOTSOAK_CAP_STEER_THROW);
+	BOOST_CHECK(BotSoak_ChainUsesToss(code));
+	BOOST_CHECK(BotSoak_ChainUsesSaber(code));
+	BotSoak_OptionInput(BOTSOAK_OPTIONS + code, BOTSOAK_PRE_MS, &input);
+	BOOST_CHECK(input.toss && input.throwSaber && !input.kicking);
+	BotSoak_OptionInput(BOTSOAK_OPTIONS + code, BOTSOAK_PRE_MS + 300, &input);
+	BOOST_CHECK(input.toss && input.throwSaber && input.kicking);
+	BOOST_CHECK_EQUAL(input.tossMs, 300);
+	BotSoak_OptionInput(BOTSOAK_OPTIONS + code, BOTSOAK_PRE_MS + BOTSOAK_TOSS_STEP_MS, &input);
+	BOOST_CHECK(!input.toss && !input.throwSaber);
+	trials[0] = 1;
+	BOOST_CHECK_NE(BotSoak_PickToss(trials, 0.0f), 0);
+	BOOST_CHECK_EQUAL(BotSoak_PickToss(trials, 1.0f), BOTSOAK_TOSS_DIRECT);
+	BotSoak_TossParameters(BOTSOAK_TOSS_DIRECT, 64.0f, &nearPitch, &delay, &speed);
+	BOOST_CHECK_EQUAL(delay, 0);
+	BOOST_CHECK_EQUAL(speed, 240.0f);
+}
+
+BOOST_AUTO_TEST_CASE(toss_chain_codes_support_eight_steps_without_overflow)
+{
+	int steps[BOTSOAK_CHAIN_MAX], decoded[BOTSOAK_CHAIN_MAX];
+	for (int i = 0; i < BOTSOAK_CHAIN_MAX; i++)
+		steps[i] = BOTSOAK_STEP_TOSSKICK;
+	const int code = BotSoak_ChainCode(steps, BOTSOAK_CHAIN_MAX);
+	BOOST_REQUIRE_GE(code, 0);
+	BOOST_REQUIRE_EQUAL(BotSoak_ChainTokens(code, decoded), BOTSOAK_CHAIN_MAX);
+	for (int i = 0; i < BOTSOAK_CHAIN_MAX; i++)
+		BOOST_CHECK_EQUAL(decoded[i], steps[i]);
+}
+
+BOOST_AUTO_TEST_CASE(settle_timeout_records_each_bots_blockers)
+{
+	sqlite3 *db = NULL;
+	sqlite3_stmt *stmt = NULL;
+	const int bots[] = { 2, 5 }, legs[] = { 100, 250 };
+	const float speeds[] = { 100.0f, 101.0f };
+	const int blockers[] = {
+		BotSoak_SettleBlockers(1, speeds[0], 0, legs[0]),
+		BotSoak_SettleBlockers(0, speeds[1], 1, legs[1])
+	};
+
+	BOOST_CHECK_EQUAL(BotSoak_SettleBlockers(0, 100.0f, 0, 100), 0);
+	BOOST_CHECK_EQUAL(blockers[0], BOTSOAK_SETTLE_AIRBORNE);
+	BOOST_CHECK_EQUAL(blockers[1], BOTSOAK_SETTLE_MOVING | BOTSOAK_SETTLE_HAND | BOTSOAK_SETTLE_LEGS);
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"CREATE TABLE arena_settle_timeout(run_id INTEGER,time_ms INTEGER,saber INTEGER,"
+		"bot0 INTEGER,bot1 INTEGER,blockers0 INTEGER,blockers1 INTEGER,"
+		"speed_sq0 REAL,speed_sq1 REAL,legs0 INTEGER,legs1 INTEGER)",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(BotSoak_RecordSettleSql(db, 23, 4567, 1, bots, blockers, speeds, legs), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
+		"SELECT run_id,time_ms,bot0,bot1,blockers0,blockers1,speed_sq1,legs1 FROM arena_settle_timeout",
+		-1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 23);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 1), 4567);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 2), 2);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 3), 5);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 4), blockers[0]);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 5), blockers[1]);
+	BOOST_CHECK_EQUAL(sqlite3_column_double(stmt, 6), 101.0);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 7), 250);
+	sqlite3_finalize(stmt);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
+BOOST_AUTO_TEST_CASE(arena_events_record_abort_reason_and_trial_identity)
+{
+	sqlite3 *db = NULL;
+	sqlite3_stmt *stmt = NULL;
+	const int bots[] = { 3, 5 };
+
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"CREATE TABLE arena_event(run_id INTEGER,time_ms INTEGER,pair_id INTEGER,state INTEGER,"
+		"event TEXT,detail INTEGER,bot0 INTEGER,bot1 INTEGER,saber INTEGER,trial_time INTEGER)",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(BotSoak_RecordArenaEventSql(db, 23, 500, 2, 2, "abort_death", 1, bots, 0, 100),
+		SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
+		"SELECT run_id,time_ms,pair_id,event,detail,bot0,bot1,trial_time FROM arena_event",
+		-1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 23);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 1), 500);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 2), 2);
+	BOOST_CHECK_EQUAL(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 3)), "abort_death");
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 4), 1);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 5), 3);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 6), 5);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 7), 100);
+	sqlite3_finalize(stmt);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
+BOOST_AUTO_TEST_CASE(placement_records_lab_and_origin)
+{
+	sqlite3 *db = NULL;
+	sqlite3_stmt *stmt = NULL;
+	const float origin[] = { 12.5f, -4.0f, 64.0f };
+
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"CREATE TABLE soak_placement(run_id INTEGER,time_ms INTEGER,client INTEGER,lab INTEGER,"
+		"detail INTEGER,x REAL,y REAL,z REAL)", NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(BotSoak_RecordPlacementSql(db, 23, 500, 3, BOTSOAK_PLACEMENT_ROUTE, 42, origin),
+		SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
+		"SELECT client,lab,detail,x,y,z FROM soak_placement", -1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 3);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 1), BOTSOAK_PLACEMENT_ROUTE);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 2), 42);
+	BOOST_CHECK_EQUAL(sqlite3_column_double(stmt, 3), 12.5);
+	BOOST_CHECK_EQUAL(sqlite3_column_double(stmt, 4), -4.0);
+	BOOST_CHECK_EQUAL(sqlite3_column_double(stmt, 5), 64.0);
+	sqlite3_finalize(stmt);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
+BOOST_AUTO_TEST_CASE(first_positive_hit_preserves_engine_order)
+{
+	botSoakFirstHit_t hit = { -1, -1, 0, -1 };
+
+	BotSoak_FirstHitRecord(&hit, 1, 50, 0, 3);
+	BOOST_CHECK_EQUAL(hit.targetSlot, -1);
+	BotSoak_FirstHitRecord(&hit, 1, 100, 25, 4);
+	BotSoak_FirstHitRecord(&hit, 0, 100, 30, 5);
+	BOOST_CHECK_EQUAL(hit.targetSlot, 1);
+	BOOST_CHECK_EQUAL(hit.elapsed, 100);
+	BOOST_CHECK_EQUAL(hit.damage, 25);
+	BOOST_CHECK_EQUAL(hit.mod, 4);
+}
+
+BOOST_AUTO_TEST_CASE(connector_outcomes_keep_both_route_identities)
+{
+	sqlite3 *db = NULL;
+	sqlite3_stmt *stmt = NULL;
+	const int from[] = { 101, 2001 }, to[] = { 202, 3002 };
+
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"CREATE TABLE route_connector(run_id INTEGER,time_ms INTEGER,from_id INTEGER,from_at INTEGER,"
+		"to_id INTEGER,to_at INTEGER,success INTEGER,soak_active INTEGER)", NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(BotSoak_RecordConnectorSql(db, 3, 500, from, to, 1, 0), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(BotSoak_RecordConnectorSql(db, 3, 900, from, to, 0, 1), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
+		"SELECT from_id,from_at,to_id,to_at,success,soak_active FROM route_connector ORDER BY time_ms",
+		-1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 101);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 1), 2001);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 2), 202);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 3), 3002);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 4), 1);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 5), 0);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 4), 0);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 5), 1);
+	sqlite3_finalize(stmt);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
+BOOST_AUTO_TEST_CASE(matchup_provenance_preserves_unknown_legacy_runs)
+{
+	sqlite3 *db = NULL;
+	sqlite3_stmt *stmt = NULL;
+
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"CREATE TABLE matchup_run(id INTEGER PRIMARY KEY);"
+		"INSERT INTO matchup_run VALUES(1); INSERT INTO matchup_run VALUES(2);"
+		"CREATE TABLE matchup_provenance(run_id INTEGER PRIMARY KEY,build TEXT NOT NULL,"
+		"compiled TEXT NOT NULL,chain_base INTEGER NOT NULL,saber_context INTEGER NOT NULL,"
+		"cohort TEXT NOT NULL)", NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(BotSoak_RecordProvenanceSql(db, 2, "abc123", "build time",
+		BOTSOAK_CHAIN_TOKENS, 2, "arena-v4-unverified"), SQLITE_OK);
+	BOOST_CHECK_NE(BotSoak_RecordProvenanceSql(db, 2, "different", "build time",
+		BOTSOAK_CHAIN_TOKENS, 2, "arena-v4-unverified"), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
+		"SELECT r.id,p.build,p.chain_base,p.saber_context,p.cohort FROM matchup_run r "
+		"LEFT JOIN matchup_provenance p ON p.run_id=r.id ORDER BY r.id", -1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_type(stmt, 1), SQLITE_NULL);
+	BOOST_CHECK_EQUAL(sqlite3_column_type(stmt, 2), SQLITE_NULL);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL((const char *)sqlite3_column_text(stmt, 1), "abc123");
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 2), BOTSOAK_CHAIN_TOKENS);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 3), 2);
+	BOOST_CHECK_EQUAL((const char *)sqlite3_column_text(stmt, 4), "arena-v4-unverified");
+	BOOST_CHECK_EQUAL(sqlite3_step(stmt), SQLITE_DONE);
+	sqlite3_finalize(stmt);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
+BOOST_AUTO_TEST_CASE(arena_cohort_does_not_seed_from_legacy_rows)
+{
+	sqlite3 *db = NULL;
+	sqlite3_stmt *stmt = NULL;
+
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"CREATE TABLE flipkick(dist_bin INTEGER,option INTEGER,n INTEGER);"
+		"CREATE TABLE flipkick_v2(dist_bin INTEGER,option INTEGER,n INTEGER);"
+		"CREATE TABLE flipkick_v3(dist_bin INTEGER,option INTEGER,n INTEGER);"
+		"CREATE TABLE " BOTSOAK_KICK_TABLE "(dist_bin INTEGER,option INTEGER,n INTEGER);"
+		"INSERT INTO flipkick VALUES(0,0,500); INSERT INTO flipkick_v2 VALUES(0,0,300);"
+		"INSERT INTO flipkick_v3 VALUES(0,0,200);",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
+		"SELECT n FROM " BOTSOAK_KICK_TABLE " WHERE dist_bin=0 AND option=0",
+		-1, &stmt, NULL), SQLITE_OK);
+	BOOST_CHECK_EQUAL(sqlite3_step(stmt), SQLITE_DONE);
+	sqlite3_finalize(stmt);
+	stmt = NULL;
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "INSERT INTO " BOTSOAK_KICK_TABLE " VALUES(0,0,7)",
+		NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db, "SELECT n FROM flipkick UNION ALL SELECT n FROM flipkick_v2 "
+		"UNION ALL SELECT n FROM flipkick_v3 UNION ALL SELECT n FROM "
+		BOTSOAK_KICK_TABLE, -1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 500);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 300);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 200);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 7);
+	sqlite3_finalize(stmt);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
+
+BOOST_AUTO_TEST_CASE(route_entry_failures_are_atomic_with_bundled_sqlite)
+{
+	sqlite3 *db = NULL;
+	sqlite3_stmt *stmt = NULL;
+	const int start[] = { 1, 2, 3 }, node[] = { 4, 5 };
+	const char *schema =
+		"CREATE TABLE route_entry(map TEXT,sx INTEGER,sy INTEGER,sz INTEGER,nx INTEGER,ny INTEGER,"
+		"option INTEGER,n INTEGER,ok INTEGER,ms INTEGER,nodes INTEGER,"
+		"PRIMARY KEY(map,sx,sy,sz,nx,ny,option));"
+		"CREATE TABLE route_entry_fail(map TEXT,sx INTEGER,sy INTEGER,sz INTEGER,nx INTEGER,ny INTEGER,"
+		"option INTEGER,reason INTEGER,n INTEGER,PRIMARY KEY(map,sx,sy,sz,nx,ny,option,reason));";
+
+	BOOST_REQUIRE_EQUAL(sqlite3_open(":memory:", &db), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, schema, NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "BEGIN", NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(BotSoak_RecordEntrySql(db, "map", start, node, 2, 1, 100,
+		BOTSOAK_ENTRY_REACHED, BOTSOAK_ENTRY_REACHED, BOTSOAK_ENTRY_NOSTART), SQLITE_OK);
+	for (int i = 0; i < 2; i++)
+		BOOST_REQUIRE_EQUAL(BotSoak_RecordEntrySql(db, "map", start, node, 2, 0, 150,
+			BOTSOAK_ENTRY_TIMEOUT, BOTSOAK_ENTRY_REACHED, BOTSOAK_ENTRY_NOSTART), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(BotSoak_RecordEntrySql(db, "map", start, node, 2, 0, 50,
+		BOTSOAK_ENTRY_NOSTART, BOTSOAK_ENTRY_REACHED, BOTSOAK_ENTRY_NOSTART), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db, "COMMIT", NULL, NULL, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
+		"SELECT n,ok,ms,nodes FROM route_entry", -1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 3);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 1), 1);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 2), 400);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 3), 1);
+	sqlite3_finalize(stmt);
+	stmt = NULL;
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
+		"SELECT reason,n FROM route_entry_fail ORDER BY reason", -1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), BOTSOAK_ENTRY_TIMEOUT);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 1), 2);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), BOTSOAK_ENTRY_NOSTART);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 1), 1);
+	BOOST_CHECK_EQUAL(sqlite3_step(stmt), SQLITE_DONE);
+	sqlite3_finalize(stmt);
+	stmt = NULL;
+
+	BOOST_REQUIRE_EQUAL(sqlite3_exec(db,
+		"CREATE TRIGGER reject_failure BEFORE UPDATE ON route_entry_fail "
+		"BEGIN SELECT RAISE(ABORT,'test failure'); END", NULL, NULL, NULL), SQLITE_OK);
+	BOOST_CHECK_NE(BotSoak_RecordEntrySql(db, "map", start, node, 2, 0, 150,
+		BOTSOAK_ENTRY_TIMEOUT, BOTSOAK_ENTRY_REACHED, BOTSOAK_ENTRY_NOSTART), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_prepare_v2(db,
+		"SELECT n,ms FROM route_entry", -1, &stmt, NULL), SQLITE_OK);
+	BOOST_REQUIRE_EQUAL(sqlite3_step(stmt), SQLITE_ROW);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 0), 3);
+	BOOST_CHECK_EQUAL(sqlite3_column_int(stmt, 1), 400);
+	sqlite3_finalize(stmt);
+	BOOST_CHECK_EQUAL(sqlite3_close(db), SQLITE_OK);
+}
 
 BOOST_AUTO_TEST_CASE(export_part_limits_include_headers_and_preserve_exact_boundaries)
 {
