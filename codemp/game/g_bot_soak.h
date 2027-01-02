@@ -27,6 +27,19 @@ static inline int BotSoak_ExportNeedsPart(size_t bytes, size_t rowBytes, size_t 
 #define BOTSOAK_PROGRAM_FLIPKICK	8
 #define BOTSOAK_PROGRAM_SABER		16
 
+#define BOTSOAK_SETTLE_AIRBORNE	1
+#define BOTSOAK_SETTLE_MOVING	2
+#define BOTSOAK_SETTLE_HAND		4
+#define BOTSOAK_SETTLE_LEGS		8
+
+static inline int BotSoak_SettleBlockers(int airborne, float speedSquared, int hand, int legsTimer)
+{
+	return (airborne ? BOTSOAK_SETTLE_AIRBORNE : 0) |
+		(speedSquared > 100.0f ? BOTSOAK_SETTLE_MOVING : 0) |
+		(hand ? BOTSOAK_SETTLE_HAND : 0) |
+		(legsTimer > 100 ? BOTSOAK_SETTLE_LEGS : 0);
+}
+
 static inline int BotSoak_IgnoreCombatHandicaps(int labOwns, int routeTrial, int unattendedSaber)
 {
 	return labOwns || routeTrial || unattendedSaber;

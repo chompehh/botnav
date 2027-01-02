@@ -136,7 +136,7 @@ Chance weights are clamped to 0-100 by `BotGetChanceBiasPercent()`. Preference w
 | `bot_saberthrowbias` | `0` | Chance weight for saber throw decisions. Higher = more throws. Feeds into `NewBotAI_GetSaberthrow()`. |
 | `bot_saberthrowisolation` | `2` | Lost-sight throw comparison: `0` uses stationary isolation; `1` uses a traveling line while advancing, then isolates; `2` learns a preference per map area. Both retain world-space movement and collision/recall checks. |
 | `bot_saberthrowsoak` | `1` | Level 3 lost-sight throws steer with the throw-soak result: in a corridor 192 u or wider the view flips 180 degrees along it every 400 ms (5 degrees up, or level if blocked); narrower corridors hold the line. The flight trace must be clear; otherwise the older isolation steering runs. `0` always uses the older steering. |
-| `bot_flipkicksoak` | `1` | A bot backing away from an enemy that is not closing the gap, and not yet in contact range, regains its approach before starting a flipkick. The flipkick soak won 54% with an immediate forward kick and 5-11% after a late back-step. Gripkick sequences are unaffected. `0` disables. |
+| `bot_flipkicksoak` | `1` | A bot backing away from an enemy that is not closing the gap, and not yet in contact range, regains its approach before starting a flipkick. The original soak evidence has a substantial slot-order bias, so it does not establish that this gate improves live combat. Gripkick sequences are unaffected. `0` disables. |
 | `bot_gripkickbias` | `0` | Chance weight for grip-kick combo initiation. Feeds into `NewBotAI_GetGrip()`. |
 | `bot_fanbias` | `0` | Chance weight for coordinated human-derived horizontal saber techniques in NewBotAI saber-only duels and general saber combat. Zero uses the legacy NewBotAI saber path at every skill; positive values enable the human-technique controller and favor L2R/R2L pressure, counters, finishing and burst-exit sequences with bounded swing-phase yaw. Skill does not replace the configured bias with 50. Diagonal/vertical attacks remain intentional alternatives. Blue and yellow never select T2B (vertical): forward-only selections become the forward diagonal and recipes containing T2B are skipped. In the duel tracks bots used yellow T2B for 27% of yellow swings vs 1-2% for humans, and it dealt about a third of the damage of the other yellow attacks. Red keeps T2B. The bot_duel_nostrafetime window still allows it. Legal force tactics remain separate. |
 | `bot_fan_debug` | `0` | Print selected fan package, direction, range, HP, and FP when a bot commits to a fan-pressure entry. |
@@ -1499,6 +1499,18 @@ duel as a normal fight; throwers stop, and nothing new starts while the player i
 | `bot_soak_observe` | `0` | `0`: any connected human, even spectating or joining, counts as a player and ends the labs. `1`: spectators may watch (progress announced every 10 s); only a human on a team counts. |
 | `bot_soak_trials` | `0` | Trials per map load, counted separately for the arenas and for throws; `0` is unlimited. |
 
+With `bot_soak_observe 1`, the progress message also shows arena placements, starts,
+rejected completed trials (damage attribution did not match), and settle timeouts. Timeout
+categories report whether either bot was airborne, moving, extending a hand or had a leg
+animation timer above the settle threshold when the timeout occurred; categories may overlap.
+These are per-map diagnostic counts, not a count of all aborts or evidence of accepted actions.
+`exportSoak` also writes `botsoak_arena_settle.csv`, one row per recorded arena settle timeout,
+with the run, bot slots, squared speeds, leg timers and per-bot blocker masks: airborne `1`,
+moving `2`, hand extension `4`, and leg timer `8`. Masks may combine flags; zero means no
+condition applied to that bot at the final sample. Both masks can be zero if the bots had not
+settled long enough before the timeout.
+These records do not cover throw or route teleports, and historical timeouts are unavailable.
+
 Bots actively participating in a soak test ignore `bot_mistakebias`, `bot_gkmistakebias`,
 `bot_delay` and `bot_aimspeed`, regardless of skill level. This includes unattended saber
 soak duels (`bot_soakmode 1`, target mode `-5`, with no connected humans); normal play keeps
@@ -1521,6 +1533,9 @@ farther, slightly turned neighbour of each first-ring offset and open once that 
 so the search spreads out from entries that succeed. Unsafe entry spots are skipped. Failed trials
 are counted by reason (`died`, `timeout`, `stalled` before the first landing, `not_started`) and
 exported as `botsoak_route_failures.csv`; `not_started` trials are not counted as entry results.
+Older databases may lack failure counts because the previous failure write used SQL unsupported
+by the bundled SQLite version. Missing historical failures cannot be reconstructed from these
+aggregates.
 
 Every live hop touchdown on a recorded route is also added to `botsoak.db` (even outside soak
 mode). `exportSoak` writes `botsoak_landings.csv`: per map, route start, hop and speed context,
@@ -1612,7 +1627,14 @@ UTC start time, map, trial start time, arena coordinates, gametype, initial dist
 client numbers, styles and options, damage taken by each slot, `sv_fps`, flipkick settings and
 saber damage settings. Client numbers are only meaningful within a run. `settings_changed=1` means
 one of those recorded settings changed during the trial; exclude it from controlled comparisons.
-Other settings and bot/loadout differences are not captured, so this is not complete provenance.
+New runs also export `build` (Git hash), `compiled` (compile date/time), `chain_base`,
+`saber_context`, and `cohort`. These columns are blank for older runs whose provenance is
+unknown. `legacy-unverified` identifies the existing selector and its historical aggregates;
+it does not indicate that slot bias has been corrected or that the results are fair. The build
+hash alone may not include local uncommitted changes. Other settings and bot/loadout differences
+are not captured, so this is not complete provenance.
+Legacy `flipkick_chain` rows are retained when their codes are copied to `flipkick_chain2`;
+rows deleted by earlier versions cannot be recovered.
 Samples are flushed with the existing aggregates; the server pauses new arena trials if a
 database failure fills the pending matchup queue, and warns if unsaved trials remain on shutdown.
 
