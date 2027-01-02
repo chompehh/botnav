@@ -6214,6 +6214,8 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, vec3_
 			G_DuelCaptureDamageAmount(targ->health, targ->health, asave));
 		G_TrackedDuelRecordDamage(targ, attacker,
 			G_DuelCaptureDamageAmount(targ->health, targ->health, asave), mod);
+		G_BotSoakDamage(targ, attacker,
+			G_DuelCaptureDamageAmount(targ->health, targ->health, asave), mod);
 	}
 	if (take)
 	{
@@ -6278,6 +6280,8 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, vec3_
 		G_BotLearnSaberDamage(targ, attacker,
 			G_DuelCaptureDamageAmount(trackedHealth, targ->health, asave));
 		G_TrackedDuelRecordDamage(targ, attacker,
+			G_DuelCaptureDamageAmount(trackedHealth, targ->health, asave), mod);
+		G_BotSoakDamage(targ, attacker,
 			G_DuelCaptureDamageAmount(trackedHealth, targ->health, asave), mod);
 
 		//We want to go ahead and set gPainHitLoc regardless of if we have a pain func,

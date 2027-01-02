@@ -352,8 +352,8 @@ static inline int BotSoak_ResponseCaps(int mod)
 }
 
 /*
- * Reaction chains: up to 8 steps back to back, each one of the seven tokens below, all from the
- * plain W approach. A chain option is BOTSOAK_OPTIONS + its code (length-offset + base-7 digits,
+ * Reaction chains: up to 8 steps from the plain W approach. A chain option is
+ * BOTSOAK_OPTIONS + its code (length-offset + base-13 digits,
  * first step most significant) so it never collides with the dense kick options.
  */
 #define BOTSOAK_CHAIN_TOKENS		13
@@ -595,6 +595,115 @@ static inline int BotSoak_AdaptiveElapsed(int option, int opponentOption, int co
 	if (!controlled && elapsed >= 0 && opponentMs > ownMs)
 		return elapsed % ownMs;
 	return elapsed;
+}
+
+static inline int BotSoak_ChainStepAt(int code, int elapsed, int *token)
+{
+	int tokens[BOTSOAK_CHAIN_MAX], length = BotSoak_ChainTokens(code, tokens), i;
+	int at = BOTSOAK_PRE_MS;
+
+	for (i = 0; i < length; i++)
+	{
+		const int end = at + BotSoak_StepMs(tokens[i]);
+
+		if (elapsed >= at && elapsed < end)
+		{
+			*token = tokens[i];
+			return i;
+		}
+		at = end;
+	}
+	return -1;
+}
+
+static inline int BotSoak_ChainStepStart(int code, int step)
+{
+	int tokens[BOTSOAK_CHAIN_MAX], length = BotSoak_ChainTokens(code, tokens), i;
+	int at = BOTSOAK_PRE_MS;
+
+	if (step < 0 || step >= length)
+		return -1;
+	for (i = 0; i < step; i++)
+		at += BotSoak_StepMs(tokens[i]);
+	return at;
+}
+
+#define BOTSOAK_CHAIN_SWING_WAIT_MS 1200
+#define BOTSOAK_PLACEMENT_ROUTE 1
+#define BOTSOAK_PLACEMENT_THROW 2
+#define BOTSOAK_PLACEMENT_ARENA 3
+
+typedef struct {
+	int targetSlot, elapsed, damage, mod;
+} botSoakFirstHit_t;
+
+static inline void BotSoak_FirstHitRecord(botSoakFirstHit_t *hit, int targetSlot, int elapsed, int damage, int mod)
+{
+	if (hit->targetSlot >= 0 || targetSlot < 0 || targetSlot > 1 || damage <= 0)
+		return;
+	hit->targetSlot = targetSlot;
+	hit->elapsed = elapsed;
+	hit->damage = damage;
+	hit->mod = mod;
+}
+
+typedef struct {
+	int elapsed, lastTime, waitingStep, handledStep, waitStart, observedAtStart;
+	int requested, completed, timedOut;
+} botSoakChainClock_t;
+
+static inline int BotSoak_ChainClockTick(botSoakChainClock_t *clock, int code, int now,
+	int observed, int targetDown)
+{
+	int dt = now - clock->lastTime, token = -1, step;
+
+	if (dt < 0)
+		dt = 0;
+	else if (dt > 250)
+		dt = 250;
+	clock->lastTime = now;
+	clock->timedOut = 0;
+	if (clock->waitingStep < 0)
+		clock->elapsed += dt;
+	step = BotSoak_ChainStepAt(code, clock->elapsed, &token);
+	if (step >= 0 && step != clock->handledStep && clock->waitingStep < 0 &&
+		(token == BOTSOAK_STEP_SWING || token == BOTSOAK_STEP_SWING_KICK ||
+		((token == BOTSOAK_STEP_DOWN_SWING_L || token == BOTSOAK_STEP_DOWN_SWING_R) && targetDown)))
+	{
+		clock->waitingStep = step;
+		clock->elapsed = BotSoak_ChainStepStart(code, step);
+		clock->waitStart = now;
+		clock->observedAtStart = observed;
+		clock->requested = 0;
+	}
+	if (clock->waitingStep >= 0 &&
+		((clock->requested && observed > clock->observedAtStart) ||
+		now - clock->waitStart >= BOTSOAK_CHAIN_SWING_WAIT_MS))
+	{
+		const int start = BotSoak_ChainStepStart(code, clock->waitingStep);
+
+		clock->timedOut = !(clock->requested && observed > clock->observedAtStart);
+		clock->handledStep = clock->waitingStep;
+		clock->elapsed = start + (token == BOTSOAK_STEP_SWING_KICK ? 200 : BotSoak_StepMs(token));
+		clock->waitingStep = -1;
+	}
+	if (clock->elapsed >= BotSoak_ChainTrialMs(code))
+		clock->completed = 1;
+	return clock->elapsed;
+}
+
+#define BOTSOAK_STEP_ACTION_SWING 1
+#define BOTSOAK_STEP_ACTION_KICK 2
+#define BOTSOAK_STEP_ACTION_THROW 4
+#define BOTSOAK_STEP_ACTION_FORCE 8
+#define BOTSOAK_STEP_BLOCK_SELF_DOWN 1
+#define BOTSOAK_STEP_BLOCK_TARGET_UP 2
+#define BOTSOAK_STEP_BLOCK_MOVEMENT 4
+#define BOTSOAK_STEP_BLOCK_SWING_TIMEOUT 8
+
+static inline int BotSoak_SettleCooldown(int failures)
+{
+	return failures >= 3 ? 10000 : 0;
 }
 
 /* The scripted input of a chain; times are in ms from the trial start. */

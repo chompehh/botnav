@@ -11590,6 +11590,7 @@ static qboolean BotSFJ_RouteSoakThink(bot_state_t *bs)
 			VectorCopy(route->start, bs->sfjSoakEntryStart);
 			VectorCopy(route->node[0], bs->sfjSoakEntryNode);
 		}
+		G_BotSoakPlacement(bs->client, BOTSOAK_PLACEMENT_ROUTE, start, route->routeId);
 		TeleportPlayer(ent, start, angles, 0);
 		VectorClear(ps->velocity);
 		VectorCopy(ps->origin, bs->origin);

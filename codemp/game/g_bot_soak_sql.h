@@ -3,11 +3,53 @@
 
 #include "sqlite3.h"
 
-#define BOTSOAK_KICK_TABLE "flipkick_v2"
-#define BOTSOAK_CHAIN_TABLE "flipkick_chain_v2"
-#define BOTSOAK_RECOVERY_TABLE "flipkick_recovery_v2"
-#define BOTSOAK_SABER_TABLE "saber_v2"
-#define BOTSOAK_ATTACK_TABLE "attack_v2"
+#define BOTSOAK_KICK_TABLE "flipkick_v3"
+#define BOTSOAK_CHAIN_TABLE "flipkick_chain_v3"
+#define BOTSOAK_RECOVERY_TABLE "flipkick_recovery_v3"
+#define BOTSOAK_SABER_TABLE "saber_v3"
+#define BOTSOAK_ATTACK_TABLE "attack_v3"
+
+static inline int BotSoak_RecordArenaEventSql(sqlite3 *db, sqlite3_int64 runId, int time, int pairId,
+	int state, const char *event, int detail, const int bots[2], int saber, int trialTime)
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc;
+
+	rc = sqlite3_prepare_v2(db, "INSERT INTO arena_event VALUES (?,?,?,?,?,?,?,?,?,?)", -1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 1, runId);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, time);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, pairId);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 4, state);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 5, event, -1, SQLITE_TRANSIENT);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 6, detail);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 7, bots[0]);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 8, bots[1]);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 9, saber);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 10, trialTime);
+	if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	return rc == SQLITE_DONE ? SQLITE_OK : rc;
+}
+
+static inline int BotSoak_RecordPlacementSql(sqlite3 *db, sqlite3_int64 runId, int time, int client,
+	int lab, int detail, const float origin[3])
+{
+	sqlite3_stmt *stmt = NULL;
+	int rc;
+
+	rc = sqlite3_prepare_v2(db, "INSERT INTO soak_placement VALUES (?,?,?,?,?,?,?,?)", -1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 1, runId);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 2, time);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, client);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 4, lab);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 5, detail);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_double(stmt, 6, origin[0]);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_double(stmt, 7, origin[1]);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_double(stmt, 8, origin[2]);
+	if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	return rc == SQLITE_DONE ? SQLITE_OK : rc;
+}
 
 static inline int BotSoak_RecordConnectorSql(sqlite3 *db, sqlite3_int64 runId, int time,
 	const int from[2], const int to[2], int success, int soakActive)

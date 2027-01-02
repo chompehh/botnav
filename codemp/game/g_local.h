@@ -1965,6 +1965,8 @@ void G_BotSoakShutdown(void);
 void G_BotSoakEntryStats(const vec3_t start, const vec3_t node, int *n, int *ok);
 void G_BotSoakEntryRecord(const vec3_t start, const vec3_t node, int option, int nodes, int ms, int reason);
 void G_BotSoakConnectorRecord(int fromId, int fromAt, int toId, int toAt, qboolean success, qboolean soakActive);
+void G_BotSoakDamage(gentity_t *target, gentity_t *attacker, int damage, int mod);
+void G_BotSoakPlacement(int clientNum, int lab, const vec3_t origin, int detail);
 void G_BotSoakLandingRecord(const vec3_t start, int hop, int speedContext, int missed, const float *error);
 void G_BotSoakVariantRecord(const vec3_t start, int hop, int speedContext, int option, int ok);
 int G_BotSoakVariantPick(const vec3_t start, int hop, int speedContext, int trial);
